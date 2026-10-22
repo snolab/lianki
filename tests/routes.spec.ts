@@ -77,6 +77,22 @@ test.describe("Public pages", () => {
     expect(errors).toHaveLength(0);
   });
 
+  test("/troubleshooting runs its checks for a signed-out visitor", async ({ page }) => {
+    // Guest-capable on purpose: "is the userscript installed at all" is
+    // exactly the question someone signed out has.
+    const errors = collectErrors(page);
+    await page.goto(url("/troubleshooting"));
+    await expect(page.locator("h1")).toBeVisible();
+    // The verdict only appears once the checks have run, which is deliberately
+    // delayed to give a document-idle userscript time to mount.
+    await expect(page.getByText(/userscript is (not )?running|checks out/i)).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(page.getByText("Userscript running on this page")).toBeVisible();
+    await expect(page.locator("button").filter({ hasText: /Copy report/i })).toBeVisible();
+    expect(errors).toHaveLength(0);
+  });
+
   test("/sign-in renders sign-in form", async ({ page }) => {
     const errors = collectErrors(page);
     await page.goto(url("/sign-in"));
