@@ -267,6 +267,7 @@ import type {
   AudioSyncPeersEvent,
   AudioSyncSignalEvent,
   PolishDueEvent,
+  RedactedEvent,
   SpeakerTag,
   SttScene,
   SttTag,
@@ -393,6 +394,16 @@ import {
   PARTNER_STABLE_FLAG,
 } from "../../../lib/partner-ai-config";
 import { advanceWindow, parseWindow } from "../../../lib/partner-window";
+import {
+  type PendingRedact,
+  REDACT_ID,
+  REDACT_PENDING,
+  lineTexts,
+  pendingRedactKey,
+  redactRetryMs,
+  redactMessage,
+  redactWindow,
+} from "../../../lib/chat-redact";
 import {
   type HourBuckets,
   addToBucket,
@@ -708,6 +719,11 @@ type SessionsRpc = {
 };
 /** POST, from the main Worker over its binding: the owner thread's history into D1, once. */
 export const CHAT_BACKFILL_PATH = "/internal/chat-backfill";
+/**
+ * The main Worker's /api/chat/redact (a signed-in, same-origin owner of the
+ * thread), over its PUSH binding: delete one line (DebugHub.redact).
+ */
+export const CHAT_REDACT_PATH = "/internal/chat-redact";
 /** How long the hub trusts its read of PARTNER_AI_FLAG (as lib/flags-store.ts's FLAG_CACHE_MS). */
 const AI_FLAG_CACHE_MS = 30_000;
 /** The AI's spinner is re-sent this often while the model works (the page's BUSY_MS is 12 s). */
@@ -1734,7 +1750,16 @@ export class DebugHub {
    * over SESSIONS.chatLog. Never fails the chat: no binding, "busy" or an error
    * leaves the line in the hub as ever, and is logged.
    */
-  private async chatLog(req: ChatLogRequest): Promise<unknown> {
+  private chatLog(req: ChatLogRequest): Promise<unknown> {
+    const run = this.chatLogNow(req).finally(() => this.logging.delete(run));
+    this.logging.add(run);
+    return run;
+  }
+
+  /** History writes on their way: a deletion waits for them, so none lands after it. */
+  private logging = new Set<Promise<unknown>>();
+
+  private async chatLogNow(req: ChatLogRequest): Promise<unknown> {
     // Called on the stub itself: `.bind` is sent as an RPC named "bind" and refused (#681).
     if (!this.sessions?.chatLog) return undefined;
     try {
@@ -1781,10 +1806,21 @@ export class DebugHub {
    * may take any of his kept lines).
    */
   private async editable(depth: number = EDITABLE_LINES) {
-    const kept = await this.keptChat(OWNER_THREAD, CHAT_HISTORY);
+    // A deleted line is nobody's to polish, merge or summarise again.
+    const kept = (await this.keptChat(OWNER_THREAD, CHAT_HISTORY)).filter(([, x]) => !x.redacted);
     // A line already inside a summary is not one of his lines any more: the summary is.
     const own = kept.filter(([, x]) => x.from === "owner" && !x.collapsedInto);
     return { kept, recent: own.slice(0, depth) };
+  }
+
+  /**
+   * Are these lines still stored as they were read? Asked after a wait on the
+   * main Worker, right before writing them back: a line deleted (or edited)
+   * meanwhile moved to a new key, and the copy held here must not return.
+   */
+  private async stillKept(rows: readonly (readonly [string, ChatMessage])[]): Promise<boolean> {
+    for (const [k] of rows) if (!(await this.ctx.storage.get(k))) return false;
+    return true;
   }
 
   /** May this controller edit the owner's lines? A refusal's reason, else null. */
@@ -1833,6 +1869,8 @@ export class DebugHub {
     if (!v.ok) return `not polished, the raw line stands: ${v.reason}`;
     if (!(await this.polishOn()))
       return `polish is off (${POLISH_FLAG} at /dev/flags): the raw line stands`;
+    if (!(await this.stillKept([target])))
+      return `message ${m.id} changed meanwhile: read it again`;
     const t = this.now();
     const next: ChatMessage = {
       ...line,
@@ -1924,6 +1962,7 @@ export class DebugHub {
     }
     if (!(await this.polishOn()))
       return fail(`polish is off (${POLISH_FLAG} at /dev/flags): the lines stand`);
+    if (!(await this.stillKept(picked))) return fail("a line changed meanwhile: read them again");
     const t = this.now();
     const by = cleanLabel(c.assignee ?? c.label, 80) || "agent";
     const [[firstKey, first], ...rest] = picked as [
@@ -2042,6 +2081,7 @@ export class DebugHub {
     }
     if (!(await this.polishOn()))
       return fail(`polish is off (${POLISH_FLAG} at /dev/flags): the lines stand`);
+    if (!(await this.stillKept(picked))) return fail("a line changed meanwhile: read them again");
     const t = this.now();
     const [[firstKey, first], ...rest] = picked as [
       [string, ChatMessage],
@@ -2957,6 +2997,190 @@ export class DebugHub {
     if (!told) send(ws, out);
   }
 
+  /**
+   * The thread's owner deletes one of its lines (lib/chat-redact.ts;
+   * docs/chat-history.md, "Deleting a line"). Every copy the hub keeps is
+   * cleared: the stored line (its key is replaced, so the old value is gone),
+   * the lines merged or summarised into it, the passage it was merged into,
+   * the echoes of it, Li's frozen window `ai:win:<thread>`, and the account's
+   * D1 history (with one audit row). Pages and listeners hear
+   * {type:"redacted"} and update the line in place.
+   *
+   * D1 is another service and may fail: a `redact:` record (ids only) is kept
+   * from before the first change until D1 confirms, and the alarm retries it.
+   * Until then the answer says `pending`, never a plain success.
+   *
+   * Reached only from redactApi: the main Worker checked his passkey. Never a
+   * page's socket, a controller, a token or MCP.
+   */
+  async redact(
+    thread: string,
+    id: string,
+    actor: string,
+  ): Promise<{ ok: true; ids: string[]; pending: boolean } | { ok: false; error: string }> {
+    if (!REDACT_ID.test(id)) return { ok: false, error: "bad id" };
+    const rows = [
+      ...(await this.ctx.storage.list<ChatMessage>({ prefix: threadKeys(thread).prefix })),
+    ];
+    const key = pendingRedactKey(thread, id);
+    const waiting = await this.ctx.storage.get<PendingRedact>(key);
+    const hit = rows.find(([, m]) => m.id === id);
+    if (!hit && !waiting) return { ok: false, error: "no such line" };
+    // The passage or summary it was folded into reads its words, and the lines folded into it hold them.
+    const parent = hit?.[1].collapsedInto;
+    const lines = hit
+      ? [
+          hit,
+          ...rows.filter(
+            ([, m]) => m.id !== id && (m.collapsedInto === id || (parent && m.id === parent)),
+          ),
+        ]
+      : [];
+    const ids = [...new Set([id, ...(waiting?.ids ?? []), ...lines.map(([, m]) => m.id)])];
+    const live = lines.filter(([, m]) => !m.redacted);
+    // Deleted before, and D1 confirmed it: nothing is left to do.
+    if (!live.length && !waiting) return { ok: true, ids, pending: false };
+    const t = this.now();
+    const rec: PendingRedact = {
+      thread,
+      id,
+      ids,
+      actor,
+      at: waiting?.at ?? t,
+      tries: waiting?.tries ?? 0,
+      next: t + redactRetryMs(waiting?.tries ?? 0),
+    };
+    await this.ctx.storage.put(key, rec);
+    await this.schedule(rec.next);
+    if (live.length) await this.redactKept(thread, ids, live, t);
+    const pending = !(await this.redactLogged(rec));
+    // Ids only: never a word of the line (wrangler tail).
+    console.log(JSON.stringify({ msg: "debug.redact", thread, id, lines: live.length, pending }));
+    return { ok: true, ids, pending };
+  }
+
+  /** The hub's own copies of these lines: echoes, Li's window, then the lines themselves. */
+  private async redactKept(
+    thread: string,
+    ids: string[],
+    live: [string, ChatMessage][],
+    t: number,
+  ) {
+    // The lines go last: until then a second try can still read what to look for.
+    const texts = [...new Set(live.flatMap(([, m]) => lineTexts(m)))];
+    // Echoes kept aside (his other device heard it, or our read-aloud did): copies of it.
+    if (thread === OWNER_THREAD) {
+      const index = (await this.ctx.storage.get<string[]>(ECHO_INDEX)) ?? [];
+      const gone: string[] = [];
+      for (const eid of index) {
+        const e = await this.ctx.storage.get<ChatMessage>(echoKey(eid));
+        if (
+          ids.includes(eid) ||
+          (e?.echo?.of && ids.includes(e.echo.of)) ||
+          (e && lineTexts(e).some((x) => texts.includes(x)))
+        )
+          gone.push(eid);
+      }
+      if (gone.length) {
+        for (const eid of gone) await this.ctx.storage.delete(echoKey(eid));
+        await this.ctx.storage.put(
+          ECHO_INDEX,
+          index.filter((x) => !gone.includes(x)),
+        );
+        this.toOwnerPages({ type: "echo-gone", ids: gone });
+      }
+      // A reply Li was about to write would read it: dropped (the next line schedules anew).
+      this.ownerAi.cancel();
+    }
+    // Li's frozen window: the placeholder in its place (one prompt-cache miss).
+    const winKey = `ai:win:${thread}`;
+    const stored = await this.ctx.storage.get(winKey);
+    if (stored !== undefined) {
+      const w = parseWindow(stored);
+      if (w) await this.ctx.storage.put(winKey, redactWindow(w, ids, texts));
+      else await this.ctx.storage.delete(winKey);
+    }
+    const changed: ChatMessage[] = [];
+    for (const [k, m] of live) {
+      const next = { ...redactMessage(m, t), thread } as ChatMessage & { thread: string };
+      next.seq = await this.writeLine(k, next);
+      changed.push(next);
+    }
+    for (const message of changed) {
+      const out: RedactedEvent = {
+        type: "redacted",
+        id: message.id,
+        thread,
+        ...(message.seq !== undefined ? { seq: message.seq } : {}),
+        message,
+      };
+      for (const { ws } of this.pages(thread)) send(ws, out);
+      for (const { ws } of this.listeners()) send(ws, out);
+    }
+  }
+
+  /**
+   * The account's D1 history of a deletion, and its audit row: true once D1
+   * says both are written. Anything else (an error, "busy", no answer, an older
+   * main Worker) keeps the record, and the alarm tries again.
+   */
+  private async redactLogged(rec: PendingRedact): Promise<boolean> {
+    // A line written just before is still on its way to D1: it must not land after this.
+    await Promise.allSettled(this.logging);
+    const out = (await this.chatLog({
+      op: "redact",
+      thread: rec.thread,
+      ids: [...new Set(rec.ids.flatMap((x) => [x, `${x}.merged`, `${x}.summary`]))],
+      actor: rec.actor,
+    })) as { ok?: boolean } | undefined;
+    const key = pendingRedactKey(rec.thread, rec.id);
+    if (out?.ok === true) {
+      await this.ctx.storage.delete(key);
+      return true;
+    }
+    const tries = rec.tries + 1;
+    const next = this.now() + redactRetryMs(tries);
+    await this.ctx.storage.put(key, { ...rec, tries, next } satisfies PendingRedact);
+    await this.schedule(next);
+    return false;
+  }
+
+  /** Deletions D1 has not confirmed: try the due ones again, and wake for the next. */
+  private async redactSweep() {
+    const all = await this.ctx.storage.list<PendingRedact>({ prefix: REDACT_PENDING });
+    for (const rec of all.values())
+      if (rec.next <= this.now()) await this.redact(rec.thread, rec.id, rec.actor);
+      else await this.schedule(rec.next);
+  }
+
+  /**
+   * POST /internal/chat-redact {thread, id, actor}: the main Worker's
+   * /api/chat/redact, which has checked the session, the origin, his passkey
+   * and that the thread is the caller's own. Reached only over its PUSH binding.
+   */
+  private async redactApi(req: Request): Promise<Response> {
+    if (req.method !== "POST") return new Response("method not allowed", { status: 405 });
+    let body: { thread?: unknown; id?: unknown; actor?: unknown };
+    try {
+      body = (await req.json()) as typeof body;
+    } catch {
+      return Response.json({ error: "bad json" }, { status: 400 });
+    }
+    const { thread, id, actor } = body;
+    if (
+      typeof thread !== "string" ||
+      (thread !== OWNER_THREAD && !isUserId(thread)) ||
+      typeof id !== "string" ||
+      typeof actor !== "string" ||
+      !isUserId(actor)
+    )
+      return Response.json({ error: "expected {thread, id, actor}" }, { status: 400 });
+    const r = await this.redact(thread, id, actor);
+    if (!r.ok)
+      return Response.json({ error: r.error }, { status: r.error === "no such line" ? 404 : 400 });
+    return Response.json(r);
+  }
+
   /** The live node grants (`ngrant:`), lapsed ones dropped as they are met. */
   private async nodeGrants(): Promise<NodeGrant[]> {
     const t = this.now();
@@ -3192,6 +3416,7 @@ export class DebugHub {
     }
     if (url.pathname === BOX_CLOSED_PATH) return this.boxClosedApi(req);
     if (url.pathname === CHAT_BACKFILL_PATH) return this.backfillApi(req);
+    if (url.pathname === CHAT_REDACT_PATH) return this.redactApi(req);
     const control = url.pathname.endsWith("/control");
     let who: Identity | undefined;
     if (!control) {
@@ -4707,6 +4932,7 @@ export class DebugHub {
     await this.checkIdle();
     await this.clipsSweep();
     await this.proofSweep();
+    await this.redactSweep();
     await this.renewDue("alarm");
     // A listener whose grace ran out turns reader (lane-registry.ts).
     await this.tokens.laneSweep().catch((e) => rpcFailed("lanes", e));
@@ -5612,6 +5838,13 @@ export class DebugHub {
     const userMap = await this.ctx.storage.get<HourBuckets>(userKey);
     const used = windowSum(userMap, hour, win);
     const site = windowSum(siteMap, hour, win);
+    // Cache order (flag partner.stable-prompt, default on): the frozen window; unsure = the old order.
+    const stable = (await this.flagValue(PARTNER_STABLE_FLAG)) === true;
+    const keep = stable
+      ? await this.sessions?.config?.(CHECKPOINT_KEEP_KEY).catch(() => undefined)
+      : undefined;
+    // Read after those waits, with only storage calls until the window is stored:
+    // a line deleted meanwhile must not enter it from an older read.
     const recent = (await this.history(thread))
       .filter((m) => m.from === (ownerAccount ? "owner" : "friend") || m.from === "agent")
       .slice(-HISTORY_LINES);
@@ -5623,12 +5856,9 @@ export class DebugHub {
     }));
     // Li's own lines as its own; every other agent's attributed, never as Li's (partner-lines.ts).
     const lines = recent.map(partnerHistoryLine);
-    // Cache order (flag partner.stable-prompt, default on): the frozen window; unsure = the old order.
-    const stable = (await this.flagValue(PARTNER_STABLE_FLAG)) === true;
     let history: typeof lines = [];
     let chars = 0;
     if (stable) {
-      const keep = await this.sessions?.config?.(CHECKPOINT_KEEP_KEY).catch(() => undefined);
       const keepPct =
         typeof keep === "number" && keep >= 10 && keep <= 90 ? keep : CHECKPOINT_KEEP_PCT;
       const winKey = `ai:win:${thread}`;

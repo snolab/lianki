@@ -1,4 +1,5 @@
 "use client";
+import { redactWithPasskey } from "@lianki/debug-chat/redact-client";
 import { isMeetingsPath } from "@/lib/meetings/core";
 import {
   createChatOutbox,
@@ -51,6 +52,7 @@ import {
   type ChatStrings,
   type VoiceTiming,
   type WithdrawnEvent,
+  type RedactedEvent,
   applyWithdrawn,
   cleanContext,
   cleanAttachments,
@@ -1227,6 +1229,16 @@ export function DebugEval({
           );
           return;
         }
+        // A line its thread's owner deleted (lib/chat-redact.ts): only the placeholder is left.
+        if (msg.type === "redacted" && typeof msg.id === "string") {
+          const e = msg as unknown as RedactedEvent;
+          const snapshot = e.message;
+          if (!snapshot || snapshot.id !== e.id || typeof snapshot.text !== "string") return;
+          recovered.merge(messagesRef.current, [withLane(snapshot)]);
+          setMessages((list) => trimHistory(recovered.merge(list, [withLane(snapshot)])));
+          recovered.observe(snapshot.seq);
+          return;
+        }
         // Read-aloud echoes (flag voice.echo-reports): their own frames, never a line, never read aloud.
         if (msg.type === "echo" || msg.type === "echoes" || msg.type === "echo-gone") {
           setEchoes((list) => applyEchoFrame(list, msg) ?? list);
@@ -1731,6 +1743,9 @@ export function DebugEval({
               sendHub({ type: "passage-end", ...(recheck ? { recheck } : {}) })
             }
             onUnmerge={(id) => sendHub({ type: "unmerge", id })}
+            // "Delete this line" (lib/chat-redact.ts): his passkey, then every copy.
+            // Not in another site's frame: the browser gives no passkey there.
+            {...(frameContext() === "foreign" ? {} : { onRedact: redactWithPasskey })}
             echoes={echoes}
             // "This was me": the hub posts the echo as his line (restoreEcho, via unmerge).
             onEchoMine={(id) => {
