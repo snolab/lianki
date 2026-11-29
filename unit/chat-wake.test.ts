@@ -105,7 +105,7 @@ beforeEach(async () => {
      ('owner1','owner@example.com',1,'2026-11-01','2026-11-01'),
      ('user2','user2@example.com',1,'2026-11-01','2026-11-01');
      INSERT INTO account_permission (email, permission, granted_by, granted_at)
-     VALUES ('owner@example.com','dev','test',1);`,
+     VALUES ('owner@example.com','dev','test',1), ('owner@example.com','admin','test',1);`,
   );
   now = Date.parse("2026-11-27T00:00:00Z");
   eventsOn = true;
@@ -160,7 +160,7 @@ describe("rules", () => {
     expect(dedupe([e("a", "1"), e("b", "2"), e("a", "3")]).map((x) => x.text)).toEqual(["1", "2"]);
   });
 
-  test("defaults live in the config registry; the pull flag ships on, owner audience", () => {
+  test("defaults live in the config registry; the pull flag ships on, insider audience", () => {
     for (const k of [
       "chat.wakeRetentionDays",
       "chat.wakePerMinute",
@@ -173,7 +173,7 @@ describe("rules", () => {
       expect(k in CONFIG).toBe(true);
     expect(limits.retentionMs).toBe(7 * DAY);
     expect(FLAGS[WAKE_PULL_FLAG].default).toBe(true);
-    expect(FLAGS[WAKE_PULL_FLAG].audience).toBe("owner");
+    expect(FLAGS[WAKE_PULL_FLAG].audience).toBe("insider");
   });
 });
 

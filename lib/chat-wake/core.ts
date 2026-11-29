@@ -6,7 +6,7 @@
  * adapter through one `wake()`.
  *
  * Deny by default: the flag mcp.events (the core), the token live with
- * chat:read, its account a `dev` holder, the line in exactly that token's own
+ * chat:read, its account an insider or admin, the line in exactly that token's own
  * thread, and only a person's line (the loop guard, lib/mcp-events/rules.ts).
  * Each adapter has its own flag on top. Never throws (runs in waitUntil).
  */

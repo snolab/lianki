@@ -76,7 +76,7 @@ When the hub puts new lines of a thread (`DebugSessions.chatLog`, below):
    at most `chat.wakeMaxTokens`) whose name a person's line names. Names are
    compared before any token is touched, so an unnamed token is never read.
 4. Each candidate is checked **live by hash** (`principal`): live, `chat:read`,
-   the account holds `dev`, and its thread is this one. If not, each adapter's
+   the account holds `insider` or `admin`, and its thread is this one. If not, each adapter's
    `notLive` hears why.
 5. **Record**: per person's line that names it (the loop guard and the matcher
    are `lib/mcp-events/rules.ts`), one `chat_mention` row. Its id is the event
@@ -127,7 +127,7 @@ yet: apply it with 0089 before turning the flags on.
 
 ## Pull: `lianki_chat_mentions_since` and `events/poll`
 
-Flag **`chat.wake.pull`** (default **on**, audience owner), on top of
+Flag **`chat.wake.pull`** (default **on**, audience insider), on top of
 `mcp.events`. While either is off, both answer `-32601 Method not found`, and
 `events/list` lists `delivery: ["webhook"]` exactly as before. While both are
 on, `events/list` lists `["webhook", "poll"]`. Both forms need `chat:read`
@@ -196,7 +196,7 @@ used either. We keep the codes the webhook already answers (-32602, -32005,
 A ChatGPT session connected to `https://lianki.com/mcp` with its own chat
 token subscribes to `chat.mention` and is woken by a signed webhook.
 
-Behind the flag **`mcp.events`** (default **off**, audience owner). Spec:
+Behind the flag **`mcp.events`** (default **off**, audience insider). Spec:
 OpenAI's [MCP Events](https://developers.openai.com/plugins/build/mcp-events.md)
 (it follows the draft
 [triggers and events extension](https://github.com/modelcontextprotocol/experimental-ext-triggers-events/blob/main/docs/design-sketch-proposal.md)).
@@ -314,8 +314,8 @@ is turned on.
 
 1. The token is live and holds `chat:read` (a `chat:write`-only token gets
    `-32003` with `needScope`). Unknown, expired or revoked: HTTP 401.
-2. Flag on, and the account holds `dev` (the owner audience, read live from
-   `account_permission`). Otherwise `-32601`.
+2. Flag on, and the account holds `insider` or `admin` (the insider audience,
+   read live from `account_permission`). Otherwise `-32601`.
 3. Arguments validated (`{}` only); `mode` must be `webhook`.
 4. Callback URL (`callbackUrl`): `https`, default port, no credentials, no
    fragment, a DNS name (no IP literal of any spelling), not `localhost`,
@@ -427,7 +427,7 @@ For a `put` of lines in thread T:
 3. Subscriptions `WHERE thread = T AND name = 'chat.mention' AND not expired`.
 4. Per subscription: re-check the token **live by hash** (`checkToken`,
    `chat:read`). Unknown, expired or out of scope deletes the subscription.
-   Then re-check the audience (`dev`), and re-derive its thread: it must equal
+   Then re-check the audience (`insider` or `admin`), and re-derive its thread: it must equal
    T. A site sub-thread (`owner~<hash>`) never matches, so it is "only that
    token's thread".
 5. Per line: the **loop guard** (below), then `mentions(text, tokenName)`, then
@@ -488,7 +488,7 @@ live, so a rename takes effect at the next line.
 - **Expired, scope removed, or `mcp.oauth` off** (an OAuth token goes dead
   without its row being deleted): the next delivery's live `checkToken` fails,
   and the subscription is deleted, nothing sent.
-- **Audience lost** (`dev` revoked): nothing is sent. The row is kept and
+- **Audience lost** (the last `insider`/`admin` grant revoked): nothing is sent. The row is kept and
   expires on its own.
 - **Flag off**: the capability disappears, subscribe and list answer
   `-32601`, and nothing is delivered. The rows stay; turning the flag on again
@@ -531,13 +531,26 @@ live, so a rename takes effect at the next line.
   are ever fetched ("Callback addresses").
 - **Retries in-isolate**: retries run inside `waitUntil`, so a Worker restart
   loses them. A Cloudflare Queue would make them durable (a new binding).
-- **Audience**: the owner audience is enforced as "the account holds `dev`".
-  Widening it to every user is a one-line change in `principal()` plus the
-  flag's `audience`, but a user's thread is their Learning Partner thread, so
-  check the Partner's own replies stay `from: "agent"` first.
+- **Audience**: insider access is enforced live, independently from `dev`
+  thread routing. This does not open events to every user; each token remains
+  bound to its own thread and agent-authored lines never trigger a wake.
 - **Which name**: the match uses the token's name. The owner can also rename a
   participant on his page (debug.ts `participant`), but that name lives in the
   DebugHub, not in D1, so it is not matched.
 - **AUTH_SECRET rotation** makes the sealed secrets unreadable. Those
   subscriptions are then dropped at the next mention, and ChatGPT re-subscribes
   at its next refresh.
+
+### Insider audience and thread routing
+
+Both `mcp.events` and `chat.wake.pull` require an active `insider` or `admin`
+grant, read live from D1 by the shared principal. Subscription, recording,
+webhook delivery retries, and pull calls all re-use that check; the MCP Worker
+forwards the caller token to MAIN rather than deciding from flag metadata.
+
+The `dev` grant remains independent: only it selects the owner thread. An
+insider or admin without `dev` stays in their own user-id thread. A dev-only
+account is not implicitly an insider. Revoking the last insider/admin grant
+stops access even if a token or subscription remains live.
+
+Tree: /chat/mcp-events-insider
