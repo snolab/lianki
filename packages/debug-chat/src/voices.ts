@@ -181,13 +181,9 @@ export const VOICES: Readonly<Record<VoiceId, VoiceSpec>> = {
   // light, young female voices first, a touch higher and quicker than main.
   sweet: {
     prefer: [
-      "Lili",
-      "Shasha",
-      "Meijia",
-      "Xiaoyi",
       "Tingting",
-      "Yu-shu",
       "Xiaoxiao",
+      "Xiaoyi",
       "Zoe",
       "Nicky",
       "Ava",
@@ -202,6 +198,10 @@ export const VOICES: Readonly<Record<VoiceId, VoiceSpec>> = {
       "Amelie",
       "Monica",
       "Paulina",
+      "Yu-shu",
+      "Meijia",
+      "Lili",
+      "Shasha",
     ],
     pitch: 1.2,
     rate: 1.04,
