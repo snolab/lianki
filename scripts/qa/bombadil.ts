@@ -12,7 +12,7 @@
 //      own and an empty local D1 in a temp dir (building .open-next first if it
 //      is missing, or with --build), with an env built from scratch: no cloud
 //      token, no secret; it refuses to start when .dev.vars or an .env file
-//      holds anything but the local dev keys;
+//      exists (their contents are not read);
 //   2. launches Chromium through the silent-QA layer (scripts/qa/silent.mjs:
 //      headless, --mute-audio, fake mic, the init script that mutes media and
 //      stubs speechSynthesis), with remote debugging on a loopback port, DNS
@@ -33,6 +33,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium, type BrowserContext, type Page } from "playwright";
 import { launchPersistentSilent } from "./silent.mjs";
+import { reserveCdpPort, verifyOwnedCdp } from "./bombadil-cdp";
 
 const ROOT = resolve(import.meta.dir, "../..");
 const SPEC = join(ROOT, "qa/bombadil/spec.ts");
@@ -90,7 +91,7 @@ function findBombadil(): string {
   }
   return hit;
 }
-const BOMBADIL = findBombadil();
+let BOMBADIL = "";
 
 // ── Children, torn down together ────────────────────────────────────────────
 
@@ -98,6 +99,7 @@ const children: ChildProcess[] = [];
 let ctx: BrowserContext | null = null;
 let profileDir = "";
 let tornDown = false;
+let cdp: Awaited<ReturnType<typeof reserveCdpPort>> | undefined;
 /** Resolves when the child has exited (at once if it already has, or never started). */
 function exited(c: ChildProcess): Promise<void> {
   if (c.exitCode !== null || c.signalCode !== null || !c.pid) return Promise.resolve();
@@ -111,6 +113,7 @@ const groupKill = (c: ChildProcess, sig: NodeJS.Signals) => {
 async function teardown() {
   if (tornDown) return;
   tornDown = true;
+  await cdp?.close();
   await ctx?.close().catch(() => {});
   const live = children.filter((c) => c.pid && c.exitCode === null && c.signalCode === null);
   for (const c of live) groupKill(c, "SIGTERM");
@@ -317,7 +320,7 @@ async function launchBrowser() {
   profileDir = mkdtempSync(join(tmpdir(), "lianki-bombadil-"));
   ctx = await launchPersistentSilent(chromium, profileDir, {
     args: [
-      `--remote-debugging-port=${CDP_PORT}`,
+      "--remote-debugging-port=0",
       "--remote-debugging-address=127.0.0.1",
       "--use-fake-ui-for-media-stream",
       // Every host but loopback resolves to nothing: the network itself ends at localhost.
@@ -325,6 +328,14 @@ async function launchBrowser() {
     ],
     viewport: { width: 390, height: 844 },
   });
+  const ownedPage = ctx.pages()[0] ?? (await ctx.newPage());
+  const trusted = await ctx.newCDPSession(ownedPage);
+  try {
+    const ownedPort = await verifyOwnedCdp(profileDir, trusted);
+    cdp!.activate(ownedPort);
+  } finally {
+    await trusted.detach();
+  }
   // And per request: anything not on loopback is dropped and counted; a page
   // navigation that tries to leave is a boundary violation.
   await ctx.route("**/*", (route) => {
@@ -357,6 +368,9 @@ async function launchBrowser() {
 let exitCode = 1;
 let bombadil: ChildProcess | null = null;
 try {
+  // Claim the port before starting a server/browser or probing any endpoint.
+  cdp = await reserveCdpPort(CDP_PORT);
+  BOMBADIL = findBombadil();
   const version = await new Promise<string>((ok, fail) => {
     const p = spawn(BOMBADIL, ["--version"]);
     let s = "";

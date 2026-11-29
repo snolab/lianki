@@ -92,6 +92,26 @@ for the same action sequence.
 7. Tears it all down: browser, wrangler (its whole process group), the temp
    profile and the temp D1.
 
+### CDP port ownership
+
+The runner exclusively binds `--cdp-port` before starting anything else. An
+occupied or invalid port fails immediately, without an HTTP request or a
+WebSocket handshake to the old endpoint. The reservation remains held for
+the entire run, so another process cannot take it between a check and launch.
+
+Chromium selects its own internal debugging port (`--remote-debugging-port=0`)
+in a fresh temporary profile. Before opening the reserved port for forwarding,
+the runner checks the profile and launch arguments through its existing
+Playwright connection. It then asks the profile's debugging WebSocket for only
+the exact random page target id already identified through Playwright, and
+requires both that id and URL to match. A mismatch aborts before any target
+creation or Bombadil attachment. Debugging WebSocket addresses are not logged.
+
+`bun test unit/bombadil-cdp.test.ts` covers occupied-port zero requests,
+closed forwarding before verification and rejected ownership checks.
+`bun scripts/qa/qa-bombadil-cdp.ts` proves that a target created through the
+verified relay belongs to the new silent Chromium. Both run in the CDP CI job.
+
 ## What the spec checks, and what it cannot
 
 `qa/bombadil/spec.ts`. Extractors run in the page on every captured state;
