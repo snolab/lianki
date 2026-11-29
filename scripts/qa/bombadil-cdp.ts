@@ -27,13 +27,18 @@ export async function reserveCdpPort(port: number) {
     server.once("error", () => fail(new Error("CDP port is unavailable; refusing to attach")));
     server.listen({ host: "127.0.0.1", port, exclusive: true }, ok);
   });
+  const deactivate = () => {
+    destination = undefined;
+    for (const socket of sockets) socket.destroy();
+  };
   return {
     // Only call after verifyOwnedCdp succeeds. Until then all clients are closed.
     activate(ownedPort: number) {
       destination = ownedPort;
     },
+    deactivate,
     async close() {
-      for (const socket of sockets) socket.destroy();
+      deactivate();
       await new Promise<void>((ok) => server.close(() => ok()));
     },
   };

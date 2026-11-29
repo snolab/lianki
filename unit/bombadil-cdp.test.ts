@@ -66,6 +66,11 @@ test("reserved relay forwards nothing until ownership is verified", async () => 
     relay.activate(destination.port!);
     expect(await (await fetch(`http://127.0.0.1:${port}`)).text()).toBe("owned");
     expect(requests).toBe(1);
+    relay.deactivate();
+    await expect(fetch(`http://127.0.0.1:${port}`)).rejects.toThrow();
+    await expect(reserveCdpPort(port)).rejects.toThrow("CDP port is unavailable");
+    expect(requests).toBe(1);
+    relay.activate(destination.port!);
     destination.stop(true);
     await expect(fetch(`http://127.0.0.1:${port}`)).rejects.toThrow();
   } finally {

@@ -113,7 +113,8 @@ const groupKill = (c: ChildProcess, sig: NodeJS.Signals) => {
 async function teardown() {
   if (tornDown) return;
   tornDown = true;
-  await cdp?.close();
+  // Deny reconnects, but keep the public port held until our consumers exit.
+  cdp?.deactivate();
   await ctx?.close().catch(() => {});
   const live = children.filter((c) => c.pid && c.exitCode === null && c.signalCode === null);
   for (const c of live) groupKill(c, "SIGTERM");
@@ -126,8 +127,9 @@ async function teardown() {
   ]);
   if (late) {
     for (const c of live) groupKill(c, "SIGKILL");
-    await Promise.race([all, new Promise((ok) => setTimeout(ok, 5_000))]);
+    await all;
   }
+  await cdp?.close();
   for (const d of [profileDir, d1Dir]) if (d) rmSync(d, { recursive: true, force: true });
 }
 for (const sig of ["SIGINT", "SIGTERM"] as const)
