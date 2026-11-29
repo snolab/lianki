@@ -99,6 +99,18 @@ try {
       const group = (id) => page.locator(`[data-testid="debug-chat-gantt-group"][data-id="${id}"]`);
       const toggle = async (id, open) => {
         const row = group(id);
+        if (!(await row.count())) {
+          await scroller.evaluate((el) => {
+            el.scrollTop = 0;
+          });
+          await settle();
+          for (let i = 0; !(await row.count()) && i < 20; i++) {
+            await scroller.evaluate((el) => {
+              el.scrollTop += el.clientHeight / 2;
+            });
+            await settle();
+          }
+        }
         if ((await row.getAttribute("data-open")) === String(open)) return;
         await row.evaluate((el) => el.scrollIntoView({ block: "center" }));
         await settle();
@@ -120,17 +132,12 @@ try {
       const geometry = () =>
         scroller.evaluate((el) => {
           const r = el.getBoundingClientRect();
-          const rows = Array.from(
-            el.querySelector('[data-testid="debug-chat-gantt-rows"]').children,
-          );
-          const total = rows.reduce(
-            (n, row) =>
-              n +
-              row.getBoundingClientRect().height +
-              parseFloat(getComputedStyle(row).marginBottom),
-            0,
-          );
-          const originY = rows[0].getBoundingClientRect().top + el.scrollTop - r.top;
+          // Virtual rows no longer carry flow margins and may not start at
+          // index zero. Measure the full list's actual space, not its DOM slice.
+          const list = el.querySelector('[data-testid="debug-chat-gantt-rows"]');
+          const head = Math.round(0.5 * el.clientHeight);
+          const total = list.getBoundingClientRect().height - 2 * head - 2;
+          const originY = list.getBoundingClientRect().top + el.scrollTop - r.top + head + 2;
           return {
             top: r.top,
             width: el.clientWidth,
@@ -309,6 +316,57 @@ try {
         `${width}/floor disclosure: unchanged 18px height still applies new category geometry`,
       );
       await touch("touchEnd", []);
+      // At the 18px task-row floor, disclosure hit targets must fit wholly
+      // inside their category rows rather than steal adjacent categories' taps.
+      await setAll(false);
+      for (const id of ["chat", "words", "import", "ui", "arch"]) {
+        await setAll(false);
+        const row = group(id);
+        await row.evaluate((el) => el.scrollIntoView({ block: "center" }));
+        await settle();
+        const button = row.getByTestId("debug-chat-gantt-toggle");
+        const hit = await button.evaluate((el) => {
+          const b = el.getBoundingClientRect();
+          const row = el.closest('[data-testid="debug-chat-gantt-group"]');
+          const r = row.getBoundingClientRect();
+          const pseudoH = parseFloat(getComputedStyle(el, "::before").height);
+          const h = Math.max(b.height, Number.isFinite(pseudoH) ? pseudoH : b.height);
+          const x = b.left + b.width / 2,
+            y = b.top + b.height / 2;
+          return {
+            x,
+            y,
+            rowTop: r.top,
+            rowBottom: r.bottom,
+            hitTop: y - h / 2,
+            hitBottom: y + h / 2,
+            hitId: document
+              .elementFromPoint(x, y)
+              ?.closest('[data-testid="debug-chat-gantt-group"]')
+              ?.getAttribute("data-id"),
+          };
+        });
+        check(
+          hit.hitTop >= hit.rowTop - 0.5 && hit.hitBottom <= hit.rowBottom + 0.5,
+          `${width}/18px ${id}: 40px touch target fits category row`,
+          hit,
+        );
+        check(
+          hit.hitId === id,
+          `${width}/18px ${id}: pointer center belongs to intended category`,
+          hit,
+        );
+        await page.mouse.click(hit.x, hit.y);
+        await settle();
+        const opened = await page
+          .locator('[data-testid="debug-chat-gantt-group"][data-open="true"]')
+          .evaluateAll((els) => els.map((el) => el.dataset.id));
+        check(
+          JSON.stringify(opened) === JSON.stringify([id]),
+          `${width}/18px ${id}: pointer opens only intended category`,
+          opened,
+        );
+      }
       check(
         (await page.evaluate(() => visualViewport?.scale ?? 1)) === 1,
         `${width}: the page itself never zooms`,

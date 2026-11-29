@@ -16,7 +16,14 @@ const TASKS: EtaTask[] = Array.from({ length: 3 }, (_, i) => ({
   ticks: [{ at: NOW - 30 * MIN, kind: "status", status: "review", by: "test", changeId: `c${i}` }],
 }));
 
-async function mount(options: { grouped?: boolean; open?: boolean; tasks?: EtaTask[] } = {}) {
+async function mount(
+  options: {
+    grouped?: boolean;
+    open?: boolean;
+    tasks?: EtaTask[];
+    strings?: Partial<import("../../packages/debug-chat/src/wire").ChatStrings>;
+  } = {},
+) {
   const win = new Window({ url: "https://lianki.test/en", width: 390, height: 844 });
   win.localStorage.setItem("lk:gantt-hide-done", "false");
   const globals = globalThis as Record<string, unknown>;
@@ -77,7 +84,7 @@ async function mount(options: { grouped?: boolean; open?: boolean; tasks?: EtaTa
       <GanttFull
         tasks={options.tasks ?? TASKS}
         now={NOW}
-        strings={CHAT_STRINGS_EN}
+        strings={{ ...CHAT_STRINGS_EN, ...options.strings }}
         groups={options.grouped ? GROUPS : []}
         onClose={() => closed++}
       />,
@@ -166,7 +173,7 @@ for (const mode of ["row", "parent", "slice"] as const) {
       expect(Boolean(note)).toBe(true);
       const times = [...note!.querySelectorAll("time")].map((t) => t.getAttribute("datetime"));
       expect(times).toEqual([new Date(from).toISOString(), new Date(to).toISOString()]);
-      expect(note!.textContent?.includes("doing")).toBe(true);
+      expect(note!.textContent?.includes("In progress")).toBe(true);
       expect(note!.textContent?.includes(mode === "parent" ? "QA phases" : "Task")).toBe(true);
       expect(note!.textContent?.includes(mode === "parent" ? "2H" : "30M")).toBe(true);
       if (mode === "slice") expect(m.groups().getState().open).toEqual(["qa"]);
@@ -251,6 +258,33 @@ it("no-history parked and done rows keep their base style, while parked phase hi
     expect(states("/plain-parked")).toEqual([]);
     expect(states("/plain-done")).toEqual([]);
     expect(states("/history-parked")).toEqual(["doing", "review"]);
+  } finally {
+    await m.close();
+  }
+});
+
+it("localized Now, legend, segment and detail labels are all wired", async () => {
+  const m = await mount({
+    strings: {
+      etaGanttNow: "現在",
+      etaGanttStatusDoing: "進行中",
+      etaGanttStatusReview: "確認待ち",
+      etaGanttStatusWaiting: "待機中",
+      etaGanttStatusWaitingOwner: "あなた待ち",
+      etaGanttStatusBlocked: "停止中",
+      etaGanttStatusDone: "完了",
+    },
+  });
+  try {
+    expect(m.q('[data-testid="debug-chat-gantt-now-btn"]')?.textContent?.trim()).toBe("現在");
+    expect(m.q('[data-testid="debug-chat-gantt-now-label"]')?.textContent).toBe("現在");
+    const settings = m.q('[data-testid="debug-chat-gantt-settings-btn"]')!;
+    await m.click(settings);
+    expect(m.q('[data-testid="debug-chat-gantt-legend-doing"]')?.textContent).toContain("進行中");
+    const seg = m.q('[data-testid="debug-chat-gantt-state-segment"]')!;
+    expect(seg.getAttribute("aria-label")).toContain("進行中");
+    await m.click(seg);
+    expect(m.q('[data-testid="debug-chat-gantt-tick-note"]')?.textContent).toContain("進行中");
   } finally {
     await m.close();
   }

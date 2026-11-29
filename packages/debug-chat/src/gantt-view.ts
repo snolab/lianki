@@ -350,8 +350,8 @@ export function srgbLuminance([r, g, b]: [number, number, number]): number {
 export const GANTT_COLORS = {
   light: {
     text: "oklch(0.27 0.02 260)",
-    muted: "oklch(0.42 0.02 260)",
-    late: "oklch(0.46 0.18 27)",
+    muted: "oklch(0.38 0.02 260)",
+    late: "oklch(0.39 0.16 27)",
     track: "oklch(0.985 0.004 260)",
     grid: "oklch(0.9 0.01 260)",
     bar: "oklch(0.62 0.143 22.3 / 0.22)",
@@ -365,8 +365,8 @@ export const GANTT_COLORS = {
   },
   dark: {
     text: "oklch(0.95 0.01 260)",
-    muted: "oklch(0.82 0.01 260)",
-    late: "oklch(0.82 0.11 25)",
+    muted: "oklch(0.93 0.01 260)",
+    late: "oklch(0.95 0.06 25)",
     track: "oklch(0.19 0.01 260)",
     grid: "oklch(0.3 0.01 260)",
     bar: "oklch(0.68 0.132 22.3 / 0.24)",

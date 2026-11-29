@@ -1094,6 +1094,20 @@ export type ChatStrings = {
   etaGanttLinear: string;
   /** The other of the two buttons of that switch in the header of the full-screen task timeline (a Gantt chart): draws the time axis logarithmically, near times wide and far times compressed, so minutes and days fit one screen. A single short word for 'logarithmic' as on a chart's axis, abbreviated if usual (对数 in Chinese, 'Log' in English); the button is narrow. */
   etaGanttLog: string;
+  /** Header button and time-axis label on the full-screen task timeline: the present moment; tapping the button centres it. Short time label, not an instruction to act immediately. */
+  etaGanttNow: string;
+  /** Status label in the full-screen task timeline legend and task-phase tooltip or detail: work is actively running. Short status phrase, not a command. */
+  etaGanttStatusDoing: string;
+  /** Status label in the full-screen task timeline legend and task-phase tooltip or detail: work is awaiting review or automated checks. Short status phrase, not a command. */
+  etaGanttStatusReview: string;
+  /** Status label in the full-screen task timeline legend and task-phase tooltip or detail: work is waiting on an external event or queue. Short status phrase, not a command. */
+  etaGanttStatusWaiting: string;
+  /** Status label in the full-screen task timeline legend and task-phase tooltip or detail: work cannot continue until the current user acts. Address the user, not an administrator; short status phrase. */
+  etaGanttStatusWaitingOwner: string;
+  /** Status label in the full-screen task timeline legend and task-phase tooltip or detail: an obstacle prevents work from continuing. Short status adjective, not a command. */
+  etaGanttStatusBlocked: string;
+  /** Status label in the full-screen task timeline legend and task-phase tooltip or detail: the task is complete. Short past participle or status adjective, not a command. */
+  etaGanttStatusDone: string;
   /** Screen-reader label and tooltip of the gear button in the header of the full-screen timeline (Gantt): toggles the view settings panel. */
   etaGanttSettings: string;
   /** Section heading in the timeline settings panel for completed tasks visibility control. */
@@ -1333,6 +1347,13 @@ export const CHAT_STRINGS_EN: ChatStrings = {
   etaGanttScale: "Time axis",
   etaGanttLinear: "Linear",
   etaGanttLog: "Log",
+  etaGanttNow: "Now",
+  etaGanttStatusDoing: "In progress",
+  etaGanttStatusReview: "Awaiting checks",
+  etaGanttStatusWaiting: "Waiting",
+  etaGanttStatusWaitingOwner: "Waiting for you",
+  etaGanttStatusBlocked: "Blocked",
+  etaGanttStatusDone: "Done",
   etaGanttSettings: "Timeline settings",
   etaGanttHideDone: "Completed tasks",
   etaGanttHide: "Hide",
