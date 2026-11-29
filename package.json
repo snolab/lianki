@@ -42,7 +42,9 @@
     "storybook": "bunx --bun storybook dev -p 6006",
     "build:storybook": "bunx --bun storybook build",
     "dev:userscript:tunnel": "bun scripts/dev-userscript.ts --tunnel",
-    "dev:userscript:monkey": "bun scripts/dev-userscript.ts --monkey --tunnel"
+    "dev:userscript:monkey": "bun scripts/dev-userscript.ts --monkey --tunnel",
+    "qa:bombadil": "bun scripts/qa/bombadil.ts",
+    "qa:tlc": "bun scripts/qa/tlc.mjs"
   },
   "dependencies": {
     "@ai-sdk/openai": "^3.0.41",

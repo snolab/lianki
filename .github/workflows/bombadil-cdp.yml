@@ -1,0 +1,34 @@
+name: Bombadil CDP ownership
+
+on:
+  pull_request:
+    paths:
+      - "scripts/qa/bombadil*.ts"
+      - "scripts/qa/qa-bombadil-cdp.ts"
+      - "scripts/qa/silent.mjs"
+      - "unit/bombadil-cdp.test.ts"
+      - ".github/workflows/bombadil-cdp.yml"
+  push:
+    branches: [main]
+    paths:
+      - "scripts/qa/bombadil*.ts"
+      - "scripts/qa/qa-bombadil-cdp.ts"
+      - "scripts/qa/silent.mjs"
+      - "unit/bombadil-cdp.test.ts"
+      - ".github/workflows/bombadil-cdp.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cdp-ownership:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bunx playwright install --with-deps chromium
+      - run: bun test unit/bombadil-cdp.test.ts
+      - run: bun scripts/qa/qa-bombadil-cdp.ts
