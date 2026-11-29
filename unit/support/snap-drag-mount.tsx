@@ -91,16 +91,18 @@ const ptr = (p: P, type: string, x: number, y: number) =>
 /** The chat's own persisted keys: the view (full screen, its mode), the place, the dock width, the fold. */
 const CHAT_KEYS = /chat-view|debug-chat-pos|chat-dock|chat-fold/;
 
-async function mount(full?: "screen" | "side", vv?: VV, allow = !!full) {
+async function mount(full?: "screen" | "side", vv?: VV, allow = !!full, pillDwell?: number) {
   const p = await page(vv);
   const { act } = await import("react");
   const { createRoot } = await import("react-dom/client");
   const { DebugChat } = await import("../../packages/debug-chat/src/DebugChat");
   const { chatPrefs } = await import("../../packages/debug-chat/src/ui-store");
+  const { setPublicConfig } = await import("../../lib/config-client");
+  setPublicConfig(pillDwell === undefined ? null : { "chat.pillZoneDwellMs": pillDwell });
   const host = p.win.document.createElement("div");
   p.win.document.body.appendChild(host);
   const root = createRoot(host as never);
-  p.win.localStorage.setItem("lk:debug-chat-open", "1");
+  p.win.localStorage.setItem("lk:debug-chat-open", pillDwell === undefined ? "1" : "0");
   chatPrefs().setState(full ? { full: true, fullMode: full } : { full: false });
   await act(() =>
     root.render(
@@ -114,6 +116,23 @@ async function mount(full?: "screen" | "side", vv?: VV, allow = !!full) {
 }
 
 describe("the drag overlay", () => {
+  it("a pill cannot expand by dropping in a zone before configured dwell, and cancel removes its pending timer", async () => {
+    const m = await mount(undefined, undefined, true, 1500);
+    try {
+      await m.act(() => void m.grip.dispatchEvent(ptr(m.p, "pointerdown", 900, 740)));
+      await m.act(() => void m.grip.dispatchEvent(ptr(m.p, "pointermove", 1020, 300)));
+      await m.frames();
+      expect(m.q('[data-testid="debug-chat-snap-zone"][data-zone="dock-right"]')).not.toBeNull();
+      expect(m.q('[data-testid="debug-chat-snap-preview"]') === null).toBe(true);
+      await m.act(() => void m.grip.dispatchEvent(ptr(m.p, "pointerup", 1020, 300)));
+      await m.frames();
+      expect(m.grip.getAttribute("aria-expanded")).toBe("false");
+      expect(m.q('[data-testid="debug-chat-snap"]')).toBeNull();
+    } finally {
+      await m.act(() => m.root.unmount());
+      await m.p.close();
+    }
+  }, 20000);
   for (const mode of ["screen", "side"] as const)
     it(`${mode}: the first restored frame keeps the grabbed control under the pointer`, async () => {
       const m = await mount(mode);

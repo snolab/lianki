@@ -106,9 +106,23 @@ describe("snapTargets: the zones (owner, 2026-11-27)", () => {
     expect(hit(desktop, 640, 799, { fullAllowed: false })).toBeNull();
   });
 
-  it("a minimized pill only moves: no zones (spec: every zone needs !minimized)", () => {
-    expect(ids(desktop, { open: false })).toEqual([]);
+  it("a minimized pill restores into screen/side zones, without a minimize corner", () => {
+    expect(ids(desktop, { open: false })).toEqual(["fullscreen", "dock-right"]);
     expect(hit(desktop, 1279, 799, { open: false })).toBeNull();
+    expect(hit(desktop, 640, 799, { open: false })).toBe("fullscreen");
+    expect(hit(desktop, 1279, 300, { open: false })).toBe("dock-right");
+    expect(hit(desktop, 600, 300, { open: false })).toBeNull();
+    expect(ids(phone, { open: false })).toEqual(["fullscreen"]);
+    expect(ids(desktop, { open: false, fullAllowed: false })).toEqual([]);
+  });
+
+  it("pill width follows the live window width unless explicitly overridden", () => {
+    const width = (o: Partial<SnapOptions>) =>
+      snapTargets(desktop, opts({ open: false, ...o }))[0]!.zone.h;
+    expect(width({ edgePx: 30 })).toBe(30);
+    expect(width({ edgePx: 30, pillEdgePx: 0 })).toBe(30);
+    expect(width({ edgePx: 30, pillEdgePx: 42 })).toBe(42);
+    expect(snapTargets(desktop, opts({ edgePx: 30, pillEdgePx: 42 }))[1]!.zone.h).toBe(30);
   });
 
   it("in full screen there is no Full screen zone; the corner and the sidebar stay", () => {
@@ -241,7 +255,7 @@ describe("the overlay mounted in DebugChat", () => {
     const out = `${r.stdout.toString()}${r.stderr.toString()}`;
     if (r.exitCode !== 0) console.error(out);
     expect(r.exitCode).toBe(0);
-    expect(out).toMatch(/\b10 pass\b/);
+    expect(out).toMatch(/\b11 pass\b/);
     expect(out).toMatch(/\b0 fail\b/);
   }, 90_000);
 });

@@ -73,6 +73,10 @@ export const SNAP_DEFAULTS = {
   fullLeavePx: 48,
   /** chat.snapZoneEdgePx: the bottom and right strips' thickness. */
   edgePx: 64,
+  /** chat.pillZoneEdgePx: 0 follows the window's live strip width. */
+  pillEdgePx: 0,
+  /** chat.pillZoneDwellMs: 0 arms a pill's target immediately. */
+  pillDwellMs: 0,
   /** chat.snapZoneCornerPx: the bottom-right corner square. */
   cornerPx: 88,
   /** chat.snapHintMs: the zones' fade and the preview's growth (≤ 200: the 0.2 s feedback floor). */
@@ -88,7 +92,7 @@ export type SnapOptions = {
   fullAllowed: boolean;
   /** The right sidebar may be docked here (full screen allowed and a wide viewport). */
   dockAllowed: boolean;
-  /** The window is open: every zone needs it (a pill only moves; docs/chat-drag-ux.md). */
+  /** Only open windows get a Minimize corner; pills can restore into screen/side zones. */
   open: boolean;
   /** Full screen is on now (no Full screen zone then; the right zone may still turn it into the sidebar). */
   full?: boolean;
@@ -99,6 +103,8 @@ export type SnapOptions = {
   /** The pill's home: its right and bottom edges, px (the chat's resting corner). */
   home: { right: number; bottom: number };
   edgePx?: number;
+  /** A positive pill-specific strip width; 0/absent follows edgePx. */
+  pillEdgePx?: number;
   cornerPx?: number;
 };
 
@@ -116,7 +122,8 @@ export function snapTargets(vp: SnapViewport, o: SnapOptions): SnapTarget[] {
   if (!w || !h) return [];
   const x0 = fin(vp.x);
   const y0 = fin(vp.y);
-  const edge = Math.max(0, Math.min(fin(o.edgePx ?? SNAP_DEFAULTS.edgePx), w / 4, h / 4));
+  const configuredEdge = !o.open && (o.pillEdgePx ?? 0) > 0 ? o.pillEdgePx : o.edgePx;
+  const edge = Math.max(0, Math.min(fin(configuredEdge ?? SNAP_DEFAULTS.edgePx), w / 4, h / 4));
   const corner = Math.max(
     0,
     Math.min(fin(o.cornerPx ?? SNAP_DEFAULTS.cornerPx), Math.min(w, h) / 3),
@@ -128,9 +135,7 @@ export function snapTargets(vp: SnapViewport, o: SnapOptions): SnapTarget[] {
       ? vp.land
       : null;
   const out: SnapTarget[] = [];
-  // A minimized pill only moves (the spec's `!minimized` on every zone).
-  if (!o.open) return out;
-  if (corner > 0) {
+  if (o.open && corner > 0) {
     const pw = Math.max(0, Math.min(fin(o.pill.w), w));
     const ph = Math.max(0, Math.min(fin(o.pill.h), h));
     const hr = Math.min(right, fin(o.home.right, right));
@@ -141,8 +146,8 @@ export function snapTargets(vp: SnapViewport, o: SnapOptions): SnapTarget[] {
       result: { x: Math.max(x0, hr - pw), y: Math.max(y0, hb - ph), w: pw, h: ph },
     });
   }
-  // Without a Minimize corner (a pill), the bottom strip runs to the corner.
-  const gap = out.length ? corner : 0;
+  // A pill keeps the same corner free for parking, without a Minimize target.
+  const gap = corner;
   if (o.fullAllowed && !o.full && edge > 0)
     out.push({
       id: "fullscreen",
