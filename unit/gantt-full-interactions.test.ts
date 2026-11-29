@@ -9,6 +9,6 @@ it("mounted Gantt state details, pinch lock and post-disclosure anchors", () => 
   const output = `${result.stdout.toString()}${result.stderr.toString()}`;
   if (result.exitCode !== 0) console.error(output);
   expect(result.exitCode).toBe(0);
-  expect(output).toMatch(/\b7 pass\b/);
+  expect(output).toMatch(/\b8 pass\b/);
   expect(output).toMatch(/\b0 fail\b/);
 }, 60_000);
