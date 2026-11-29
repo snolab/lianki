@@ -199,6 +199,7 @@ try {
           };
       }, `${ORIGIN}/debug-chat.js`);
       const page = await ctx.newPage();
+      page.setDefaultTimeout(10_000);
       await page.clock.install({ time: T0 });
       await page.goto(`${ORIGIN}/harness?open&nofrontier&eta`);
       await page.waitForSelector("[data-debug-widget] [data-debug-chat]", { timeout: 30_000 });
@@ -807,7 +808,17 @@ try {
         check(top1 === top0, `${tag}: double-tap drag does not pan the rows (${top1} vs ${top0})`);
       }
 
-      // Escape closes.
+      // A slice can also select its phase; Escape closes that note first.
+      if (await page.getByTestId("debug-chat-gantt-tick-note").count()) {
+        await page.keyboard.press("Escape");
+        await page.waitForTimeout(100);
+        check(
+          !(await page.getByTestId("debug-chat-gantt-tick-note").count()) &&
+            (await dlg.isVisible()),
+          `${tag}: Escape dismisses the selected phase before closing the chart`,
+        );
+      }
+      // With no detail note, Escape closes the chart.
       await page.keyboard.press("Escape");
       await page.waitForTimeout(100);
       check(!(await dlg.isVisible()), `${tag}: Escape closes`);

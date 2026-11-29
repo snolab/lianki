@@ -132,6 +132,7 @@
     "kysely": "0.28.17"
   },
   "patchedDependencies": {
-    "miniflare@5.20261012.0-beta": "patches/miniflare@5.20261012.0-beta.patch"
+    "miniflare@5.20261012.0-beta": "patches/miniflare@5.20261012.0-beta.patch",
+    "mongodb-memory-server-core@11.1.0": "patches/mongodb-memory-server-core@11.1.0.patch"
   }
 }
