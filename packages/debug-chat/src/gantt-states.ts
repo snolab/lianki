@@ -57,13 +57,14 @@ export const GANTT_STATUS_KEYS: readonly GanttStatusKey[] = [
   "done",
 ] as const;
 
+/** English defaults for standalone callers; the UI always passes localized labels. */
 export const GANTT_STATUS_FALLBACK_LABELS: Record<GanttStatusKey, string> = {
-  doing: "doing",
-  review: "等 CI / 测试",
-  waiting: "等外部 / 队列",
-  "waiting-owner": "等主人",
-  blocked: "阻塞",
-  done: "已完成",
+  doing: "In progress",
+  review: "Awaiting checks",
+  waiting: "Waiting",
+  "waiting-owner": "Waiting for you",
+  blocked: "Blocked",
+  done: "Done",
 };
 
 export function normalizeGanttStatus(raw?: string): GanttStatusKey {

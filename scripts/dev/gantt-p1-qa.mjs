@@ -99,6 +99,18 @@ try {
       const group = (id) => page.locator(`[data-testid="debug-chat-gantt-group"][data-id="${id}"]`);
       const toggle = async (id, open) => {
         const row = group(id);
+        if (!(await row.count())) {
+          await scroller.evaluate((el) => {
+            el.scrollTop = 0;
+          });
+          await settle();
+          for (let i = 0; !(await row.count()) && i < 20; i++) {
+            await scroller.evaluate((el) => {
+              el.scrollTop += el.clientHeight / 2;
+            });
+            await settle();
+          }
+        }
         if ((await row.getAttribute("data-open")) === String(open)) return;
         await row.evaluate((el) => el.scrollIntoView({ block: "center" }));
         await settle();
@@ -120,17 +132,12 @@ try {
       const geometry = () =>
         scroller.evaluate((el) => {
           const r = el.getBoundingClientRect();
-          const rows = Array.from(
-            el.querySelector('[data-testid="debug-chat-gantt-rows"]').children,
-          );
-          const total = rows.reduce(
-            (n, row) =>
-              n +
-              row.getBoundingClientRect().height +
-              parseFloat(getComputedStyle(row).marginBottom),
-            0,
-          );
-          const originY = rows[0].getBoundingClientRect().top + el.scrollTop - r.top;
+          // Virtual rows no longer carry flow margins and may not start at
+          // index zero. Measure the full list's actual space, not its DOM slice.
+          const list = el.querySelector('[data-testid="debug-chat-gantt-rows"]');
+          const head = Math.round(0.5 * el.clientHeight);
+          const total = list.getBoundingClientRect().height - 2 * head - 2;
+          const originY = list.getBoundingClientRect().top + el.scrollTop - r.top + head + 2;
           return {
             top: r.top,
             width: el.clientWidth,

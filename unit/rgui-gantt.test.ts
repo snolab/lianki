@@ -18,6 +18,8 @@ import {
   layoutGantt,
   scaleTimeAt,
   scaleX,
+  scaleTicks,
+  labelPx,
   windowRows,
   type GanttTask,
 } from "@snomiao/rgui/gantt";
@@ -149,4 +151,47 @@ describe("windowRows: only the rows near the view", () => {
     expect(windowRows(5, 0, 0, 600)).toEqual({ start: 0, end: 0 });
     expect(windowRows(5, Number.NaN, 0, 600)).toEqual({ start: 0, end: 0 });
   });
+});
+
+describe("windowRows with variable-height category rows", () => {
+  it("keeps a tall folded group while its middle crosses the view", () => {
+    const offsets = [0, 32, 1032, 1064, 1096];
+    expect(windowRows(4, offsets, 200, 100, 0)).toEqual({ start: 1, end: 2 });
+    expect(windowRows(4, offsets, 1032, 32, 0)).toEqual({ start: 2, end: 3 });
+    expect(windowRows(4, offsets, 1060, 40, 1)).toEqual({ start: 1, end: 4 });
+    expect(windowRows(4, offsets, 3000, 100, 0)).toEqual({ start: 4, end: 4 });
+    expect(windowRows(4, [], 0, 100)).toEqual({ start: 0, end: 0 });
+  });
+
+  it("agrees with intersecting rows across 6000 mixed heights and large scroll jumps", () => {
+    const heights = Array.from({ length: 6000 }, (_, i) => (i % 13 === 0 ? 202 : 32));
+    const offsets = [0];
+    for (const height of heights) offsets.push(offsets.at(-1)! + height);
+    for (let top = 0; top < offsets.at(-1)!; top += 3149) {
+      const out = windowRows(heights.length, offsets, top, 783, 4);
+      const visible = heights.flatMap((height, i) =>
+        offsets[i]! < top + 783 && offsets[i]! + height > top ? [i] : [],
+      );
+      expect(out).toEqual({
+        start: Math.max(0, visible[0]! - 4),
+        end: Math.min(heights.length, visible.at(-1)! + 1 + 4),
+      });
+    }
+  });
+});
+
+it("translated Now width participates in tick spacing on both axes", () => {
+  const label = "Aktueller Zeitpunkt";
+  for (const { axis, scrollLeft } of [
+    initialAxis(NOW - HOUR, NOW + HOUR, NOW, W),
+    initialLogAxis(NOW - HOUR, NOW + HOUR, NOW, W),
+  ]) {
+    const ticks = scaleTicks(axis, scrollLeft, W, NOW, 7, label);
+    expect(ticks.find((t) => t.now)?.label).toBe(label);
+    for (let i = 1; i < ticks.length; i++) {
+      const a = ticks[i - 1]!;
+      const b = ticks[i]!;
+      expect(b.x - a.x).toBeGreaterThanOrEqual((labelPx(a.label, 7) + labelPx(b.label, 7)) / 2);
+    }
+  }
 });
