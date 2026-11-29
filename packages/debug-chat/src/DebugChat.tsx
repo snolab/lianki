@@ -1793,6 +1793,9 @@ export function DebugChat({
   const [etaNow, setEtaNow] = useState(() => Date.now());
   /** The full-screen Gantt (GanttFull.tsx), opened from the ETA bar. */
   const [ganttOpen, setGanttOpen] = useState(false);
+  /** Earlier chat capture listeners must yield to this portalled overlay. */
+  const ganttOpenNow = useRef(ganttOpen);
+  ganttOpenNow.current = ganttOpen;
   /**
    * The hub's done history, asked for when the Gantt opens (and again once the
    * socket is live): older finished bars, each with its estimate vs actual.
@@ -2030,7 +2033,7 @@ export function DebugChat({
   useEffect(() => {
     if (!tree) return;
     const key = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || e.defaultPrevented || ganttOpenNow.current) return;
       // On another site, the page's Escape stays the page's unless the chat has focus.
       if (embedded) {
         const box = root.current;
@@ -3328,7 +3331,9 @@ export function DebugChat({
   useEffect(() => {
     if (!full) return;
     const key = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
+      // This capture listener predates the portalled Gantt's. Let that overlay
+      // close its note/view before any chat state or preferences can change.
+      if (e.key !== "Escape" || e.defaultPrevented || ganttOpenNow.current) return;
       // Mid-drag, Escape cancels the drag (its own listener), never full screen.
       if (dragActive()) return;
       // Native message popovers dismiss before the surrounding full-screen chat.
