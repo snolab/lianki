@@ -1,7 +1,7 @@
 /**
  * MCP Events (docs/chat-wake.md; lib/mcp-events/*): the mention match, the
  * loop guard, the thread scope, the Standard Webhooks signature, callback
- * verification, retries, revocation, the flag and its owner audience, and the
+ * verification, retries, revocation, the flag and its insider audience, and the
  * remote MCP server's forwarding. Synthetic data only: example.com accounts,
  * fake callback hosts, tokens minted in an in-memory D1.
  */
@@ -116,7 +116,7 @@ beforeEach(async () => {
      ('owner1','owner@example.com',1,'2026-11-01','2026-11-01'),
      ('user2','user2@example.com',1,'2026-11-01','2026-11-01');
      INSERT INTO account_permission (email, permission, granted_by, granted_at)
-     VALUES ('owner@example.com','dev','test',1);`,
+     VALUES ('owner@example.com','dev','test',1), ('owner@example.com','admin','test',1);`,
   );
   now = Date.parse("2026-11-27T00:00:00Z");
   flag = true;
@@ -246,9 +246,9 @@ describe("rules", () => {
     expect(outcome({ status: 429 })).toBe("retry");
     expect(outcome({ error: "timeout" })).toBe("retry");
   });
-  test("the flag is off by default, owner audience; every limit is a config key", () => {
+  test("the flag is off by default, insider audience; every limit is a config key", () => {
     expect(FLAGS[MCP_EVENTS_FLAG].default).toBe(false);
-    expect(FLAGS[MCP_EVENTS_FLAG].audience).toBe("owner");
+    expect(FLAGS[MCP_EVENTS_FLAG].audience).toBe("insider");
     for (const k of [
       "mcp.eventsSubscribePerHour",
       "mcp.eventsMaxPerToken",
@@ -331,7 +331,7 @@ describe("subscribe", () => {
     expect(sent).toEqual([]);
   });
 
-  test("flag off or not the owner audience: probe says off, methods are not found", async () => {
+  test("flag off or not the insider audience: probe says off, methods are not found", async () => {
     flag = false;
     expect((await eventsRpc(deps(), ownerToken, { method: "events/probe" })).body).toEqual({
       result: { on: false },
@@ -485,7 +485,7 @@ describe("revocation", () => {
     });
   });
 
-  test("losing the owner audience stops delivery", async () => {
+  test("losing the insider audience stops delivery", async () => {
     await subscribe();
     sent = [];
     db.raw().exec(`UPDATE account_permission SET revoked_at = 2`);

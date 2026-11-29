@@ -9,7 +9,7 @@
  *   "put", worker.ts); a person's line naming a subscribed token wakes it.
  *
  * Deny by default: the flag mcp.events, the token live with chat:read, its
- * account a `dev` holder (the flag's owner audience; lib/permissions.ts), and
+ * account an insider or admin (checked live by the shared principal), and
  * the line in exactly that token's own thread. Every I/O is injected, so
  * unit/mcp-events.test.ts runs it on bun:sqlite and a fake fetch.
  */
