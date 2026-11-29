@@ -1,6 +1,7 @@
 import { expect, it } from "bun:test";
 import { createSnapDwell } from "../packages/debug-chat/src/snap-dwell";
 import type { SnapTarget } from "../packages/debug-chat/src/snap-targets";
+import { stubGlobals } from "./support/globals";
 const target = (id: SnapTarget["id"], x = 0): SnapTarget => ({
   id,
   zone: { x, y: 0, w: 10, h: 10 },
@@ -80,4 +81,41 @@ it("cancelling a drag disarms and cancels any pending callback", () => {
   expect(c.jobs.size).toBe(0);
   expect(d.ready(a)).toBeNull();
   expect(seen).toEqual([null]);
+});
+it("the default clock schedules the configured delay and cancels a pending drag", () => {
+  const jobs = new Map<number, () => void>();
+  const waits: number[] = [];
+  const cleared: number[] = [];
+  let next = 0;
+  const restore = stubGlobals({
+    setTimeout(fn: () => void, ms: number) {
+      waits.push(ms);
+      jobs.set(++next, fn);
+      return next;
+    },
+    clearTimeout(id: number) {
+      cleared.push(id);
+      jobs.delete(id);
+    },
+  });
+  try {
+    const d = createSnapDwell(150, () => {});
+    const a = target("fullscreen");
+    d.move(a);
+    expect(waits).toEqual([150]);
+    expect(d.ready(a)).toBeNull();
+    const fire = jobs.get(1)!;
+    d.cancel();
+    expect(cleared).toEqual([1]);
+    expect(jobs.size).toBe(0);
+    fire();
+    expect(d.ready(a)).toBeNull();
+    d.move(a);
+    jobs.get(2)!();
+    expect(d.ready(a)).toEqual(a);
+    d.cancel();
+    expect(d.ready(a)).toBeNull();
+  } finally {
+    restore();
+  }
 });
