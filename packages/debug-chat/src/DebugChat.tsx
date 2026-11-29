@@ -152,6 +152,7 @@ import { UNLOCK_EVENTS, activationNow, unlockOnGesture } from "./speech-unlock";
 import { AEC_EVENT, aecOn, applyAec } from "./aec";
 import { type SpeakMeta, isWithdrawn } from "./speak-rules";
 import { createGripGesture, gripMenuPosition } from "./grip-gesture";
+import { createSnapDwell } from "./snap-dwell";
 import { createAxisLock, createDragFlag, scrubBack } from "./tap-gesture";
 import {
   DRAG_PERF_KEY,
@@ -3868,6 +3869,7 @@ export function DebugChat({
     p0: { x: number; y: number };
     /** The pointer's latest point (a re-measure hits it again). */
     last: { x: number; y: number } | null;
+    dwell?: ReturnType<typeof createSnapDwell>;
     /** Measure the viewport and zones again (next frame). */
     remeasure: () => void;
     off: () => void;
@@ -3916,6 +3918,7 @@ export function DebugChat({
           bottom: vp.y + vp.h - vp.safe.bottom - rem / 2 - reserve,
         },
         edgePx: publicCfg("chat.snapZoneEdgePx"),
+        pillEdgePx: publicCfg("chat.pillZoneEdgePx"),
         cornerPx: publicCfg("chat.snapZoneCornerPx"),
       });
       return { vp, targets };
@@ -3932,9 +3935,8 @@ export function DebugChat({
         const m = measure();
         s.vp = m.vp;
         s.targets = m.targets;
-        const hot = s.last ? snapAt(m.targets, s.last.x, s.last.y) : null;
-        s.hot = hot;
-        setSnapView({ vp: m.vp, targets: m.targets, hot: hot?.id ?? null, from: null });
+        s.dwell?.move(s.last ? snapAt(m.targets, s.last.x, s.last.y) : null);
+        setSnapView({ vp: m.vp, targets: m.targets, hot: s.hot?.id ?? null, from: null });
       });
     };
     // A rotation turns the screen under the drag: it is cancelled (the snapshot back).
@@ -3961,7 +3963,7 @@ export function DebugChat({
       pagePadding: document.documentElement.style.paddingRight,
       fullMode: fullModeNow.current,
     };
-    snapDrag.current = {
+    const session: NonNullable<typeof snapDrag.current> = {
       vp,
       targets,
       hot: null,
@@ -3970,6 +3972,7 @@ export function DebugChat({
       last: null,
       remeasure,
       off: () => {
+        session.dwell?.cancel();
         if (queued) cancelAnimationFrame(queued);
         queued = 0;
         window.removeEventListener("resize", remeasure);
@@ -3979,27 +3982,30 @@ export function DebugChat({
         window.removeEventListener("keydown", key, true);
       },
     };
+    session.dwell = createSnapDwell(openRef.current ? 0 : publicCfg("chat.pillZoneDwellMs"), (hot) => {
+      if (snapDrag.current !== session || session.hot?.id === hot?.id) return;
+      session.hot = hot;
+      const haptic = publicCfg("chat.snapHapticMs");
+      if (hot && haptic > 0) navigator.vibrate?.(haptic);
+      const r = session.rect0, p = session.last;
+      setSnapView({
+        vp: session.vp, targets: session.targets, hot: hot?.id ?? null,
+        from: p ? {x:r.x+p.x-session.p0.x,y:r.y+p.y-session.p0.y,w:r.w,h:r.h} : null,
+      });
+    });
+    snapDrag.current = session;
     setSnapView({ vp, targets, hot: null, from: null });
   };
   snapHooks.current.move = (cx, cy) => {
     const s = snapDrag.current;
     if (!s) return;
     s.last = { x: cx, y: cy };
-    const t = snapAt(s.targets, cx, cy);
-    if (t?.id === s.hot?.id) return;
-    s.hot = t;
-    // A light tick on the way in (Android; navigator.vibrate is absent on iOS).
-    const haptic = publicCfg("chat.snapHapticMs");
-    if (t && haptic > 0) navigator.vibrate?.(haptic);
-    const r = s.rect0;
-    setSnapView({
-      vp: s.vp,
-      targets: s.targets,
-      hot: t?.id ?? null,
-      from: { x: r.x + cx - s.p0.x, y: r.y + cy - s.p0.y, w: r.w, h: r.h },
-    });
+    s.dwell?.move(snapAt(s.targets, cx, cy));
   };
   snapHooks.current.drop = (cx, cy) => {
+    const active = snapDrag.current;
+    const hit = active ? snapAt(active.targets, cx, cy) : null;
+    const ready = active?.dwell?.ready(hit) ?? null;
     const s = snapEnd();
     // A free drop after leaving full screen commits leaving it, only now.
     const free = () => {
@@ -4009,7 +4015,7 @@ export function DebugChat({
     };
     if (!s) return free();
     if (pointerOffScreen(s.vp, cx, cy)) return "cancel";
-    const t = snapAt(s.targets, cx, cy);
+    const t = ready;
     if (!t) return free();
     dragSnapshot.current = null;
     applySnap(t);

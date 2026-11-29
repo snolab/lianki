@@ -2008,7 +2008,27 @@ export const CONFIG = {
     group: "chat",
     audience: "public",
     description:
-      "拖动聊天窗口时，右下角“最小化”放下区域的边长。小屏幕会自动缩到不超过短边的三分之一。",
+      "拖动展开窗口时，右下角“最小化”放下区域的边长；胶囊起拖时，同样大小的角落保留为自由停车区，不触发展开。小屏幕会自动缩到不超过短边的三分之一。",
+  }),
+  "chat.pillZoneEdgePx": int({
+    default: SNAP_DEFAULTS.pillEdgePx,
+    min: 0,
+    max: 200,
+    unit: "px",
+    group: "chat",
+    audience: "public",
+    description:
+      "从最小化胶囊起拖时，全屏和右侧栏吸附条的厚度。0 = 沿用 chat.snapZoneEdgePx 的当前值；正数单独设置，小屏仍限制为边长的四分之一。",
+  }),
+  "chat.pillZoneDwellMs": int({
+    default: SNAP_DEFAULTS.pillDwellMs,
+    min: 0,
+    max: 2000,
+    unit: "ms",
+    group: "chat",
+    audience: "public",
+    description:
+      "胶囊拖入同一吸附区后，停留多久才高亮预览并允许放下展开。0 = 立即；移动出区或换区会重新计时。区域轮廓始终在起拖时显示；展开窗口不受此延迟影响。",
   }),
   "chat.snapHintMs": int({
     default: SNAP_DEFAULTS.hintMs,
