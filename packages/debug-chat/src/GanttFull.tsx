@@ -255,7 +255,8 @@ const CHILD_INDENT = "2.75rem";
 /** The scroller's own touch-action: native pan, no page zoom (the double-tap drag sets none while armed). */
 const PAN = "pan-x pan-y";
 
-/** The ▸/▾ button's width (its height takes the row; .tap-40 makes it 40 px tall to the touch). */
+/** A disclosure keeps its 40px touch target inside its category row. */
+const GROUP_CONTROL_H = 40;
 const TOGGLE_W = 28;
 /** A slice's tap area is at least this wide (px), however short its bar. */
 const SLICE_MIN_HIT = 12;
@@ -264,7 +265,9 @@ const PICKED_MS = 2_000;
 
 /** A line's height: a folded parent grows with its lanes (gantt-groups.ts groupRowH), scaled with `rowH`. */
 const lineH = (l: GanttLine, rowH = ROW_H) =>
-  l.kind === "group" && !l.open ? Math.round(groupRowH(l.lanes, ROW_H) * (rowH / ROW_H)) : rowH;
+  l.kind === "group"
+    ? Math.max(GROUP_CONTROL_H, l.open ? rowH : Math.round(groupRowH(l.lanes, ROW_H) * (rowH / ROW_H)))
+    : rowH;
 
 /** A row's state, for its styles and the QA. */
 const stateOf = (t: EtaTask, now: number) =>

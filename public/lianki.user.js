@@ -14,7 +14,7 @@
 // @grant       GM_info
 // @grant       unsafeWindow
 // @grant       GM_registerMenuCommand
-// @version     2.24.84
+// @version     2.24.85
 // @author      lianki.com
 // @description LiCards by Lianki: turn any web page into a spaced-repetition card and review it right on the page (Alt+F). Offline-first with IndexedDB sync. Press , or . (or media keys) to control video speed with difficulty markers.
 // @description:zh    链卡（Lianki）：把任意网页变成间隔重复卡片，直接在网页上复习（Alt+F）。离线优先，IndexedDB 同步。按 , 或 .（或媒体键）调节视频速度，并标记难度。
@@ -5462,7 +5462,7 @@ button{font:inherit;cursor:pointer;min-height:40px;border:0;border-radius:999px;
       };
       je.version = "19.2.4";
     });
-    var qe = ci(function (Pge, KC) {
+    var qe = ci(function (Dge, KC) {
       KC.exports = jC();
     });
     var eN = ci(function (Gt) {
@@ -5734,7 +5734,7 @@ button{font:inherit;cursor:pointer;min-height:40px;border:0;border-radius:999px;
         };
       };
     });
-    var nN = ci(function (Ige, tN) {
+    var nN = ci(function (zge, tN) {
       tN.exports = eN();
     });
     var oN = ci(function (ar) {
@@ -5895,7 +5895,7 @@ button{font:inherit;cursor:pointer;min-height:40px;border:0;border-radius:999px;
       };
       ar.version = "19.2.4";
     });
-    var cp = ci(function ($ge, aN) {
+    var cp = ci(function (Hge, aN) {
       function iN() {
         if (
           typeof __REACT_DEVTOOLS_GLOBAL_HOOK__ > "u" ||
@@ -16619,7 +16619,7 @@ Error generating stack: ` +
       };
       Cb.version = "19.2.4";
     });
-    var vD = ci(function (Uge, yD) {
+    var vD = ci(function (Fge, yD) {
       function bD() {
         if (
           typeof __REACT_DEVTOOLS_GLOBAL_HOOK__ > "u" ||
@@ -16653,16 +16653,16 @@ Error generating stack: ` +
       Ob.jsx = _D;
       Ob.jsxs = _D;
     });
-    var xe = ci(function (Wge, RD) {
+    var xe = ci(function (Gge, RD) {
       RD.exports = MD();
     });
     var aae = {};
     var y5 = L7(() => {
       throw Error("[Lianki] partner: local speech recognition is off on other sites");
     });
-    var _ge = {};
-    R7(_ge, { mountPartner: () => Ege, mountPortable: () => Age });
-    module.exports = E7(_ge);
+    var Mge = {};
+    R7(Mge, { mountPartner: () => _ge, mountPortable: () => Ege });
+    module.exports = E7(Mge);
     var RR = te(qe(), 1),
       LR = te(vD(), 1);
     var Iu = te(qe(), 1),
@@ -17074,7 +17074,7 @@ Error generating stack: ` +
       return ET.includes(t) ? t : "en";
     }
     var se = "the Learning Partner chat (Li), a small chat panel on every Lianki page",
-      Qge = {
+      ehe = {
         polished: `In ${se}: the small mark on a voice message the partner tidied up (punctuation, misheard words); tooltip and label. One word, a past participle.`,
         summary: `In ${se}: the visible tag on a line that sums up a run of the user's spoken lines that were background talk. One word (a noun).`,
         summaryTip: `In ${se}: the tooltip of that 'Summary' tag: it is a summary of what was heard, and a tap shows the lines as heard.`,
@@ -17101,7 +17101,7 @@ Error generating stack: ` +
         restoreChat: `In ${se}: tooltip and label of the Li mark on the minimized pill, and the menu row that replaces 'Minimize': opens the full chat again. An imperative phrase.`,
         untuckChat: `In ${se}: tooltip and label of the handle left on the screen edge: brings the small chat pill back. An imperative phrase.`,
       },
-      ehe = {
+      the = {
         linkMenuTitle: `In ${se}: Heading and accessible name of the action menu opened by tapping a URL in a chat message. This menu is only for chat links, not links elsewhere on the page.`,
         linkOpen: `In ${se}: Action in that menu: follow the selected URL, using the existing external-site confirmation when needed. On the production site or for an external URL. Short imperative.`,
         linkOpenHere: `In ${se}: Action for a Lianki URL while the chat is on preview.lianki.com: open the same path/query/hash on the CURRENT preview site rather than lianki.com. Parenthetical this site clarifies the destination.`,
@@ -23358,9 +23358,9 @@ Please report this to https://github.com/markedjs/marked.`),
     _t.Tokenizer = Wb;
     _t.Hooks = bf;
     _t.parse = _t;
-    var { options: Lhe, setOptions: Che, use: Nhe, walkTokens: Ohe, parseInline: Phe } = _t;
-    var Dhe = Vo.parse,
-      Ihe = Bo.lex;
+    var { options: Che, setOptions: Nhe, use: Ohe, walkTokens: Phe, parseInline: Dhe } = _t;
+    var Ihe = Vo.parse,
+      zhe = Bo.lex;
     var Yb = new Set(["lianki.com", "www.lianki.com"]);
     var ree = /[A-Za-z0-9+.-]/,
       oee = /[A-Za-z0-9@._/:-]/,
@@ -23595,7 +23595,7 @@ Please report this to https://github.com/markedjs/marked.`),
       QI = (e, t) => `${e.label}: ${t}${e.unit ? ` ${e.unit}` : ""}`;
     var ez = "lianki-html",
       tz = 50000;
-    var Ghe = [
+    var jhe = [
       "default-src 'none'",
       "script-src 'unsafe-inline'",
       "style-src 'unsafe-inline'",
@@ -34287,9 +34287,9 @@ ${Ee}`;
         },
       };
     }
-    var Dve = BA("decade", 10),
-      Ive = BA("century", 100),
-      zve = BA("millennium", 1000);
+    var Ive = BA("decade", 10),
+      zve = BA("century", 100),
+      $ve = BA("millennium", 1000);
     function t6(e, t) {
       let n = e6(e, t),
         r = e6(e, t + 1);
@@ -36434,11 +36434,12 @@ ${y}`
       },
       Dle = "2.75rem",
       ME = "pan-x pan-y",
-      Ile = 28,
-      zle = 12,
-      $le = 2000,
-      Hle = (e, t = xd) =>
-        e.kind === "group" && !e.open ? Math.round(E3(e.lanes, xd) * (t / xd)) : t,
+      Ile = 40,
+      zle = 28,
+      $le = 12,
+      Hle = 2000,
+      Ule = (e, t = xd) =>
+        e.kind === "group" ? Math.max(Ile, e.open ? t : Math.round(E3(e.lanes, xd) * (t / xd))) : t,
       RE = (e, t) =>
         e.done
           ? "done"
@@ -36449,7 +36450,7 @@ ${y}`
               : e.at <= t
                 ? "reached"
                 : "running";
-    function Ule({ t: e, strings: t }) {
+    function Fle({ t: e, strings: t }) {
       let n = Us(e),
         { name: r, desc: o } = Qr(e.title);
       return be.jsxs("span", {
@@ -36471,7 +36472,7 @@ ${y}`
         ],
       });
     }
-    function Fle({ t: e, now: t, strings: n }) {
+    function Ble({ t: e, now: t, strings: n }) {
       let r = e.at - t;
       if (Ti(e)) {
         let s = n.etaReminder.replace("{t}", Dn(r));
@@ -36676,7 +36677,7 @@ ${y}`
         h = Ut(vi(), (z) => z.open),
         y = ze.useMemo(() => W0(m, o, h, (z) => V0(z, n), t), [m, o, h, n, t]),
         b = ze.useMemo(() => {
-          let z = y.map(($e) => Hle($e, u)),
+          let z = y.map(($e) => Ule($e, u)),
             le = [],
             Re = 0;
           for (let $e of z) (le.push(Re), (Re += $e + Ra));
@@ -37072,7 +37073,7 @@ ${y}`
       }, [y, b]),
         ze.useEffect(() => {
           if (!Te) return;
-          let z = setTimeout(() => Ie(null), $le);
+          let z = setTimeout(() => Ie(null), Hle);
           return () => clearTimeout(z);
         }, [Te]));
       let Ue = G ? lc(G) : 0,
@@ -37438,8 +37439,8 @@ ${y}`
                                   ...(z.group ? { paddingInlineStart: Dle } : {}),
                                 },
                                 children: [
-                                  be.jsx(Ule, { t: Ge, strings: n }),
-                                  be.jsx(Fle, { t: Ge, now: t, strings: n }),
+                                  be.jsx(Fle, { t: Ge, strings: n }),
+                                  be.jsx(Ble, { t: Ge, now: t, strings: n }),
                                 ],
                               }),
                             ],
@@ -37527,7 +37528,7 @@ ${y}`
                                           style: {
                                             left: Xn.x,
                                             top: Dt.top,
-                                            width: Math.max(zle, Xn.w + (Ti(Ge) ? 0 : Xn.over)),
+                                            width: Math.max($le, Xn.w + (Ti(Ge) ? 0 : Xn.over)),
                                             height: Dt.h,
                                             zIndex: 2,
                                             border: 0,
@@ -37577,7 +37578,7 @@ ${y}`
                                   onClick: () => pe(z.def.id),
                                   className: "tap-40 shrink-0 rounded p-0 leading-none",
                                   style: {
-                                    width: Ile,
+                                    width: zle,
                                     height: Math.min($e, u) - 4,
                                     border: 0,
                                     background: "transparent",
@@ -37763,8 +37764,8 @@ ${y}`
       let f = Y6(a, l, r);
       return f && a.since !== null ? { item: f, since: a.since } : null;
     }
-    var Ble = /^image\/(png|jpeg|gif|webp|avif)$/,
-      NE = (e) => Ble.test(e);
+    var Vle = /^image\/(png|jpeg|gif|webp|avif)$/,
+      NE = (e) => Vle.test(e);
     function wd(e) {
       if (!Number.isFinite(e) || e < 0) return "";
       if (e < 1024) return `${e} B`;
@@ -37937,7 +37938,7 @@ ${y}`
                   : Xe.jsx("span", {
                       "aria-hidden": true,
                       className: "flex h-16 items-center justify-center text-lg opacity-60",
-                      children: Vle(r.name),
+                      children: Wle(r.name),
                     }),
                 Xe.jsx("button", {
                   type: "button",
@@ -37971,7 +37972,7 @@ ${y}`
         }),
       });
     }
-    function Vle(e) {
+    function Wle(e) {
       let t = /\.([A-Za-z0-9]{1,5})$/.exec(e);
       return t ? t[1].toUpperCase() : "FILE";
     }
@@ -38254,7 +38255,7 @@ ${y}`
       if (!r) return null;
       return { text: r, attachments: t.refs, ...(n ? { context: { ...n } } : {}) };
     }
-    var Wle = `
+    var Gle = `
 [data-testid="model-download-modal"] {
   padding: 16px;
   padding-top: max(16px, env(safe-area-inset-top));
@@ -38300,7 +38301,7 @@ ${y}`
   }
 }
 `,
-      Gle = 0,
+      jle = 0,
       Q3 = Promise.resolve();
     function eU(e) {
       let t = globalThis.document;
@@ -38311,7 +38312,7 @@ ${y}`
         typeof t.createElement === "function"
       );
     }
-    function jle(e, t, n) {
+    function Kle(e, t, n) {
       if (!eU(n)) return Promise.resolve(false);
       let { document: r, window: o } = globalThis,
         i = wo(),
@@ -38319,7 +38320,7 @@ ${y}`
         s = new Intl.NumberFormat(i).format(e),
         l = t === "stt" ? a.modelDownloadTitleStt : a.modelDownloadTitleWake,
         u = (t === "stt" ? a.modelDownloadSttConfirm : a.modelDownloadConfirm).replace("{mb}", s),
-        f = ++Gle,
+        f = ++jle,
         p = `lk-model-download-title-${f}`,
         g = `lk-model-download-body-${f}`,
         m = r.activeElement,
@@ -38342,7 +38343,7 @@ ${y}`
           "-webkit-backdrop-filter: blur(6px)",
         ].join("; ")));
       let y = r.createElement("style");
-      ((y.textContent = Wle), h.appendChild(y));
+      ((y.textContent = Gle), h.appendChild(y));
       let b = r.createElement("div");
       (b.setAttribute("role", "alertdialog"),
         b.setAttribute("aria-modal", "true"),
@@ -38524,7 +38525,7 @@ ${y}`
           )
             n.removeEventListener("abort", a);
         } else await r;
-        return await jle(e, t, n);
+        return await Kle(e, t, n);
       } finally {
         o();
       }
@@ -38818,7 +38819,7 @@ Rules:
         else OU(e, i, r ? r(a.value, i) : a.value);
       }
     }
-    function Kle(e, t) {
+    function Yle(e, t) {
       for (let n of Reflect.ownKeys(t)) {
         let r = Object.getOwnPropertyDescriptor(t, n);
         if (!r.enumerable) continue;
@@ -38918,7 +38919,7 @@ Rules:
         int64: [BigInt("-9223372036854775808"), BigInt("9223372036854775807")],
         uint64: [BigInt(0), BigInt("18446744073709551615")],
       };
-    function Yle(e, t) {
+    function Zle(e, t) {
       let n = e._zod.def,
         r = n.checks;
       if (r && r.length > 0)
@@ -38936,7 +38937,7 @@ Rules:
       }
       return r;
     }
-    function Zle(e, t) {
+    function qle(e, t) {
       let n = e._zod.def,
         r = n.checks;
       if (r && r.length > 0)
@@ -38952,7 +38953,7 @@ Rules:
         Ei(e, eo(n, { shape: a, checks: [] }))
       );
     }
-    function qle(e, t) {
+    function Xle(e, t) {
       if (!dc(t)) throw Error("Invalid input to extend: expected a plain object");
       let n = e._zod.def.checks;
       if (n && n.length > 0) {
@@ -38967,13 +38968,13 @@ Rules:
     }
     function HU(e, t) {
       let n = {};
-      return (uc(n, e, Reflect.ownKeys(Ca(e))), Kle(n, t), n);
+      return (uc(n, e, Reflect.ownKeys(Ca(e))), Yle(n, t), n);
     }
-    function Xle(e, t) {
+    function Jle(e, t) {
       if (!dc(t)) throw Error("Invalid input to safeExtend: expected a plain object");
       return Ei(e, eo(e._zod.def, { shape: HU(e, t) }));
     }
-    function Jle(e, t) {
+    function Qle(e, t) {
       if (!t?._zod?.def)
         throw Error(
           "Invalid input to merge: expected an object schema. To merge a plain shape, use `.extend()`.",
@@ -39009,7 +39010,7 @@ Rules:
         Ei(t, eo(t._zod.def, { shape: l, checks: [] }))
       );
     }
-    function Qle(e, t, n) {
+    function ece(e, t, n) {
       let r = n ? new Set(ov(t, n)) : undefined,
         o = {};
       return (
@@ -39082,10 +39083,10 @@ Rules:
       if ((s.path ?? (s.path = []), (s.message = a), t?.reportInput)) s.input = e.input;
       return s;
     }
-    var ece = /[\uD800-\uDBFF]/;
+    var tce = /[\uD800-\uDBFF]/;
     function av(e) {
       let t = e.length;
-      if (!ece.test(e)) return t;
+      if (!tce.test(e)) return t;
       let n = t;
       for (let r = 0; r < t - 1; r++)
         if ((e.charCodeAt(r) & 64512) === 55296 && (e.charCodeAt(r + 1) & 64512) === 56320)
@@ -39126,7 +39127,7 @@ Rules:
       for (let n in t) {
         let r = Object.getOwnPropertyDescriptor(t, n);
         if (r.get) Object.defineProperty(e, n, { ...r, enumerable: false });
-        else tce(e, n, r.value);
+        else nce(e, n, r.value);
       }
     }
     function Na(e, t, n, r = true) {
@@ -39159,7 +39160,7 @@ Rules:
       }
       return t;
     }
-    function tce(e, t, n) {
+    function nce(e, t, n) {
       Object.defineProperty(e, t, {
         configurable: true,
         get() {
@@ -39170,13 +39171,13 @@ Rules:
         },
       });
     }
-    function nce(e, t) {
+    function rce(e, t) {
       let n = Object.getPrototypeOf(e);
       return t in n ? undefined : n;
     }
     var BE,
       Bs = false,
-      rce = {
+      oce = {
         configurable: true,
         get() {
           Bs = true;
@@ -39193,7 +39194,7 @@ Rules:
         Object.defineProperty(r, t, {
           configurable: true,
           get() {
-            Object.defineProperty(this, t, rce);
+            Object.defineProperty(this, t, oce);
             let o = Bs;
             Bs = false;
             try {
@@ -39210,8 +39211,8 @@ Rules:
           },
         }));
     }
-    function oce(e, t, n, r) {
-      let o = nce(e, t);
+    function ice(e, t, n, r) {
+      let o = rce(e, t);
       if (!o) return;
       Object.defineProperty(o, t, {
         configurable: true,
@@ -39234,15 +39235,15 @@ Rules:
         },
       });
     }
-    var ice = "~constantCatch";
+    var ace = "~constantCatch";
     function GU(e) {
       let t = () => e;
-      return ((t[ice] = true), t);
+      return ((t[ace] = true), t);
     }
     var jU;
     var ZE = { value: undefined, enumerable: false },
       KU = "captureStackTrace" in Error ? Error : null;
-    function ace(e) {
+    function sce(e) {
       let t = KU;
       if (t) {
         let n = t.stackTraceLimit;
@@ -39297,7 +39298,7 @@ Rules:
       class u extends c {}
       Object.defineProperty(u, "name", { value: e });
       function f(p) {
-        let g = r?.Parent ? ace(u) : this;
+        let g = r?.Parent ? sce(u) : this;
         l(g, p);
         let m = g._zod.deferred;
         if (m) {
@@ -39339,14 +39340,14 @@ Rules:
       if (e) Object.assign(Cr, e);
       return Cr;
     }
-    function sce() {
+    function lce() {
       let e = this._zod;
       return (e.message ?? (e.message = JSON.stringify(e.def, Tm, 2)), e.message);
     }
-    function lce(e) {
+    function cce(e) {
       this._zod.message = e;
     }
-    var cce = { get: sce, set: lce, enumerable: true, configurable: true },
+    var uce = { get: lce, set: cce, enumerable: true, configurable: true },
       XE = { value: undefined, enumerable: false },
       YU = new WeakSet([Object.prototype, Error.prototype]),
       ZU = (e, t) => {
@@ -39354,7 +39355,7 @@ Rules:
           (XE.value = t),
           Object.defineProperty(e, "issues", XE),
           (XE.value = undefined),
-          Object.defineProperty(e, "message", cce));
+          Object.defineProperty(e, "message", uce));
         let n = Object.getPrototypeOf(e);
         if (!YU.has(n))
           (YU.add(n),
@@ -39382,8 +39383,8 @@ Rules:
             }));
       },
       qU = Q("$ZodError", ZU),
-      rxe = Q("$ZodError", ZU, undefined, { Parent: Error });
-    function uce(e, t, n) {
+      oxe = Q("$ZodError", ZU, undefined, { Parent: Error });
+    function dce(e, t, n) {
       if (!Object.prototype.hasOwnProperty.call(e, t))
         if (t === "__proto__")
           Object.defineProperty(e, t, {
@@ -39399,7 +39400,7 @@ Rules:
       let n = {},
         r = [];
       for (let o of e.issues)
-        if (o.path.length > 0) uce(n, o.path[0], () => []).push(t(o));
+        if (o.path.length > 0) dce(n, o.path[0], () => []).push(t(o));
         else r.push(t(o));
       return { formErrors: r, fieldErrors: n };
     }
@@ -39495,21 +39496,21 @@ Rules:
       if (i instanceof Promise) i = await i;
       return i.issues.length ? QU(e, i.issues, o) : { success: true, data: i.value };
     };
-    var dce = Symbol.for("zod.compile.invalid"),
-      pce = Symbol.for("zod.compile.fallback"),
+    var pce = Symbol.for("zod.compile.invalid"),
+      fce = Symbol.for("zod.compile.fallback"),
       JE = (e, t, n) => {
         let r = e._zod.bag.validator;
         if (r !== undefined) {
-          if (r(t) !== dce) return true;
+          if (r(t) !== pce) return true;
           if (r.definite === true && n === undefined) return false;
         }
-        return fce(e, t, n);
+        return mce(e, t, n);
       };
-    function fce(e, t, n) {
+    function mce(e, t, n) {
       let r = n ? { ...n, async: false, abortEarly: true } : { async: false, abortEarly: true },
         o = e._zod.bag.fallbackRun,
         i;
-      if (o) ((r[pce] = true), (i = o({ value: t, issues: [] }, r)));
+      if (o) ((r[fce] = true), (i = o({ value: t, issues: [] }, r)));
       else i = e._zod.run({ value: t, issues: [] }, r);
       if (i instanceof Promise) throw new Ri();
       return i.issues.length === 0;
@@ -39577,10 +39578,10 @@ Rules:
       };
     var b8 =
       /^(?:[A-Za-z0-9_'+\-]+\.)*[A-Za-z0-9_'+\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$/;
-    var mce =
+    var gce =
       "^(?=[\\s\\S]*[\\p{Extended_Pictographic}\\p{Regional_Indicator}\\u20E3])[\\p{Extended_Pictographic}\\p{Emoji_Component}]+$";
     function y8() {
-      return new RegExp(mce, "u");
+      return new RegExp(gce, "u");
     }
     var v8 =
         /^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])$/,
@@ -39596,10 +39597,10 @@ Rules:
       E8 = /^\+[1-9]\d{6,14}$/;
     var _8 =
       "(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))";
-    function gce(e) {
+    function hce(e) {
       return new RegExp(`^${e}$`);
     }
-    var M8 = gce(_8);
+    var M8 = hce(_8);
     function e_(e) {
       return typeof e.precision === "number"
         ? e.precision === -1
@@ -40035,7 +40036,7 @@ ${t.join(`
       ),
       iF = (e, t) =>
         e.issues.length ? { issues: e.issues.map((n) => Mi(n, t, to())) } : { value: e.value };
-    async function hce(e, t) {
+    async function bce(e, t) {
       let n = { async: true };
       return iF(await e._zod.run({ value: t, issues: [] }, n), n);
     }
@@ -40047,7 +40048,7 @@ ${t.join(`
             let r = e._zod.run({ value: t, issues: [] }, n);
             if (!(r instanceof Promise)) return iF(r, n);
           } catch (r) {}
-          return hce(e, t);
+          return bce(e, t);
         },
         vendor: "zod",
         version: 1,
@@ -40095,11 +40096,11 @@ ${t.join(`
         return false;
       }
     }
-    function bce(e, t) {
-      if (!("normalize" in t) && !("hostname" in t) && !("protocol" in t)) return uF(e) || hv;
-      return yce(e, t);
-    }
     function yce(e, t) {
+      if (!("normalize" in t) && !("hostname" in t) && !("protocol" in t)) return uF(e) || hv;
+      return vce(e, t);
+    }
+    function vce(e, t) {
       if (!t.normalize && t.protocol?.source === A8.source && !/^https?:\/\//i.test(e)) return cF;
       try {
         if (typeof URL < "u") {
@@ -40111,14 +40112,14 @@ ${t.join(`
         return hv;
       }
     }
-    var vce = /[\t\n\r]/g;
+    var kce = /[\t\n\r]/g;
     function Z8(e) {
-      return e.replace(vce, "");
-    }
-    function kce(e, t) {
-      return ((t.lastIndex = 0), t.test(e.hostname));
+      return e.replace(kce, "");
     }
     function xce(e, t) {
+      return ((t.lastIndex = 0), t.test(e.hostname));
+    }
+    function wce(e, t) {
       return (
         (t.lastIndex = 0), t.test(e.protocol.endsWith(":") ? e.protocol.slice(0, -1) : e.protocol)
       );
@@ -40128,7 +40129,7 @@ ${t.join(`
           (e._zod.check = (n) => {
             try {
               let r = n.value.trim(),
-                o = bce(r, t);
+                o = yce(r, t);
               if (o === cF) {
                 n.issues.push({
                   code: "invalid_format",
@@ -40154,7 +40155,7 @@ ${t.join(`
                 n.value = Z8(r);
                 return;
               }
-              if (t.hostname && !kce(o, t.hostname))
+              if (t.hostname && !xce(o, t.hostname))
                 n.issues.push({
                   code: "invalid_format",
                   format: "url",
@@ -40164,7 +40165,7 @@ ${t.join(`
                   inst: e,
                   continue: !t.abort,
                 });
-              if (t.protocol && !xce(o, t.protocol))
+              if (t.protocol && !wce(o, t.protocol))
                 n.issues.push({
                   code: "invalid_format",
                   format: "url",
@@ -40225,9 +40226,9 @@ ${t.join(`
       SF = Q("$ZodIPv4", (e, t) => {
         (t.pattern ?? (t.pattern = v8), Ft.init(e, t));
       }),
-      wce = /^[0-9a-fA-F:.]+$/;
+      Sce = /^[0-9a-fA-F:.]+$/;
     function TF(e) {
-      if (!wce.test(e)) return false;
+      if (!Sce.test(e)) return false;
       return uF(`http://[${e}]`);
     }
     var AF = Q("$ZodIPv6", (e, t) => {
@@ -40247,7 +40248,7 @@ ${t.join(`
     var EF = Q("$ZodCIDRv4", (e, t) => {
       (t.pattern ?? (t.pattern = x8), Ft.init(e, t));
     });
-    function Sce(e) {
+    function Tce(e) {
       let t = e.split("/");
       if (t.length !== 2) return false;
       let [n, r] = t;
@@ -40261,7 +40262,7 @@ ${t.join(`
       (t.pattern ?? (t.pattern = w8),
         Ft.init(e, t),
         (e._zod.check = (n) => {
-          if (!Sce(n.value))
+          if (!Tce(n.value))
             n.issues.push({
               code: "invalid_format",
               format: "cidrv6",
@@ -40297,7 +40298,7 @@ ${t.join(`
           }));
       }),
       vv = /^[A-Za-z0-9_-]*$/;
-    function Tce(e) {
+    function Ace(e) {
       if (!vv.test(e)) return false;
       let t = e.replace(/[-_]/g, (r) => (r === "-" ? "+" : "/")),
         n = t.padEnd(Math.ceil(t.length / 4) * 4, "=");
@@ -40307,7 +40308,7 @@ ${t.join(`
         (t.pattern ?? (t.pattern = vv),
           Ft.init(e, t),
           (e._zod.check = (n) => {
-            if (Tce(n.value)) return;
+            if (Ace(n.value)) return;
             n.issues.push({
               code: "invalid_format",
               format: "base64url",
@@ -40320,7 +40321,7 @@ ${t.join(`
       CF = Q("$ZodE164", (e, t) => {
         (t.pattern ?? (t.pattern = E8), Ft.init(e, t));
       });
-    function Ace(e, t = null) {
+    function Ece(e, t = null) {
       try {
         let n = e.split(".");
         if (n.length !== 3) return false;
@@ -40338,7 +40339,7 @@ ${t.join(`
     var NF = Q("$ZodJWT", (e, t) => {
       (Ft.init(e, t),
         (e._zod.check = (n) => {
-          if (Ace(n.value, t.alg)) return;
+          if (Ece(n.value, t.alg)) return;
           n.issues.push({
             code: "invalid_format",
             format: "jwt",
@@ -40405,7 +40406,7 @@ ${t.join(`
             n.issues.push({ expected: "never", code: "invalid_type", input: n.value, inst: e }), n
           )));
       });
-    function Ece(e, t) {
+    function _ce(e, t) {
       let n = YE(e._zod.def.checks);
       if (!n.length) return;
       let r = Math.min(...n.map((i) => i[0])),
@@ -40422,7 +40423,7 @@ ${t.join(`
         return o(i, a);
       };
     }
-    var _ce = (e) => (Array.isArray(e) ? e.length : -1);
+    var Mce = (e) => (Array.isArray(e) ? e.length : -1);
     function q8(e, t, n) {
       if (e.issues.length) t.issues.push(...Ws(n, e.issues));
       t.value[n] = e.value;
@@ -40449,7 +40450,7 @@ ${t.join(`
           if (a.length) return Promise.all(a).then(() => r);
           return r;
         }),
-        Ece(e, _ce));
+        _ce(e, Mce));
     });
     function bv(e, t, n, r, o, i) {
       let a = n in r,
@@ -40473,11 +40474,11 @@ ${t.join(`
         if (a || (o === "defaulted" && !s)) t.value[n] = undefined;
       } else t.value[n] = e.value;
     }
-    var Mce = [];
+    var Rce = [];
     function $F(e) {
       let t = Object.keys(e.shape),
         n = Object.getOwnPropertySymbols(e.shape),
-        r = n.length ? n : Mce,
+        r = n.length ? n : Rce,
         o = r.length ? [...t, ...r] : t;
       for (let a of o)
         if (!e.shape?.[a]?._zod?.traits?.has("$ZodType"))
@@ -40522,7 +40523,7 @@ ${t.join(`
       if (!e.length) return n;
       return Promise.all(e).then(() => n);
     }
-    var Rce = Q("$ZodObject", (e, t) => {
+    var Lce = Q("$ZodObject", (e, t) => {
         Kt.init(e, t);
         let n = Object.getOwnPropertyDescriptor(t, "shape"),
           r = n?.get ? n.get.raw : (t.shape ?? {});
@@ -40582,7 +40583,7 @@ ${t.join(`
           }));
       }),
       UF = Q("$ZodObjectJIT", (e, t) => {
-        Rce.init(e, t);
+        Lce.init(e, t);
         let n = e._zod.parse,
           r = ev(() => $F(t)),
           o = Cr.memoizer,
@@ -41304,20 +41305,20 @@ ${t.join(`
             else if (Array.isArray(p)) for (let g of p) i(g);
           }
       }
-      return (t.delete(e), Lce(e, o));
+      return (t.delete(e), Cce(e, o));
     }
-    function Lce(e, t) {
+    function Cce(e, t) {
       if (t !== wv) iB.set(e, t === Lm);
       return t;
     }
-    function Cce(e, t) {
+    function Nce(e, t) {
       let n = e.buckets.get(t);
       if (!n) ((n = new WeakMap()), e.buckets.set(t, n));
       return n;
     }
     var kv,
       xv = [],
-      Nce = {
+      Oce = {
         alloc(e, t, n) {
           let r = kv;
           if (!r) return n;
@@ -41331,7 +41332,7 @@ ${t.join(`
             e._zod.deferred.push(() => {
               let n = e._zod.parse,
                 r = (o, i) => {
-                  if (i.direction !== "backward" && Oce(i, o.value)) throw new rB();
+                  if (i.direction !== "backward" && Pce(i, o.value)) throw new rB();
                   return n(o, i);
                 };
               if (((e._zod.parse = r), e._zod.run === n)) e._zod.run = r;
@@ -41362,7 +41363,7 @@ ${t.join(`
                   if (!f) ((f = { buckets: new WeakMap(), backEdges: undefined }), (c[f_] = f));
                   let p;
                   if (o === c) p = i;
-                  else ((p = Cce(f, e)), (o = c), (i = p));
+                  else ((p = Nce(f, e)), (o = c), (i = p));
                   let g = p.get(u);
                   if (g) {
                     if (((l.value = g.value), g.issues)) {
@@ -41391,13 +41392,13 @@ ${t.join(`
         },
       };
     function aB() {
-      return Nce;
+      return Oce;
     }
-    function Oce(e, t) {
+    function Pce(e, t) {
       let n = e[f_]?.backEdges;
       return n !== undefined && oB(t) && n.has(t);
     }
-    var Pce = () => {
+    var Dce = () => {
       let e = {
         string: { unit: "characters", verb: "to have" },
         file: { unit: "bytes", verb: "to have" },
@@ -41499,7 +41500,7 @@ ${t.join(`
       };
     };
     function m_() {
-      return { localeError: Pce() };
+      return { localeError: Dce() };
     }
     var sB;
 
@@ -41535,10 +41536,10 @@ ${t.join(`
         return this._map.has(e);
       }
     }
-    function Dce() {
+    function Ice() {
       return new lB();
     }
-    (sB = globalThis).__zod_globalRegistry ?? (sB.__zod_globalRegistry = Dce());
+    (sB = globalThis).__zod_globalRegistry ?? (sB.__zod_globalRegistry = Ice());
     var fc = globalThis.__zod_globalRegistry;
     function cB(e) {
       if (e.checks) e.checks = [...e.checks];
@@ -41862,7 +41863,7 @@ ${t.join(`
       return new e({ type: "custom", check: "custom", fn: t, ...Pe(n) });
     }
     function WB(e, t) {
-      let n = Ice(
+      let n = zce(
         (r) => (
           (r.addIssue = (o) => {
             if (typeof o === "string") r.issues.push(pc(o, r.value, n._zod.def));
@@ -41881,7 +41882,7 @@ ${t.join(`
       );
       return n;
     }
-    function Ice(e, t) {
+    function zce(e, t) {
       let n = new Zn({ check: "custom", ...Pe(t) });
       return ((n._zod.check = e), n);
     }
@@ -42095,7 +42096,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       }
       return o;
     }
-    function zce(e) {
+    function $ce(e) {
       let t = e.allOf;
       if (!Array.isArray(t) || t.length < 2) return;
       for (let o of ZB) if (o in e) return;
@@ -42172,7 +42173,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
               if (f) f.push(c);
               else s.set(u, [c]);
             }
-          for (let l of e.intersections) for (let c of s.get(l) ?? []) zce(c);
+          for (let l of e.intersections) for (let c of s.get(l) ?? []) $ce(c);
         }
       }
       let o = {};
@@ -42304,7 +42305,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         let [r, o] = e[n.format];
         (Ad(t, "minimum", r), Ed(t, "maximum", o));
       },
-      $ce = {
+      Hce = {
         greater_than: (e, t) => Ad(e, t.inclusive ? "minimum" : "exclusiveMinimum", t.value),
         less_than: (e, t) => Ed(e, t.inclusive ? "maximum" : "exclusiveMaximum", t.value),
         multiple_of: (e, t) => tV(e, t.value),
@@ -42327,7 +42328,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       let t = {},
         n = e._zod.def,
         r = e._zod.traits.has("$ZodCheck") ? [e, ...(n.checks ?? [])] : (n.checks ?? []);
-      for (let i of r) $ce[i._zod.def.check]?.(t, i._zod.def);
+      for (let i of r) Hce[i._zod.def.check]?.(t, i._zod.def);
       let o = e._zod.bag;
       if (o.minimum !== undefined) Ad(t, "minimum", o.minimum);
       if (o.exclusiveMinimum !== undefined) Ad(t, "exclusiveMinimum", o.exclusiveMinimum);
@@ -42341,18 +42342,18 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       for (let i of o.patterns ?? []) nV(t, i);
       return t;
     }
-    var Hce = {
+    var Uce = {
         guid: "uuid",
         url: "uri",
         datetime: "date-time",
         json_string: "json-string",
         regex: "",
       },
-      Uce = new Map([
+      Fce = new Map([
         [c_, S8],
         [vv, T8],
       ]),
-      iV = (e) => Uce.get(e) ?? e,
+      iV = (e) => Fce.get(e) ?? e,
       aV = (e, t, n, r) => {
         let o = n;
         o.type = "string";
@@ -42367,7 +42368,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         if (typeof i === "number") o.minLength = i;
         if (typeof a === "number") o.maxLength = a;
         if (s) {
-          if (((o.format = Hce[s] ?? s), o.format === "")) delete o.format;
+          if (((o.format = Uce[s] ?? s), o.format === "")) delete o.format;
           if (s === "time" || u) delete o.format;
         }
         if (c) o.contentEncoding = c;
@@ -42567,7 +42568,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       return g;
     }
     var C_ = new WeakMap();
-    function Fce(e) {
+    function Bce(e) {
       let t = new Map();
       for (let r of e.seen.values()) if (r.def && !t.has(r.schema)) t.set(r.schema, r);
       let n = new Map();
@@ -42599,7 +42600,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           if (t.target === "draft-07" || t.target === "draft-2020-12") {
             o.propertyNames = pn(i.keyType, t, { ...r, path: [...r.path, "propertyNames"] });
             let u = C_.get(t);
-            if (!u) ((u = []), C_.set(t, u), t.deferred.push(() => Fce(t)));
+            if (!u) ((u = []), C_.set(t, u), t.deferred.push(() => Bce(t)));
             u.push(e);
           }
           o.additionalProperties = pn(i.valueType, t, {
@@ -42703,7 +42704,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         },
       });
     }
-    var Zce = (e, t) => {
+    var qce = (e, t) => {
       (qU.init(e, t), (e.name = "ZodError"));
       let n = Object.getPrototypeOf(e);
       if (MV.has(n)) return;
@@ -42724,7 +42725,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           },
         }));
     };
-    var no = Q("ZodError", Zce, undefined, { Parent: Error });
+    var no = Q("ZodError", qce, undefined, { Parent: Error });
     var RV = uv(no),
       LV = dv(no),
       CV = pv(no),
@@ -42737,13 +42738,13 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       $V = i8(no),
       HV = a8(no),
       UV = s8(no);
-    function Xce() {
+    function Jce() {
       if (!Cr.localeError) to(m_());
     }
     function Nv() {
       if (!Cr.memoizer) to({ memoizer: aB() });
     }
-    var Xt = Q("ZodType", (e, t) => (Xce(), Kt.init(e, t), (e.def = t), (e.type = t.type), e), {
+    var Xt = Q("ZodType", (e, t) => (Jce(), Kt.init(e, t), (e.def = t), (e.type = t.type), e), {
         check(...e) {
           let t = this.def;
           return this.clone(
@@ -42773,10 +42774,10 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           return (e.add(this, t), this);
         },
         refine(e, t) {
-          return this.check(Kue(e, t));
+          return this.check(Yue(e, t));
         },
         superRefine(e, t) {
-          return this.check(Yue(e, t));
+          return this.check(Zue(e, t));
         },
         overwrite(e) {
           return this.check(Gs(e));
@@ -42785,7 +42786,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           return VV(this);
         },
         exactOptional() {
-          return Pue(this);
+          return Due(this);
         },
         nullable() {
           return WV(this);
@@ -42794,7 +42795,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           return VV(WV(this));
         },
         nonoptional(e) {
-          return Uue(this, e);
+          return Fue(this, e);
         },
         array() {
           return In(this);
@@ -42803,25 +42804,25 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           return Ov([this, e]);
         },
         and(e) {
-          return Lue(this, e);
+          return Cue(this, e);
         },
         transform(e) {
-          return GV(this, Oue(e));
+          return GV(this, Pue(e));
         },
         default(e) {
-          return zue(this, e);
+          return $ue(this, e);
         },
         prefault(e) {
-          return Hue(this, e);
+          return Uue(this, e);
         },
         catch(e) {
-          return Bue(this, e);
+          return Vue(this, e);
         },
         pipe(e) {
           return GV(this, e);
         },
         readonly() {
-          return Gue(this);
+          return jue(this);
         },
         describe(e) {
           let t = this.clone();
@@ -42968,26 +42969,26 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           },
         ),
       ),
-      Jce = Q(
+      Qce = Q(
         "ZodString",
         (e, t) => {
           (yv.init(e, t), jV.init(e, t));
         },
         {
           email(e) {
-            return this.check(dB(rue, e));
+            return this.check(dB(oue, e));
           },
           url(e) {
-            return this.check(bB(iue, e));
+            return this.check(bB(aue, e));
           },
           jwt(e) {
-            return this.check(NB(kue, e));
+            return this.check(NB(xue, e));
           },
           emoji(e) {
-            return this.check(yB(aue, e));
+            return this.check(yB(sue, e));
           },
           guid(e) {
-            return this.check(pB(oue, e));
+            return this.check(pB(iue, e));
           },
           uuid(e) {
             return this.check(fB(Cv, e));
@@ -43002,131 +43003,131 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             return this.check(hB(Cv, e));
           },
           nanoid(e) {
-            return this.check(vB(sue, e));
+            return this.check(vB(lue, e));
           },
           cuid(e) {
-            return this.check(kB(lue, e));
+            return this.check(kB(cue, e));
           },
           cuid2(e) {
-            return this.check(xB(cue, e));
+            return this.check(xB(uue, e));
           },
           ulid(e) {
-            return this.check(wB(uue, e));
+            return this.check(wB(due, e));
           },
           base64(e) {
-            return this.check(RB(bue, e));
+            return this.check(RB(yue, e));
           },
           base64url(e) {
-            return this.check(LB(yue, e));
+            return this.check(LB(vue, e));
           },
           xid(e) {
-            return this.check(SB(due, e));
+            return this.check(SB(pue, e));
           },
           ksuid(e) {
-            return this.check(TB(pue, e));
+            return this.check(TB(fue, e));
           },
           ipv4(e) {
-            return this.check(AB(fue, e));
+            return this.check(AB(mue, e));
           },
           ipv6(e) {
-            return this.check(EB(mue, e));
+            return this.check(EB(gue, e));
           },
           cidrv4(e) {
-            return this.check(_B(gue, e));
+            return this.check(_B(hue, e));
           },
           cidrv6(e) {
-            return this.check(MB(hue, e));
+            return this.check(MB(bue, e));
           },
           e164(e) {
-            return this.check(CB(vue, e));
+            return this.check(CB(kue, e));
           },
           datetime(e) {
-            return this.check(OB(Qce, e));
+            return this.check(OB(eue, e));
           },
           date(e) {
-            return this.check(PB(eue, e));
+            return this.check(PB(tue, e));
           },
           time(e) {
-            return this.check(DB(tue, e));
+            return this.check(DB(nue, e));
           },
           duration(e) {
-            return this.check(IB(nue, e));
+            return this.check(IB(rue, e));
           },
         },
       );
     function Me(e) {
-      return uB(Jce, e);
+      return uB(Qce, e);
     }
     var Jt = Q("ZodStringFormat", (e, t) => {
         (Ft.init(e, t), jV.init(e, t));
       }),
-      Qce = Q("ZodISODateTime", (e, t) => {
+      eue = Q("ZodISODateTime", (e, t) => {
         (vF.init(e, t), Jt.init(e, t));
       }),
-      eue = Q("ZodISODate", (e, t) => {
+      tue = Q("ZodISODate", (e, t) => {
         (kF.init(e, t), Jt.init(e, t));
       }),
-      tue = Q("ZodISOTime", (e, t) => {
+      nue = Q("ZodISOTime", (e, t) => {
         (xF.init(e, t), Jt.init(e, t));
       }),
-      nue = Q("ZodISODuration", (e, t) => {
+      rue = Q("ZodISODuration", (e, t) => {
         (wF.init(e, t), Jt.init(e, t));
       }),
-      rue = Q("ZodEmail", (e, t) => {
+      oue = Q("ZodEmail", (e, t) => {
         (lF.init(e, t), Jt.init(e, t));
       });
-    var oue = Q("ZodGUID", (e, t) => {
+    var iue = Q("ZodGUID", (e, t) => {
       (aF.init(e, t), Jt.init(e, t));
     });
     var Cv = Q("ZodUUID", (e, t) => {
       (sF.init(e, t), Jt.init(e, t));
     });
-    var iue = Q("ZodURL", (e, t) => {
+    var aue = Q("ZodURL", (e, t) => {
       (dF.init(e, t), Jt.init(e, t));
     });
-    var aue = Q("ZodEmoji", (e, t) => {
+    var sue = Q("ZodEmoji", (e, t) => {
       (pF.init(e, t), Jt.init(e, t));
     });
-    var sue = Q("ZodNanoID", (e, t) => {
+    var lue = Q("ZodNanoID", (e, t) => {
       (fF.init(e, t), Jt.init(e, t));
     });
-    var lue = Q("ZodCUID", (e, t) => {
+    var cue = Q("ZodCUID", (e, t) => {
       (mF.init(e, t), Jt.init(e, t));
     });
-    var cue = Q("ZodCUID2", (e, t) => {
+    var uue = Q("ZodCUID2", (e, t) => {
       (gF.init(e, t), Jt.init(e, t));
     });
-    var uue = Q("ZodULID", (e, t) => {
+    var due = Q("ZodULID", (e, t) => {
       (hF.init(e, t), Jt.init(e, t));
     });
-    var due = Q("ZodXID", (e, t) => {
+    var pue = Q("ZodXID", (e, t) => {
       (bF.init(e, t), Jt.init(e, t));
     });
-    var pue = Q("ZodKSUID", (e, t) => {
+    var fue = Q("ZodKSUID", (e, t) => {
       (yF.init(e, t), Jt.init(e, t));
     });
-    var fue = Q("ZodIPv4", (e, t) => {
+    var mue = Q("ZodIPv4", (e, t) => {
       (SF.init(e, t), Jt.init(e, t));
     });
-    var mue = Q("ZodIPv6", (e, t) => {
+    var gue = Q("ZodIPv6", (e, t) => {
       (AF.init(e, t), Jt.init(e, t));
     });
-    var gue = Q("ZodCIDRv4", (e, t) => {
+    var hue = Q("ZodCIDRv4", (e, t) => {
       (EF.init(e, t), Jt.init(e, t));
     });
-    var hue = Q("ZodCIDRv6", (e, t) => {
+    var bue = Q("ZodCIDRv6", (e, t) => {
       (_F.init(e, t), Jt.init(e, t));
     });
-    var bue = Q("ZodBase64", (e, t) => {
+    var yue = Q("ZodBase64", (e, t) => {
       (RF.init(e, t), Jt.init(e, t));
     });
-    var yue = Q("ZodBase64URL", (e, t) => {
+    var vue = Q("ZodBase64URL", (e, t) => {
       (LF.init(e, t), Jt.init(e, t));
     });
-    var vue = Q("ZodE164", (e, t) => {
+    var kue = Q("ZodE164", (e, t) => {
       (CF.init(e, t), Jt.init(e, t));
     });
-    var kue = Q("ZodJWT", (e, t) => {
+    var xue = Q("ZodJWT", (e, t) => {
       (NF.init(e, t), Jt.init(e, t));
     });
     var KV = Q(
@@ -43205,31 +43206,31 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     function Ct(e) {
       return zB(KV, e);
     }
-    var xue = Q("ZodNumberFormat", (e, t) => {
+    var wue = Q("ZodNumberFormat", (e, t) => {
       (OF.init(e, t), KV.init(e, t));
     });
     function FV(e) {
-      return $B(xue, e);
+      return $B(wue, e);
     }
-    var wue = Q("ZodBoolean", (e, t) => {
+    var Sue = Q("ZodBoolean", (e, t) => {
       (PF.init(e, t), Xt.init(e, t), (e._zod.processJSONSchema = (n, r, o) => lV(e, n, r, o)));
     });
     function Ao(e) {
-      return HB(wue, e);
+      return HB(Sue, e);
     }
-    var Sue = Q("ZodUnknown", (e, t) => {
+    var Tue = Q("ZodUnknown", (e, t) => {
       (DF.init(e, t), Xt.init(e, t), (e._zod.processJSONSchema = (n, r, o) => uV(e, n, r, o)));
     });
     function D_() {
-      return UB(Sue);
+      return UB(Tue);
     }
-    var Tue = Q("ZodNever", (e, t) => {
+    var Aue = Q("ZodNever", (e, t) => {
       (IF.init(e, t), Xt.init(e, t), (e._zod.processJSONSchema = (n, r, o) => cV(e, n, r, o)));
     });
-    function Aue(e) {
-      return FB(Tue, e);
+    function Eue(e) {
+      return FB(Aue, e);
     }
-    var Eue = Q(
+    var _ue = Q(
       "ZodArray",
       (e, t) => {
         (Nv(),
@@ -43257,16 +43258,16 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       },
     );
     function In(e, t) {
-      return BB(Eue, e, t);
+      return BB(_ue, e, t);
     }
-    var _ue = Q(
+    var Mue = Q(
       "ZodObject",
       (e, t) => {
         (Nv(),
           UF.init(e, t),
           Xt.init(e, t),
           (e._zod.processJSONSchema = (n, r, o) => hV(e, n, r, o)),
-          oce(e, "shape", (n) => n._zod.def.shape, false));
+          ice(e, "shape", (n) => n._zod.def.shape, false));
       },
       {
         keyof() {
@@ -43282,25 +43283,25 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           return this.clone(eo(this._zod.def, { catchall: D_() }));
         },
         strict() {
-          return this.clone(eo(this._zod.def, { catchall: Aue() }));
+          return this.clone(eo(this._zod.def, { catchall: Eue() }));
         },
         strip() {
           return this.clone(eo(this._zod.def, { catchall: undefined }));
         },
         extend(e) {
-          return qle(this, e);
-        },
-        safeExtend(e) {
           return Xle(this, e);
         },
-        merge(e) {
+        safeExtend(e) {
           return Jle(this, e);
         },
+        merge(e) {
+          return Qle(this, e);
+        },
         pick(e) {
-          return Yle(this, e);
+          return Zle(this, e);
         },
         omit(e) {
-          return Zle(this, e);
+          return qle(this, e);
         },
         partial(...e) {
           return UU(YV, this, e[0]);
@@ -43309,28 +43310,28 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           return UU(ZV, this, e[0], "exactPartial");
         },
         required(...e) {
-          return Qle(qV, this, e[0]);
+          return ece(qV, this, e[0]);
         },
       },
     );
     function Pa(e, t) {
       let n = { type: "object", shape: e ?? {}, ...Pe(t) };
-      return new _ue(n);
+      return new Mue(n);
     }
-    var Mue = Q("ZodUnion", (e, t) => {
+    var Rue = Q("ZodUnion", (e, t) => {
       (FF.init(e, t),
         Xt.init(e, t),
         (e._zod.processJSONSchema = (n, r, o) => bV(e, n, r, o)),
         (e.options = t.options));
     });
     function Ov(e, t) {
-      return new Mue({ type: "union", options: e, ...Pe(t) });
+      return new Rue({ type: "union", options: e, ...Pe(t) });
     }
-    var Rue = Q("ZodIntersection", (e, t) => {
+    var Lue = Q("ZodIntersection", (e, t) => {
       (BF.init(e, t), Xt.init(e, t), (e._zod.processJSONSchema = (n, r, o) => yV(e, n, r, o)));
     });
-    function Lue(e, t) {
-      return new Rue({ type: "intersection", left: e, right: t });
+    function Cue(e, t) {
+      return new Lue({ type: "intersection", left: e, right: t });
     }
     var BV = Q("ZodRecord", (e, t) => {
       (Nv(),
@@ -43370,7 +43371,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       let n = Array.isArray(e) ? Object.fromEntries(e.map((r) => [r, r])) : e;
       return new I_({ type: "enum", entries: n, ...Pe(t) });
     }
-    var Cue = Q("ZodLiteral", (e, t) => {
+    var Nue = Q("ZodLiteral", (e, t) => {
       (GF.init(e, t),
         Xt.init(e, t),
         (e._zod.processJSONSchema = (n, r, o) => pV(e, n, r, o)),
@@ -43386,9 +43387,9 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         }));
     });
     function z_(e, t) {
-      return new Cue({ type: "literal", values: Array.isArray(e) ? e : [e], ...Pe(t) });
+      return new Nue({ type: "literal", values: Array.isArray(e) ? e : [e], ...Pe(t) });
     }
-    var Nue = Q("ZodTransform", (e, t) => {
+    var Oue = Q("ZodTransform", (e, t) => {
       (Nv(),
         jF.init(e, t),
         Xt.init(e, t),
@@ -43409,8 +43410,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           return ((n.value = o), n);
         }));
     });
-    function Oue(e) {
-      return new Nue({ type: "transform", transform: e });
+    function Pue(e) {
+      return new Oue({ type: "transform", transform: e });
     }
     var YV = Q("ZodOptional", (e, t) => {
       (d_.init(e, t),
@@ -43427,27 +43428,27 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         (e._zod.processJSONSchema = (n, r, o) => O_(e, n, r, o)),
         (e.unwrap = () => e._zod.def.innerType));
     });
-    function Pue(e) {
+    function Due(e) {
       return new ZV({ type: "optional", innerType: e });
     }
-    var Due = Q("ZodNullable", (e, t) => {
+    var Iue = Q("ZodNullable", (e, t) => {
       (YF.init(e, t),
         Xt.init(e, t),
         (e._zod.processJSONSchema = (n, r, o) => kV(e, n, r, o)),
         (e.unwrap = () => e._zod.def.innerType));
     });
     function WV(e) {
-      return new Due({ type: "nullable", innerType: e });
+      return new Iue({ type: "nullable", innerType: e });
     }
-    var Iue = Q("ZodDefault", (e, t) => {
+    var zue = Q("ZodDefault", (e, t) => {
       (ZF.init(e, t),
         Xt.init(e, t),
         (e._zod.processJSONSchema = (n, r, o) => SV(e, n, r, o)),
         (e.unwrap = () => e._zod.def.innerType),
         (e.removeDefault = e.unwrap));
     });
-    function zue(e, t) {
-      return new Iue({
+    function $ue(e, t) {
+      return new zue({
         type: "default",
         innerType: e,
         get defaultValue() {
@@ -43455,14 +43456,14 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         },
       });
     }
-    var $ue = Q("ZodPrefault", (e, t) => {
+    var Hue = Q("ZodPrefault", (e, t) => {
       (qF.init(e, t),
         Xt.init(e, t),
         (e._zod.processJSONSchema = (n, r, o) => TV(e, n, r, o)),
         (e.unwrap = () => e._zod.def.innerType));
     });
-    function Hue(e, t) {
-      return new $ue({
+    function Uue(e, t) {
+      return new Hue({
         type: "prefault",
         innerType: e,
         get defaultValue() {
@@ -43476,24 +43477,24 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         (e._zod.processJSONSchema = (n, r, o) => xV(e, n, r, o)),
         (e.unwrap = () => e._zod.def.innerType));
     });
-    function Uue(e, t) {
+    function Fue(e, t) {
       return new qV({ type: "nonoptional", innerType: e, ...Pe(t) });
     }
-    var Fue = Q("ZodCatch", (e, t) => {
+    var Bue = Q("ZodCatch", (e, t) => {
       (JF.init(e, t),
         Xt.init(e, t),
         (e._zod.processJSONSchema = (n, r, o) => AV(e, n, r, o)),
         (e.unwrap = () => e._zod.def.innerType),
         (e.removeCatch = e.unwrap));
     });
-    function Bue(e, t) {
-      return new Fue({
+    function Vue(e, t) {
+      return new Bue({
         type: "catch",
         innerType: e,
         catchValue: typeof t === "function" ? t : GU(t),
       });
     }
-    var Vue = Q("ZodPipe", (e, t) => {
+    var Wue = Q("ZodPipe", (e, t) => {
       (QF.init(e, t),
         Xt.init(e, t),
         (e._zod.processJSONSchema = (n, r, o) => EV(e, n, r, o)),
@@ -43501,37 +43502,37 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         (e.out = t.out));
     });
     function GV(e, t) {
-      return new Vue({ type: "pipe", in: e, out: t });
+      return new Wue({ type: "pipe", in: e, out: t });
     }
-    var Wue = Q("ZodReadonly", (e, t) => {
+    var Gue = Q("ZodReadonly", (e, t) => {
       (eB.init(e, t),
         Xt.init(e, t),
         (e._zod.processJSONSchema = (n, r, o) => _V(e, n, r, o)),
         (e.unwrap = () => e._zod.def.innerType));
     });
-    function Gue(e) {
-      return new Wue({ type: "readonly", innerType: e });
+    function jue(e) {
+      return new Gue({ type: "readonly", innerType: e });
     }
-    var jue = Q("ZodCustom", (e, t) => {
+    var Kue = Q("ZodCustom", (e, t) => {
       (tB.init(e, t), Xt.init(e, t), (e._zod.processJSONSchema = (n, r, o) => fV(e, n, r, o)));
     });
-    function Kue(e, t = {}) {
-      return VB(jue, e, t);
+    function Yue(e, t = {}) {
+      return VB(Kue, e, t);
     }
-    function Yue(e, t) {
+    function Zue(e, t) {
       return WB(e, t);
     }
-    var Zue = ["owner", "all", "system"];
-    var que = /^[\p{L}\p{N}][\p{L}\p{N}._-]{0,39}$/u,
+    var que = ["owner", "all", "system"];
+    var Xue = /^[\p{L}\p{N}][\p{L}\p{N}._-]{0,39}$/u,
       XV = Pa({
         cwd: Me().min(1).max(200),
         cli: Me()
           .regex(/^[a-z0-9_-]{1,24}$/)
           .optional(),
-        lane: Me().regex(que, "a lane name: the token's name"),
+        lane: Me().regex(Xue, "a lane name: the token's name"),
         resident: Ao().optional(),
         wake: Ao().optional(),
-        scope: Da(Zue).optional(),
+        scope: Da(que).optional(),
         answerUnnamed: Ao().optional(),
       }).strict(),
       Eo = {
@@ -43636,13 +43637,13 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       }
       return p;
     }
-    var Xue = (e, t, n) =>
+    var Jue = (e, t, n) =>
         t >= e.x && t <= e.x + e.w && n >= e.y && n <= e.y + e.h && e.w > 0 && e.h > 0,
-      Jue = ["minimize", "dock-right", "fullscreen"];
+      Que = ["minimize", "dock-right", "fullscreen"];
     function Iv(e, t, n) {
       if (!Number.isFinite(t) || !Number.isFinite(n)) return null;
-      for (let r of Jue) {
-        let o = e.find((i) => i.id === r && Xue(i.zone, t, n));
+      for (let r of Que) {
+        let o = e.find((i) => i.id === r && Jue(i.zone, t, n));
         if (o) return o;
       }
       return null;
@@ -43672,18 +43673,18 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       return e === "fullscreen" ? "screen" : e === "dock-right" ? "side" : null;
     }
     var aW = /^[A-Za-z0-9@][A-Za-z0-9._:/@+-]{0,119}$/,
-      Que = ["cheap", "balanced", "strong"],
-      ede = /^https:\/\/[^\s/?#@]+(\/[^\s?#]*)?$/,
-      tde =
+      ede = ["cheap", "balanced", "strong"],
+      tde = /^https:\/\/[^\s/?#@]+(\/[^\s?#]*)?$/,
+      nde =
         /^(https:\/\/[^\s/?#@]+|http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?)(\/[^\s?#]*)?$/,
-      $_ = Me().max(300).regex(ede, "an https:// link"),
-      nde = Pa({
+      $_ = Me().max(300).regex(tde, "an https:// link"),
+      rde = Pa({
         id: Me()
           .regex(/^[a-z0-9][a-z0-9-]{0,31}$/, "a short lowercase id")
           .refine((e) => e !== "custom", "custom is built in"),
         name: Me().trim().min(1).max(40),
         protocol: Da(["openai", "anthropic"]),
-        baseUrl: Me().max(300).regex(tde, "https://…, or http://localhost"),
+        baseUrl: Me().max(300).regex(nde, "https://…, or http://localhost"),
         model: Me().regex(aW, "a model name"),
         browser: Ao(),
         keyless: Ao().optional(),
@@ -43691,7 +43692,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         policyUrl: $_.optional(),
         pricingUrl: $_.optional(),
         keyUrl: $_.optional(),
-        models: In(Pa({ id: Me().regex(aW), tier: Da(Que) }).strict())
+        models: In(Pa({ id: Me().regex(aW), tier: Da(ede) }).strict())
           .max(6)
           .optional(),
         note: Pv(
@@ -43699,7 +43700,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           Me().trim().min(1).max(240),
         ).optional(),
       }).strict(),
-      sW = In(nde)
+      sW = In(rde)
         .min(1)
         .max(30)
         .refine((e) => new Set(e.map((t) => t.id)).size === e.length, "ids must differ"),
@@ -43842,7 +43843,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           keyless: true,
         },
       ],
-      rde = {
+      ode = {
         openai: { host: "api.openai.com", paths: ["/v1/chat/completions"] },
         anthropic: { host: "api.anthropic.com", paths: ["/v1/messages"] },
         deepseek: {
@@ -43855,7 +43856,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         },
         openrouter: { host: "openrouter.ai", paths: ["/api/v1/chat/completions"] },
       },
-      ode = {
+      ide = {
         id: "custom",
         name: "Custom",
         protocol: "openai",
@@ -43863,25 +43864,25 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         model: "",
         browser: true,
       },
-      ide = (e) => {
+      ade = (e) => {
         try {
           return new URL(e).hostname.toLowerCase();
         } catch {
           return null;
         }
       };
-    function ade(e) {
+    function sde(e) {
       return [
         ...e.map((n) => {
           let { relay: r, ...o } = n,
-            i = rde[o.id];
-          return i && ide(o.baseUrl) === i.host ? { ...o, relay: i } : o;
+            i = ode[o.id];
+          return i && ade(o.baseUrl) === i.host ? { ...o, relay: i } : o;
         }),
-        ode,
+        ide,
       ];
     }
-    var sde = ade(H_),
-      NSe = sde.filter((e) => e.relay);
+    var lde = sde(H_),
+      OSe = lde.filter((e) => e.relay);
     function lW(e) {
       if (typeof e !== "string" || e.length > 1000) return null;
       let t = e.split("||").map((r) => r.trim());
@@ -44001,7 +44002,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     function B(e) {
       return { ...e, schema: Ct().int().min(e.min).max(e.max) };
     }
-    var lde =
+    var cde =
         /^(?:rtc:lianki|wss:session|wss:\/\/[^\s,/]+(?:\/\S*)?|ws:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/\S*)?)$/,
       zv = {
         "words.nativeAudioTimeoutMs": B({
@@ -44677,7 +44678,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
                 e
                   .split(/[\s,]+/)
                   .filter(Boolean)
-                  .every((t) => lde.test(t)),
+                  .every((t) => cde.test(t)),
               "routes: rtc:lianki, wss:session, wss://… (ws:// only on localhost), separated by spaces",
             ),
           group: "voice",
@@ -46702,11 +46703,11 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             "按当日观察到的主 Worker CPU 粗略推算整月超过多少毫秒时告警；KV 并发和休眠可能漏计，不是账单。",
         }),
       },
-      cde = Object.keys(zv),
-      mTe = cde.filter((e) => zv[e].audience === "public");
-    var ude = {};
+      ude = Object.keys(zv),
+      gTe = ude.filter((e) => zv[e].audience === "public");
+    var dde = {};
     function Mo(e) {
-      return ude[e] ?? zv[e].default;
+      return dde[e] ?? zv[e].default;
     }
     var zn = te(qe(), 1);
     function _d() {
@@ -46715,7 +46716,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       let t = Array.from(e, (n) => n.toString(16).padStart(2, "0")).join("");
       return `${t.slice(0, 8)}-${t.slice(8, 12)}-${t.slice(12, 16)}-${t.slice(16, 20)}-${t.slice(20)}`;
     }
-    var dde = {
+    var pde = {
         maxItems: 40,
         maxBytes: 8000000,
         maxTries: 5,
@@ -46724,26 +46725,26 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         offTtlMs: 3600000,
       },
       U_ = "/api/my/recordings";
-    function pde(e) {
+    function fde(e) {
       return new Date(e).toISOString().slice(0, 10);
     }
-    function fde() {
+    function mde() {
       let e = "";
       for (let t of crypto.getRandomValues(new Uint8Array(16))) e += String.fromCharCode(t);
       return btoa(e).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
     }
-    function mde(e) {
+    function gde(e) {
       let t = "";
       for (let n = 0; n < e.length; n += 32768)
         t += String.fromCharCode(...e.subarray(n, n + 32768));
       return btoa(t);
     }
     function mW(e) {
-      let t = dde,
+      let t = pde,
         n = e.now ?? Date.now,
         r = e.setTimer ?? ((w, S) => setTimeout(w, S)),
-        o = e.id ?? fde,
-        i = e.day ?? pde,
+        o = e.id ?? mde,
+        i = e.day ?? fde,
         a = e.log ?? (() => {}),
         s = [],
         l = 0,
@@ -46848,7 +46849,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
               mode: w.mode,
               device: w.device,
               ...(w.speaker ? { speaker: w.speaker } : {}),
-              wav: mde(w.wav),
+              wav: gde(w.wav),
             });
           (s.push({ body: E, bytes: w.wav.length, tries: 0, id: S }), (l += w.wav.length));
           while (s.length > t.maxItems || (l > t.maxBytes && s.length > 1))
@@ -47136,7 +47137,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           .normalize("NFKC")
           .toLowerCase()
           .replace(/[^\p{L}\p{N}]/gu, "");
-    function gde(e, t) {
+    function hde(e, t) {
       let n = bW(e),
         r = bW(t);
       if (!n || !r) return false;
@@ -47150,10 +47151,10 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       }
       return o[r.length] >= Math.ceil(r.length * 0.5);
     }
-    var hde = "__lkSpeakerTags",
+    var bde = "__lkSpeakerTags",
       W_ = () => {
         let e = globalThis;
-        return (e[hde] ??= []);
+        return (e[bde] ??= []);
       };
     function xW(e, t) {
       let n = W_();
@@ -47173,7 +47174,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     var B_ = "lk:agent-voice-filter",
       TW = "lk:agent-voice-filtered",
       AW = 30000,
-      bde = () => new Date().toLocaleDateString("en-CA"),
+      yde = () => new Date().toLocaleDateString("en-CA"),
       $m = () => {
         try {
           return localStorage2;
@@ -47182,7 +47183,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         }
       };
     function G_() {
-      let e = { day: bde(), n: 0, would: 0 };
+      let e = { day: yde(), n: 0, would: 0 };
       try {
         let t = JSON.parse($m()?.getItem(TW) ?? "null");
         if (t && t.day === e.day && typeof t.n === "number" && typeof t.would === "number")
@@ -47225,7 +47226,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         return false;
       }
     }
-    function yde(e) {
+    function vde(e) {
       try {
         if (e) $m()?.setItem(B_, "off");
         else $m()?.removeItem(B_);
@@ -47233,10 +47234,10 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     }
     var Im = { on: false },
       $v = null,
-      vde = 2000;
+      kde = 2000;
     async function MW(e = fetch2, t = Date.now) {
       let n = e === fetch2;
-      if (n && $v && t() - $v.at < vde) return $v.p;
+      if (n && $v && t() - $v.at < kde) return $v.p;
       let r = (async () => {
         try {
           let o = await e("/api/dev/voice-filter", { headers: { accept: "application/json" } });
@@ -47263,10 +47264,10 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     async function K_(e = fetch2) {
       return (await MW(e)).filter;
     }
-    async function kde(e = fetch2) {
+    async function xde(e = fetch2) {
       return (await MW(e)).selfVoice;
     }
-    function RW(e = kde, t = Date.now) {
+    function RW(e = xde, t = Date.now) {
       let n = -1 / 0,
         r = Promise.resolve(Im);
       return () => {
@@ -47299,7 +47300,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       for (let r of e.bands) if (t >= r.minS) n = r;
       return n;
     }
-    function xde(e) {
+    function wde(e) {
       let t = e?.speaker;
       if (!e || !t) return { decision: "unreachable" };
       let n = t.decision === "self";
@@ -47314,13 +47315,13 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         ...(e.filtered ? { filtered: "stopped" } : e.wouldFilter ? { filtered: "would" } : {}),
       };
     }
-    var wde = 5,
+    var Sde = 5,
       NW = (e) => e.step === "recording" || e.step === "saving",
       Dm = () => null,
-      Sde = () => [],
-      Tde = () => {},
-      Ade = 60000;
-    function Ede(e) {
+      Tde = () => [],
+      Ade = () => {},
+      Ede = 60000;
+    function _de(e) {
       let t =
           typeof e.created === "string" && /^\d{4}-\d{2}-\d{2}/.test(e.created)
             ? e.created.slice(0, 10)
@@ -47328,7 +47329,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         n = /^(\d{2})\.wav$/.exec(e.name)?.[1] ?? "00";
       return `voiceprint ${e.device} ${t} ${n}.wav`;
     }
-    var _de = (e) => /^voiceprint ([a-z0-9][a-z0-9-]{0,31}) /.exec(e)?.[1] ?? null;
+    var Mde = (e) => /^voiceprint ([a-z0-9][a-z0-9-]{0,31}) /.exec(e)?.[1] ?? null;
     function yW(e) {
       let t = new DataView(e);
       if (
@@ -47360,7 +47361,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       }
       return null;
     }
-    var Mde = [
+    var Rde = [
       "device",
       "model",
       "dim",
@@ -47375,7 +47376,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
     ];
     function F_(e) {
       let t = {};
-      for (let n of Mde) if (n in e && e[n] !== undefined) t[n] = e[n];
+      for (let n of Rde) if (n in e && e[n] !== undefined) t[n] = e[n];
       return t;
     }
     function OW(e, t) {
@@ -47444,7 +47445,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             });
           }
           let G = W.n,
-            L = gde(P.text, I),
+            L = hde(P.text, I),
             F = L || U.again === "text" ? U.index + 1 : U.index;
           if (G >= zm || (F >= mc.length && G >= js)) return void m(T, G);
           c({
@@ -47492,7 +47493,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             let P = f(
                 await e.request(
                   { t: "voiceprint", op: "export", device: "*", ticket: M, recordings: true },
-                  { timeoutMs: Ade },
+                  { timeoutMs: Ede },
                 ),
               ),
               U = (Array.isArray(P.prints) ? P.prints : []).map(F_);
@@ -47512,7 +47513,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             P = 0;
           for (let U of N) {
             if (typeof U?.wav !== "string" || typeof U.device !== "string") continue;
-            let W = Ede(U);
+            let W = _de(U);
             if (M.has(W)) continue;
             let I = atob(U.wav),
               G = new Uint8Array(I.length);
@@ -47557,7 +47558,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
                   kept: W,
                 };
               } catch (I) {
-                throw (e.request({ t: "enrol", op: "cancel", enrolment: U }).catch(Tde), I);
+                throw (e.request({ t: "enrol", op: "cancel", enrolment: U }).catch(Ade), I);
               }
             },
           },
@@ -47571,7 +47572,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             if (!P) throw Error(`no extractor "${N}"`);
             let U = new Map();
             for (let G of await M.recordings.list()) {
-              let L = _de(G.name);
+              let L = Mde(G.name);
               if (L) U.set(L, [...(U.get(L) ?? []), G]);
             }
             if (!U.size) throw Error("no recordings in My Files");
@@ -47700,7 +47701,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
             if (n.step === "status" && n.local && n.cloud?.prints.length) E(r);
           },
           pauseFilter(T) {
-            if ((yde(T), n.step === "status" && n.filter))
+            if ((vde(T), n.step === "status" && n.filter))
               c({ ...n, filter: { ...n.filter, paused: T } });
           },
           enrol() {
@@ -47766,7 +47767,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
                 W = null;
               }
               if (N !== r || n.step !== "test") return;
-              let I = xde(W),
+              let I = wde(W),
                 G = n,
                 L = { ...G.tally };
               if (I.decision !== "unreachable") L[I.decision]++;
@@ -47776,7 +47777,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
                 score: I.score,
                 reason: I.reason,
               }),
-                c({ ...G, results: [I, ...G.results].slice(0, wde), tally: L }));
+                c({ ...G, results: [I, ...G.results].slice(0, Sde), tally: L }));
             };
             try {
               ((a = true), await e.testCapture(true, P));
@@ -47826,7 +47827,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
               if (M !== r) return;
               if (I) throw I;
               e.log?.({ ev: "voiceprint-deleted", files: U, ...(N ? { cloud: !G } : {}) });
-              let L = e.cloud ? await e.cloud.recordings.list().catch(Sde) : [];
+              let L = e.cloud ? await e.cloud.recordings.list().catch(Tde) : [];
               if (M !== r) return;
               c({
                 step: "deleted",
@@ -49628,7 +49629,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           live: "개발 서버 실시간 데이터",
         },
       };
-    var Rde = {
+    var Lde = {
         stateTree: "State tree",
         closeTree: "Close the state tree",
         noTreeSource: "No tree source",
@@ -49762,7 +49763,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         peopleBusy: "Working on something now",
         peopleStuck: "Stuck, may need you",
       },
-      Lde = {
+      Cde = {
         stateTree: "状态树",
         closeTree: "关闭状态树",
         noTreeSource: "没有状态树来源",
@@ -49894,7 +49895,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         peopleBusy: "正在忙",
         peopleStuck: "卡住了，可能需要你",
       },
-      Cde = {
+      Nde = {
         stateTree: "状態ツリー",
         closeTree: "状態ツリーを閉じる",
         noTreeSource: "状態ツリーのソースがありません",
@@ -50030,7 +50031,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         peopleBusy: "いま作業中",
         peopleStuck: "止まっている。助けが要るかも",
       },
-      Nde = {
+      Ode = {
         tree: "状态树",
         back: "返回聊天",
         needsMe: "待我处理",
@@ -50055,7 +50056,7 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         upNext: "下一步",
         live: "来自开发服务器的实时数据",
       },
-      Ode = {
+      Pde = {
         tree: "状態ツリー",
         back: "チャットに戻る",
         needsMe: "自分待ち",
@@ -50087,14 +50088,14 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       return /^ja\b/i.test(e ?? "");
     }
     var Ks = (e) => {
-        if (Hm(e)) return Lde;
-        if (Fv(e)) return Cde;
+        if (Hm(e)) return Cde;
+        if (Fv(e)) return Nde;
         let t = wo(e);
-        return t === "en" || t === "zh" || t === "ja" ? Rde : { ...PW[t], ...DD[t] };
+        return t === "en" || t === "zh" || t === "ja" ? Lde : { ...PW[t], ...DD[t] };
       },
       IW = (e) => {
-        if (Hm(e)) return Nde;
-        if (Fv(e)) return Ode;
+        if (Hm(e)) return Ode;
+        if (Fv(e)) return Pde;
         let t = wo(e);
         return t === "en" || t === "zh" || t === "ja" ? {} : DW[t];
       },
@@ -50256,16 +50257,16 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           "b75814d1f900cc99efc7de51ae561ffb2517456307488ec4387689c953b9b983",
         [`${Q_}preload.data`]: "4ca3ae0d147df1576fac87a4837f5a8959f4f87600a8306c57cc67eb8b40494d",
       },
-      Pde = [
+      Dde = [
         ...Object.entries(VW).map(([e, t]) => ({ url: e, sha256: t })),
         { url: `${Q_}preload.js.metadata` },
       ],
       FW = "lk-wake-v1",
-      Dde = 8000,
-      Ide = 15000,
+      Ide = 8000,
+      zde = 15000,
       eM = 16000,
-      zde = 1,
-      $de = (e) => `
+      $de = 1,
+      Hde = (e) => `
 const O = ${JSON.stringify(e)};
 let prepared = new Map();
 const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
@@ -50337,8 +50338,8 @@ self.onmessage = async (e) => {
   }
 };
 `;
-    function Hde(e) {
-      let t = new Float32Array(e.length + Math.round(zde * eM));
+    function Ude(e) {
+      let t = new Float32Array(e.length + Math.round($de * eM));
       for (let n = 0; n < e.length; n++) {
         let r = e[n];
         t[n] = r > 1 ? 1 : r < -1 ? -1 : Number.isFinite(r) ? r : 0;
@@ -50350,7 +50351,7 @@ self.onmessage = async (e) => {
           e.worker ??
           (() => {
             let k = URL.createObjectURL(
-                new Blob([$de({ base: J_, glue: BW, model: Q_, sha: VW, cache: FW })], {
+                new Blob([Hde({ base: J_, glue: BW, model: Q_, sha: VW, cache: FW })], {
                   type: "text/javascript",
                 }),
               ),
@@ -50447,7 +50448,7 @@ self.onmessage = async (e) => {
                     : e.worker
                       ? []
                       : await y0({
-                          assets: Pde,
+                          assets: Dde,
                           cacheName: FW,
                           estimatedMb: e.estimatedMb ?? 0,
                           confirm: e.confirmDownload,
@@ -50477,7 +50478,7 @@ self.onmessage = async (e) => {
                 (s("failed"),
                   e.log?.({ ev: "wake-kws", ok: false, error: "load-timeout", ms: Date.now() - k }),
                   N(Error("load-timeout")));
-              }, e.loadTimeoutMs ?? Ide);
+              }, e.loadTimeoutMs ?? zde);
               E.then(T, N).finally(() => clearTimeout(M));
             });
           return (R.catch(() => {}), (o = R), R);
@@ -50489,11 +50490,11 @@ self.onmessage = async (e) => {
           return { hit: false, error: String(R?.message ?? R), unchecked: true };
         }
         let w = ++i,
-          S = Hde(k),
+          S = Ude(k),
           E = await new Promise((R) => {
             let T = setTimeout(() => {
               (a.delete(w), R({ hits: [], error: "timeout" }));
-            }, e.timeoutMs ?? Dde);
+            }, e.timeoutMs ?? Ide);
             (a.set(w, (N) => {
               (clearTimeout(T), R(N));
             }),
@@ -50518,7 +50519,7 @@ self.onmessage = async (e) => {
         },
       };
     }
-    function Ude(e) {
+    function Fde(e) {
       let t = Ry(e),
         n = t ? Cy(t) : { exact: [], heard: [] },
         r = n.heard.filter((i) => /^\p{Script=Han}+$/u.test(i)),
@@ -50528,10 +50529,10 @@ self.onmessage = async (e) => {
       );
     }
     var KW = new Set(["main", "chat"]);
-    var Fde = 2,
-      Bde = 0.1,
-      Vde = "lk:wake-sense";
-    function Wde(
+    var Bde = 2,
+      Vde = 0.1,
+      Wde = "lk:wake-sense";
+    function Gde(
       e = (t) => {
         try {
           return typeof localStorage2 > "u" ? null : localStorage2.getItem(t);
@@ -50542,16 +50543,16 @@ self.onmessage = async (e) => {
     ) {
       let t = "";
       try {
-        t = e(Vde) ?? "";
+        t = e(Wde) ?? "";
       } catch {
         t = "";
       }
       let n = /^\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*$/.exec(t),
         r = n ? Number(n[1]) : NaN,
         o = n ? Number(n[2]) : NaN;
-      return r > 0 && o > 0 && o < 1 ? { score: r, threshold: o } : { score: Fde, threshold: Bde };
+      return r > 0 && o > 0 && o < 1 ? { score: r, threshold: o } : { score: Bde, threshold: Vde };
     }
-    var Gde = 5;
+    var jde = 5;
     function GW(e) {
       let t = [],
         n = (r, o) => {
@@ -50560,13 +50561,13 @@ self.onmessage = async (e) => {
         };
       for (let r of E1()) {
         let o = En(r).name;
-        if (o) t.push({ name: o, kind: "agent", spellings: Ude(r) });
+        if (o) t.push({ name: o, kind: "agent", spellings: Fde(r) });
       }
       n(e.mainName, "agent");
       for (let r of e.agents ?? []) n(r, "agent");
       return (n(e.owner, "owner"), t);
     }
-    function jde(e, t) {
+    function Kde(e, t) {
       let n = Array.from({ length: t.length + 1 }, (r, o) => o);
       for (let r = 1; r <= e.length; r++) {
         let o = [r];
@@ -50581,11 +50582,11 @@ self.onmessage = async (e) => {
         r = t.map(I1),
         [o, i] = n.length <= r.length ? [n, r] : [r, n];
       if (o.every((a, s) => a === i[s])) return true;
-      return o.length <= Gde && jde(n, r) <= 1;
+      return o.length <= jde && Kde(n, r) <= 1;
     }
     var tM = "agent:",
       nM = "owner:";
-    function Kde(e) {
+    function Yde(e) {
       let t = D1(e.name),
         n = new Set(),
         r = [];
@@ -50599,7 +50600,7 @@ self.onmessage = async (e) => {
       }
       return { tokens: t, variants: r };
     }
-    function Yde(e) {
+    function Zde(e) {
       let t = [],
         n = [],
         r = [],
@@ -50609,7 +50610,7 @@ self.onmessage = async (e) => {
         if (o.has(c)) continue;
         o.add(c);
         for (let h of l.spellings ?? []) o.add(h.toLowerCase());
-        let { tokens: u, variants: f } = Kde(l);
+        let { tokens: u, variants: f } = Yde(l);
         if (!f.length) {
           n.push(l.name);
           continue;
@@ -50628,7 +50629,7 @@ self.onmessage = async (e) => {
         let m = `${l.kind === "owner" ? nM : tM}${l.name}`;
         t.push({ ...l, label: m, tokens: u ?? g[0], variants: g });
       }
-      let i = Wde(),
+      let i = Gde(),
         a = [
           Bm,
           ...t.map((l) => ({
@@ -50651,7 +50652,7 @@ self.onmessage = async (e) => {
       let t = rM(e);
       return t && t.kind === "agent" ? `@${t.name}` : "";
     }
-    function Zde() {
+    function qde() {
       let e = {},
         t = [],
         n = new Set(),
@@ -50666,7 +50667,7 @@ self.onmessage = async (e) => {
             s = GW({}).length;
           for (let c of a) r(c.name);
           let l = a.slice(s).sort((c, u) => r(c.name) - r(u.name));
-          return Yde([...a.slice(0, s), ...l]);
+          return Zde([...a.slice(0, s), ...l]);
         },
         i = o();
       return {
@@ -50684,12 +50685,12 @@ self.onmessage = async (e) => {
         },
       };
     }
-    var qde = "__lkWakeNames";
+    var Xde = "__lkWakeNames";
     function Bv() {
       let e = globalThis;
-      return (e[qde] ??= Zde());
+      return (e[Xde] ??= qde());
     }
-    function Xde() {
+    function Jde() {
       let e = [],
         t = new Set(),
         n = 0,
@@ -50751,7 +50752,7 @@ self.onmessage = async (e) => {
     }
     function Vv() {
       let e = globalThis;
-      return (e.__lkMicTaps ??= Xde());
+      return (e.__lkMicTaps ??= Jde());
     }
     function ZW(e) {
       if (e.state !== "off") return "on";
@@ -51207,7 +51208,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     function aG(e) {
       return e.armed && (e.pressed || (e.anchoredInChat && !e.collapsed));
     }
-    var Jde = {
+    var Qde = {
       light: { l: 0.98, c: 0.01, h: 90, a: 0.6 },
       dark: { l: 0.18, c: 0.01, h: 260, a: 0.55 },
     };
@@ -51220,8 +51221,8 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     function cG(e) {
       return Gv(e) || e.micActive || e.fullLog;
     }
-    var Qde = 6;
-    function uG(e, t = Qde) {
+    var epe = 6;
+    function uG(e, t = epe) {
       return {
         top: "auto",
         right: "auto",
@@ -51235,7 +51236,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     function dG(e) {
       let t = !e.blur || e.reduce,
         n = (s) => (t ? 0.9 : s.a),
-        { light: r, dark: o } = Jde,
+        { light: r, dark: o } = Qde,
         i = e.lightDark
           ? `light-dark(${sG(r, n(r))}, ${sG(o, n(o))})`
           : `color-mix(in oklch, var(--background) ${Math.round(n(r) * 100)}%, transparent)`,
@@ -51263,7 +51264,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     }
     var mG = "border-color 150ms ease-out, background-color 150ms ease-out";
     var Rd = 500,
-      epe = 10,
+      tpe = 10,
       Wm = "data-lk-chat-holding",
       gG = `html[${Wm}] body *:not(${Md}):not(${Md} *):not(:has(${Md})):not([data-lk-chat-host]){-webkit-user-select:none!important;user-select:none!important;-webkit-touch-callout:none!important}`;
     function hG(e) {
@@ -51276,7 +51277,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       if (e.log.right - e.log.left <= 0 || e.log.bottom - e.log.top <= 0) return false;
       return yG(e.log, e.x, e.y);
     }
-    function kG(e, t, n = epe) {
+    function kG(e, t, n = tpe) {
       return Math.hypot(t.x - e.x, t.y - e.y) <= n;
     }
     function xG(e, t, n) {
@@ -51297,13 +51298,13 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       if (t.inLog && t.busy) return "open";
       return e;
     }
-    var tpe = Rd;
-    var npe = 80,
+    var npe = Rd;
+    var rpe = 80,
       cM = 2097152,
-      rpe = 44;
+      ope = 44;
     function SG(e, t = {}) {
-      let n = t.holdMs ?? tpe,
-        r = t.cancelPx ?? npe,
+      let n = t.holdMs ?? npe,
+        r = t.cancelPx ?? rpe,
         o = t.now ?? (() => Date.now()),
         i = t.setTimer ?? ((f, p) => setTimeout(f, p)),
         a = t.clearTimer ?? ((f) => clearTimeout(f)),
@@ -51351,7 +51352,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       };
     }
     function TG(e, t = cM) {
-      let n = Math.max(1, Math.floor((t - rpe) / 2));
+      let n = Math.max(1, Math.floor((t - ope) / 2));
       if (e.length <= n) return [e];
       let r = [];
       for (let o = 0; o < e.length; o += n) r.push(e.subarray(o, o + n));
@@ -51395,12 +51396,12 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       RG = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/",
       LG = "https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.30/dist/",
       jv = "oklch(0.6 0.22 25)",
-      ope = `@keyframes lk-mic-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.4;transform:scale(1.12)}}
+      ipe = `@keyframes lk-mic-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.4;transform:scale(1.12)}}
 @media (prefers-reduced-motion:reduce){[data-testid="debug-chat-mic-ring"][data-rec]{animation:none!important;box-shadow:0 0 0 3px ${jv}!important}}`,
       CG = "oklch(0.75 0.14 80)",
       dM = "oklch(0.5 0.2 27)",
       NG = "oklch(0.62 0.03 70)",
-      ipe = {
+      ape = {
         ready: "oklch(0.7 0.16 150)",
         connecting: "oklch(0.78 0.14 80)",
         down: "oklch(0.65 0 0)",
@@ -51412,10 +51413,10 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
             ?.suspend()
             .catch(() => {});
       },
-      ape = "__lkCues";
+      spe = "__lkCues";
     function Ia() {
       let e = globalThis;
-      return (e[ape] ??= uH({
+      return (e[spe] ??= uH({
         ctx: () => Ql(),
         allowed: (t) => {
           let n = ct().state();
@@ -51443,12 +51444,12 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
             document.head.append(r));
         }),
       pM = null,
-      spe = async () => {
+      lpe = async () => {
         let e = ya(),
           t = await navigator2.mediaDevices.getUserMedia({ audio: by(e) });
         return (f4(t, e), (pM = t), t);
       },
-      lpe = () => (pM?.getAudioTracks().some((e) => e.readyState === "live") ? pM : null);
+      cpe = () => (pM?.getAudioTracks().some((e) => e.readyState === "live") ? pM : null);
     function $G(e, t, n = LW(), r = RW()) {
       let o = e.split(/[\s,]+/).includes(ac),
         i = (a) =>
@@ -51495,7 +51496,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
               let l = Ql();
               if (!l) throw Error("no audio context");
               if (l.state !== "running") await l.resume();
-              let c = lpe(),
+              let c = cpe(),
                 u = c ?? (await navigator2.mediaDevices.getUserMedia({ audio: by(ya()) }));
               if (!c) r = u;
               if (i) {
@@ -51560,7 +51561,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       };
     }
     var PG = 32;
-    async function cpe(e) {
+    async function upe(e) {
       let t = globalThis.AudioContext ?? globalThis.webkitAudioContext;
       if (!t) return null;
       let n = new t();
@@ -51592,18 +51593,18 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       };
     }
     var Kv = null,
-      upe = (e) => ({
+      dpe = (e) => ({
         frame: (t, n, r) => void Kv?.setGain(e.frame(t, n, r)),
         end: () => {},
         state: () => e.state(),
       });
-    async function dpe(e, t) {
+    async function ppe(e, t) {
       (await OG(`${RG}ort.wasm.min.js`), await OG(`${LG}bundle.min.js`));
       let n = globalThis.vad;
       if (!n) throw Error("vad-web did not load");
       let r = jy(),
         o = ga(),
-        i = await cpe(t).catch(() => null);
+        i = await upe(t).catch(() => null);
       Kv = i;
       let a = i?.stream ?? t,
         s = globalThis.__lkVoiceTune ?? {},
@@ -51641,7 +51642,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         },
       };
     }
-    async function ppe(e, t) {
+    async function fpe(e, t) {
       let n = Ql();
       if (!n) throw Error("no Web Audio");
       let r = n.createMediaStreamSource(t),
@@ -51675,7 +51676,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         }
       );
     }
-    var fpe = 3000,
+    var mpe = 3000,
       Gm = () => {
         let e = null;
         try {
@@ -51698,10 +51699,10 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
           guard: () => Ia().guard(),
           edge: (t) => void (t === "start" ? Ia().speechStart() : Ia().speechEnd()),
         },
-        getStream: spe,
-        adapt: upe(ga(() => e.state().speaking)),
-        load: (t, n) => dpe(t, n),
-        fallback: (t, n) => ppe(t, n),
+        getStream: lpe,
+        adapt: dpe(ga(() => e.state().speaking)),
+        load: (t, n) => ppe(t, n),
+        fallback: (t, n) => fpe(t, n),
         onState: (t, n) => {
           let r = t !== "off";
           if ((e.setMic(r), wa().setMic(r), t === "capturing"))
@@ -51880,7 +51881,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
           "M128,176a48.05,48.05,0,0,0,48-48V64a48,48,0,0,0-96,0v64A48.05,48.05,0,0,0,128,176ZM96,64a32,32,0,0,1,64,0v64a32,32,0,0,1-64,0Zm40,143.6V240a8,8,0,0,1-16,0V207.6A80.11,80.11,0,0,1,48,128a8,8,0,0,1,16,0,64,64,0,0,0,128,0,8,8,0,0,1,16,0A80.11,80.11,0,0,1,136,207.6Z",
         fill: "M80,128V64a48,48,0,0,1,96,0v64a48,48,0,0,1-96,0Zm128,0a8,8,0,0,0-16,0,64,64,0,0,1-128,0,8,8,0,0,0-16,0,80.11,80.11,0,0,0,72,79.6V240a8,8,0,0,0,16,0V207.6A80.11,80.11,0,0,0,208,128Z",
       },
-      mpe = ({ fill: e }) =>
+      gpe = ({ fill: e }) =>
         wn.jsx("svg", {
           viewBox: "0 0 256 256",
           width: "1em",
@@ -51893,7 +51894,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         typeof navigator2 < "u" &&
         !!navigator2.mediaDevices?.getUserMedia &&
         !!(globalThis.AudioContext ?? globalThis.webkitAudioContext),
-      gpe = 8;
+      hpe = 8;
     function BG({
       onText: e,
       onBreak: t,
@@ -51998,7 +51999,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       zn.useEffect(() => {
         let X,
           ne = EW(() => {
-            (W(true), clearTimeout(X), (X = setTimeout(() => W(false), fpe)));
+            (W(true), clearTimeout(X), (X = setTimeout(() => W(false), mpe)));
           });
         return () => {
           (ne(), clearTimeout(X));
@@ -52041,7 +52042,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         className: "relative flex shrink-0",
         style: tm,
         children: [
-          wn.jsx("style", { children: ope }),
+          wn.jsx("style", { children: ipe }),
           wn.jsx("span", {
             role: "status",
             "aria-live": "polite",
@@ -52061,7 +52062,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
               role: "alert",
               "data-testid": "debug-chat-mic-note",
               className: "pointer-events-none absolute start-0 bottom-full whitespace-nowrap fs-10",
-              style: { color: "oklch(0.6 0.17 45)", marginBottom: gpe + l },
+              style: { color: "oklch(0.6 0.17 45)", marginBottom: hpe + l },
               children: G,
             }),
           wn.jsxs("button", {
@@ -52192,7 +52193,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
                         },
                         "ring",
                       ),
-              wn.jsx(mpe, { fill: T !== "off" }),
+              wn.jsx(gpe, { fill: T !== "off" }),
               T !== "off" &&
                 y.local &&
                 y.local !== "idle" &&
@@ -52204,7 +52205,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
                   "aria-label": ge,
                   title: ge,
                   className: `pointer-events-none absolute end-1 top-0 size-1.5 rounded-full ${y.local === "connecting" ? "animate-pulse motion-reduce:animate-none" : ""}`,
-                  style: { background: ipe[y.local] },
+                  style: { background: ape[y.local] },
                 }),
             ],
           }),
@@ -52212,8 +52213,8 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       });
     }
     var VG = "mlx-whisper",
-      hpe = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/,
-      bpe = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/;
+      bpe = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/,
+      ype = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/;
     function WG(e) {
       if (!e.parts || e.parts.length < 2) return "not-merged";
       if (e.settled || e.passage || e.summary || e.collapsedInto) return "closed";
@@ -52221,7 +52222,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       if ((e.edited && e.edited.by !== Uf) || (e.raw ?? e.text) !== e.text) return "edited";
       return;
     }
-    function ype(e, t, n) {
+    function vpe(e, t, n) {
       if (!n.on) return { skip: "off" };
       if (!e) return { skip: "no-line" };
       let r = WG(e);
@@ -52254,19 +52255,19 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         },
       };
     }
-    function vpe(e, t, n) {
+    function kpe(e, t, n) {
       if (!t || t.ok !== true || t.auto !== true || t.run !== e.run) return;
       let r = typeof t.text === "string" ? t.text.trim() : "";
       if (!r || r.length > pa) return;
       if (!n || n.id !== e.run || WG(n)) return;
       if (n.parts.length !== e.parts || n.text !== e.text) return;
-      let o = typeof t.engine === "string" && hpe.test(t.engine) ? t.engine : VG;
+      let o = typeof t.engine === "string" && bpe.test(t.engine) ? t.engine : VG;
       return {
         id: e.run,
         parts: e.parts,
         text: r,
         engine: o,
-        ...(typeof t.lang === "string" && bpe.test(t.lang) ? { lang: t.lang } : {}),
+        ...(typeof t.lang === "string" && ype.test(t.lang) ? { lang: t.lang } : {}),
         ...(e.from > 0 ? { from: e.from } : {}),
       };
     }
@@ -52285,7 +52286,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       return (n) => {
         let r = e.conf(),
           o = e.recheck(),
-          i = r && o ? ype(n, (e.now ?? Date.now)(), r) : undefined;
+          i = r && o ? vpe(n, (e.now ?? Date.now)(), r) : undefined;
         if (!i || "skip" in i) return void e.send();
         let a = `${i.run}:${i.parts}`;
         if (t === a) return;
@@ -52299,7 +52300,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
               if (t === a) t = null;
               let l = e.line(i.run);
               if (l?.parts && l.parts.length !== i.parts) return;
-              e.send(vpe(i, s, l));
+              e.send(kpe(i, s, l));
             })
         );
       };
@@ -52307,12 +52308,12 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     var hc = te(qe(), 1),
       Ld = te(xe(), 1),
       KG = 1500;
-    function kpe(e, t, n = KG) {
+    function xpe(e, t, n = KG) {
       return () => {
         (e(true), clearTimeout(t.current), (t.current = setTimeout(() => e(false), n)));
       };
     }
-    function xpe(e) {
+    function wpe(e) {
       return {
         onClick(t) {
           (t.stopPropagation(), e());
@@ -52346,12 +52347,12 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
             border: 0,
             padding: 0,
           },
-          ...xpe(
+          ...wpe(
             n
               ? () => {
                   if (l.current) n(l.current.getBoundingClientRect());
                 }
-              : kpe(a, s, t),
+              : xpe(a, s, t),
           ),
           children: [
             Ld.jsx("svg", {
@@ -52438,7 +52439,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         for (let n of new Uint8Array(e)) t += String.fromCharCode(n);
         return btoa(t).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
       };
-    async function wpe(e, t = navigator2.credentials) {
+    async function Spe(e, t = navigator2.credentials) {
       let n = await t.get({
         publicKey: {
           challenge: ZG(e.challenge),
@@ -52486,7 +52487,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     function XG(e) {
       return (hM.add(e), () => void hM.delete(e));
     }
-    var Spe = 5000;
+    var Tpe = 5000;
     async function JG(e, t, n = {}) {
       let r = n.fetch ?? fetch2,
         o = n.now ?? Date.now,
@@ -52512,7 +52513,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       let a = e === "enrol" && n.keepAudio === true,
         s = n.client,
         l = Li;
-      if (l && s && l.client === s && l.exp * 1000 - o() > Spe) {
+      if (l && s && l.client === s && l.exp * 1000 - o() > Tpe) {
         try {
           let p = await i({
             op: e,
@@ -52529,7 +52530,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         if (Li === l) yM();
       }
       let c = await i({ op: e, device: t, step: "options", keepAudio: a }),
-        u = await wpe(c.options, n.creds ?? navigator2.credentials),
+        u = await Spe(c.options, n.creds ?? navigator2.credentials),
         f = await i({
           op: e,
           device: t,
@@ -52558,7 +52559,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         }
       );
     }
-    function Tpe(e = "reload") {
+    function Ape(e = "reload") {
       for (let t of Xv().checks)
         try {
           if (t(e)) return true;
@@ -52575,7 +52576,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     }
     function ej(e = (t) => globalThis.confirm(t)) {
       let t = Xv().guard;
-      if (!(t ? t.isDirty() : Tpe("leave"))) return true;
+      if (!(t ? t.isDirty() : Ape("leave"))) return true;
       return e(t?.message ?? "You have unsaved changes. Leave anyway?");
     }
     var vM = te(xe(), 1);
@@ -52604,7 +52605,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     }
     var Ae = te(xe(), 1),
       kM = (e) => `color-mix(in oklch, currentColor ${e}%, transparent)`,
-      Ape = {
+      Epe = {
         borderRadius: 9999,
         borderWidth: 1,
         borderStyle: "solid",
@@ -52616,9 +52617,9 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         cursor: "pointer",
       },
       xM = "oklch(0.58 0.2 27)",
-      Epe = { me: "oklch(0.56 0.15 150)", other: "oklch(0.58 0.14 60)", unknown: "inherit" },
-      _pe = { me: "✓", other: "✕", unknown: "?" },
-      Mpe = "https://lianki.com/dev/flags#stt.voiceprint-filter";
+      _pe = { me: "oklch(0.56 0.15 150)", other: "oklch(0.58 0.14 60)", unknown: "inherit" },
+      Mpe = { me: "✓", other: "✕", unknown: "?" },
+      Rpe = "https://lianki.com/dev/flags#stt.voiceprint-filter";
     function oj(e) {
       let t = ld(e.url, { device: e.device, log: e.log });
       return {
@@ -52633,17 +52634,17 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         capture: e.capture,
         ...(e.testCapture ? { testCapture: e.testCapture } : {}),
         filterInfo: async (n) => ({ flag: await K_(), paused: j_(), state: n, tally: G_() }),
-        cloud: Lpe(),
+        cloud: Cpe(),
         log: e.log,
         close: () => t.close(),
       };
     }
-    var Rpe = "/api/my/voiceprint",
+    var Lpe = "/api/my/voiceprint",
       nj = "/api/import/files",
       rj = "/api/my/files";
-    function Lpe(e = (t, n) => fetch2(t, n)) {
+    function Cpe(e = (t, n) => fetch2(t, n)) {
       let t = async (r, o = "", i) => {
-          let a = await e(Rpe + o, {
+          let a = await e(Lpe + o, {
               method: r,
               credentials: "same-origin",
               headers: {
@@ -52764,7 +52765,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
             onClick: (T) => (R.trusted && !T.nativeEvent.isTrusted ? undefined : E()),
             className: "tap-40 pointer-events-auto",
             style: {
-              ...Ape,
+              ...Epe,
               borderColor: R.danger ? xM : kM(R.primary ? 100 : 35),
               color: R.danger ? xM : "inherit",
               fontWeight: R.primary ? 600 : 400,
@@ -53298,10 +53299,10 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
                                 children: [
                                   Ae.jsxs("strong", {
                                     style: {
-                                      color: Epe[N.decision],
+                                      color: _pe[N.decision],
                                       fontSize: "calc(14px * var(--lk-fs-k, 1))",
                                     },
-                                    children: [_pe[N.decision], " ", w[N.decision]],
+                                    children: [Mpe[N.decision], " ", w[N.decision]],
                                   }),
                                   N.decision === "unknown" &&
                                     N.reason &&
@@ -53371,7 +53372,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
                         : e.vpFilterWaiting,
                   ),
                   Ae.jsx("a", {
-                    href: Mpe,
+                    href: Rpe,
                     target: "_blank",
                     rel: "noopener",
                     className: "pointer-events-auto",
@@ -53484,8 +53485,8 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     }
     var cj = "lk-read-sweep",
       Jv = "data-lk-sweep",
-      Cpe = "light-dark(oklch(0.86 0.1 90 / 0.85), oklch(0.44 0.09 22.3 / 0.85))",
-      Npe = "light-dark(oklch(0.95 0.035 90 / 0.6), oklch(0.3 0.04 22.3 / 0.55))",
+      Npe = "light-dark(oklch(0.86 0.1 90 / 0.85), oklch(0.44 0.09 22.3 / 0.85))",
+      Ope = "light-dark(oklch(0.95 0.035 90 / 0.6), oklch(0.3 0.04 22.3 / 0.55))",
       Qv = "light-dark(oklch(0.92 0.06 90 / 0.7), oklch(0.36 0.055 22.3 / 0.7))",
       aj = (e) => `linear-gradient(${e}, ${e})`,
       wM = (e) => `${e} 100%, 100% 100%`,
@@ -53493,7 +53494,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     function dj(e) {
       if (e.dur === null) return null;
       return {
-        backgroundImage: `${aj(Cpe)}, ${aj(Npe)}`,
+        backgroundImage: `${aj(Npe)}, ${aj(Ope)}`,
         backgroundRepeat: "no-repeat",
         backgroundSize: wM("0%"),
         boxDecorationBreak: "slice",
@@ -53509,13 +53510,13 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       };
     }
     var pj = (e = {}) => ({ queue: [], done: e, speaking: null, queued: 0, unmatched: 0 }),
-      Ope = 200,
-      Ppe = (e, t) => {
+      Ppe = 200,
+      Dpe = (e, t) => {
         if (!t.length) return e;
         let n = { ...e };
         for (let o of t) n[o.id] = Math.max(n[o.id] ?? 0, o.idx + 1);
         let r = Object.keys(n);
-        for (let o of r.slice(0, Math.max(0, r.length - Ope))) delete n[o];
+        for (let o of r.slice(0, Math.max(0, r.length - Ppe))) delete n[o];
         return n;
       };
     function fj(e, t) {
@@ -53532,7 +53533,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
           return {
             ...e,
             queue: i,
-            done: Ppe(e.done, o),
+            done: Dpe(e.done, o),
             speaking: a ? e.speaking : null,
             queued: n,
             unmatched: Math.max(0, e.unmatched - (e.queued - n - r)),
@@ -53582,7 +53583,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       if (!n.length) return e ? [{ start: 0, end: e.length }] : [];
       return ((n[n.length - 1].end = e.length), n);
     }
-    var Dpe = 600000;
+    var Ipe = 600000;
     function gj(e, t) {
       let n = [];
       for (let r of e.queue)
@@ -53590,7 +53591,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       return n;
     }
     function hj(e, t) {
-      return e.filter((n) => n.at > 0 && t - n.at < Dpe);
+      return e.filter((n) => n.at > 0 && t - n.at < Ipe);
     }
     function bj(e, t, n) {
       if (e.speaking && e.speaking.id === t && e.speaking.idx === n) return "speaking";
@@ -53635,7 +53636,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         },
       };
     }
-    var Ipe = 400;
+    var zpe = 400;
     function AM(e = Date.now) {
       let t = null;
       return {
@@ -53646,13 +53647,13 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
           t = e();
         },
         wasDrag() {
-          let n = t !== null && e() - t < Ipe;
+          let n = t !== null && e() - t < zpe;
           return ((t = null), n);
         },
       };
     }
-    var zpe = 8;
-    function EM(e = zpe) {
+    var $pe = 8;
+    function EM(e = $pe) {
       let t = null,
         n = null;
       return {
@@ -53813,12 +53814,12 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         },
       };
     }
-    var $pe = {
+    var Hpe = {
       request: (e) => requestAnimationFrame(e),
       cancel: (e) => cancelAnimationFrame(e),
       now: () => performance.now(),
     };
-    function Tj(e, t = $pe) {
+    function Tj(e, t = Hpe) {
       let n = null,
         r = false,
         o,
@@ -53878,20 +53879,20 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     var Mj = "lk:drag-perf";
     var Rj = 1e4,
       Lj = 6,
-      Hpe = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
-    function Upe(e) {
+      Upe = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+    function Fpe(e) {
       let t = 0,
         n = 0;
       for (let r of e.trim())
-        if (Hpe.test(r)) t++;
+        if (Upe.test(r)) t++;
         else n++;
       return t / 6 + n / 15;
     }
     function Zm(e) {
-      return Math.max(2500, Math.round(Upe(e) * 1000 * 2));
+      return Math.max(2500, Math.round(Fpe(e) * 1000 * 2));
     }
     var Cj = (e, t = 0) => Math.max(Zm(e), Math.round(t));
-    function Fpe(e) {
+    function Bpe(e) {
       let t = e.now ?? (() => Date.now()),
         n = e.setTimer ?? ((c, u) => setTimeout(c, u)),
         r = e.clearTimer ?? ((c) => clearTimeout(c)),
@@ -53924,7 +53925,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         }
       );
     }
-    var Bpe = 600000;
+    var Vpe = 600000;
     function _M() {
       let e = new Map(),
         t = new Map(),
@@ -53954,7 +53955,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       let r = e.at(-1);
       if (!r) return null;
       let o = n(r.id);
-      return o !== undefined && t - o <= Bpe ? r : null;
+      return o !== undefined && t - o <= Vpe ? r : null;
     }
     function Pj(e) {
       let t = e.setTimer ?? ((u, f) => setTimeout(u, f)),
@@ -53971,7 +53972,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
               ((i = null), a("gone"));
             }, e.fadeMs ?? 1e4)));
         },
-        l = Fpe({
+        l = Bpe({
           ms: e.ms,
           onDone: () => (e.reducedMotion ? a("gone") : s()),
           now: e.now,
@@ -54006,7 +54007,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     var ro = te(xe(), 1),
       MM = "oklch(0.55 0.19 27)",
       RM = { id: null, status: "idle", pos: 0, dur: NaN, live: false };
-    function Vpe(e, t) {
+    function Wpe(e, t) {
       if (e.status === "blocked") return `\uD83D\uDD0A ${t.playTap}`;
       if (e.status === "waiting") return t.playWaiting;
       if (e.why === "mic") return t.playMicOn;
@@ -54014,7 +54015,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         return e.why === "hls" || e.why === "unsupported" ? t.playNoStream : t.playFailed;
       return null;
     }
-    var Wpe = (e) => {
+    var Gpe = (e) => {
       if (!Number.isFinite(e) || e < 0) return "";
       return `${Math.floor(e / 60)}:${String(Math.floor(e % 60)).padStart(2, "0")}`;
     };
@@ -54029,7 +54030,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         a = i.status === "playing" || i.status === "loading",
         s = i.id ? i.live : t.kind !== "file",
         l = !s && Number.isFinite(i.dur) && i.dur > 0 ? Math.min(100, (i.pos / i.dur) * 100) : 0,
-        c = Vpe(i, o),
+        c = Wpe(i, o),
         u = t.title ?? o.playAudio,
         f =
           "tap-40 inline-flex size-7 items-center justify-center rounded-full border border-current/25 fs-11";
@@ -54094,7 +54095,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
                       i.id &&
                         ro.jsx("span", {
                           className: "shrink-0 fs-10 text-gray-500",
-                          children: Wpe(i.pos),
+                          children: Gpe(i.pos),
                         }),
                     ],
                   }),
@@ -54112,10 +54113,10 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         ],
       });
     }
-    var Gpe = ["file", "stream", "rtc", "gen", "webaudio"],
+    var jpe = ["file", "stream", "rtc", "gen", "webaudio"],
       Ij = ["file", "stream"];
-    var jpe = /^[0-9a-f]{20}$/,
-      Kpe = {
+    var Kpe = /^[0-9a-f]{20}$/,
+      Ype = {
         mp3: "audio/mpeg",
         ogg: "audio/ogg",
         oga: "audio/ogg",
@@ -54127,11 +54128,11 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         aac: "audio/aac",
         flac: "audio/flac",
       };
-    var Ype = [".localhost", ".local", ".internal", ".lan", ".home.arpa", ".intranet"];
-    function Zpe(e) {
+    var Zpe = [".localhost", ".local", ".internal", ".lan", ".home.arpa", ".intranet"];
+    function qpe(e) {
       return e.startsWith("[") || /^\d{1,3}(\.\d{1,3}){3}$/.test(e);
     }
-    function qpe(e, t) {
+    function Xpe(e, t) {
       let n = e.toLowerCase();
       return t.some((r) => n === r || n.endsWith(`.${r}`));
     }
@@ -54143,23 +54144,23 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         return "";
       }
     }
-    var Xpe = (e) =>
+    var Jpe = (e) =>
       e
         .replace(/[\p{Cc}\p{Cf}]/gu, " ")
         .replace(/\s+/g, " ")
         .trim();
-    function Jpe(e, t = {}) {
+    function Qpe(e, t = {}) {
       let n = typeof e.src === "string" ? e.src.trim() : "";
       if (!n) return { ok: false, error: "--play needs a src: an https URL or file:<id>" };
       if (n.length > 2048) return { ok: false, error: "--play src longer than 2048 chars" };
       let r;
       if (e.title !== undefined) {
         if (typeof e.title !== "string") return { ok: false, error: "title must be text" };
-        r = Xpe(e.title).slice(0, 120) || undefined;
+        r = Jpe(e.title).slice(0, 120) || undefined;
       }
       let o;
       if (e.kind !== undefined) {
-        if (!Gpe.includes(e.kind))
+        if (!jpe.includes(e.kind))
           return { ok: false, error: `unknown kind ${String(e.kind)} (${Ij.join(", ")})` };
         if (!Ij.includes(e.kind))
           return {
@@ -54171,7 +54172,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       let i = r ? { title: r } : {};
       if (n.startsWith("file:")) {
         let g = n.slice(5);
-        if (!jpe.test(g)) return { ok: false, error: "file:<id> takes a My Files id (20 hex)" };
+        if (!Kpe.test(g)) return { ok: false, error: "file:<id> takes a My Files id (20 hex)" };
         if (o === "stream") return { ok: false, error: "a My Files file is kind file" };
         return { ok: true, audio: { src: n, kind: "file", ...i } };
       }
@@ -54184,13 +54185,13 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       if (a.protocol !== "https:") return { ok: false, error: "--play plays https URLs only" };
       if (a.username || a.password) return { ok: false, error: "no credentials in a --play URL" };
       let s = a.hostname.toLowerCase();
-      if (Zpe(s)) return { ok: false, error: "--play needs a host name, not an IP address" };
-      if (!s.includes(".") || s === "localhost" || Ype.some((g) => s.endsWith(g)))
+      if (qpe(s)) return { ok: false, error: "--play needs a host name, not an IP address" };
+      if (!s.includes(".") || s === "localhost" || Zpe.some((g) => s.endsWith(g)))
         return { ok: false, error: `--play needs a public host, not ${s}` };
-      if (qpe(s, t.deny ?? [])) return { ok: false, error: `${s} is on the play deny list` };
+      if (Xpe(s, t.deny ?? [])) return { ok: false, error: `${s} is on the play deny list` };
       let l = /\.([a-z0-9]{2,5})$/i.exec(a.pathname)?.[1]?.toLowerCase(),
         c = l === "m3u8",
-        u = l ? Kpe[l] : undefined,
+        u = l ? Ype[l] : undefined,
         f = o ?? (u ? "file" : "stream"),
         p = c ? "application/vnd.apple.mpegurl" : u;
       return { ok: true, audio: { src: a.href, kind: f, ...(p ? { mime: p } : {}), ...i } };
@@ -54198,16 +54199,16 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     function LM(e) {
       if (!e || typeof e !== "object") return;
       let t = e,
-        n = Jpe({ src: t.src, title: t.title, kind: t.kind });
+        n = Qpe({ src: t.src, title: t.title, kind: t.kind });
       return n.ok ? n.audio : undefined;
     }
     var zj = (e) => e.mime === "application/vnd.apple.mpegurl";
     var $j = "__lkLiPlay",
       Uj = 1,
-      Qpe = { id: null, status: "idle", pos: 0, dur: NaN, live: false },
-      efe = () => {},
-      tfe = (e) => /NotAllowed/.test(String(e?.name ?? e));
-    function nfe() {
+      efe = { id: null, status: "idle", pos: 0, dur: NaN, live: false },
+      tfe = () => {},
+      nfe = (e) => /NotAllowed/.test(String(e?.name ?? e));
+    function rfe() {
       let t = new Uint8Array(204),
         n = new DataView(t.buffer),
         r = (i, a) => [...a].forEach((s, l) => n.setUint8(i + l, s.charCodeAt(0)));
@@ -54271,13 +54272,13 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         },
       };
     };
-    function rfe(e) {
+    function ofe(e) {
       let t = new Map([
           ["file", Hj],
           ["stream", Hj],
         ]),
         n = new Set(),
-        r = Qpe,
+        r = efe,
         o = null,
         i = null,
         a = null,
@@ -54379,7 +54380,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
               b({ status: "playing", dur: G.dur(), live: w(L.audio, G.dur()) }));
           } catch (F) {
             if (I !== p) return r;
-            let q = tfe(F);
+            let q = nfe(F);
             if ((k({ id: L.id, outcome: q ? "blocked" : "error", host: Od(L.audio.src) }), q))
               (E(), b({ status: "blocked", why: "locked" }));
             else (E(), b({ status: "error", why: "load" }));
@@ -54510,13 +54511,13 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
           if (((l = true), o)) return;
           let I = g(() => e.el(), null);
           if (!I || !I.paused) return;
-          I.src = nfe();
+          I.src = rfe();
           let G = p;
           g(
             () =>
               Promise.resolve(I.play()).then(() => {
                 if (G === p && !o) I.pause();
-              }, efe),
+              }, tfe),
             undefined,
           );
         },
@@ -54541,21 +54542,21 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       if (n && (n.v ?? 0) >= Uj) return n;
       let r = e ?? CM();
       if (!r) return null;
-      if (n) ofe(() => n.retire());
-      let o = rfe(r);
+      if (n) ife(() => n.retire());
+      let o = ofe(r);
       return ((t[$j] = o), o);
     }
-    var ofe = (e) => {
+    var ife = (e) => {
         try {
           e();
         } catch {}
       },
-      ife = "__lkMic";
+      afe = "__lkMic";
     function CM(e) {
       if (typeof Audio > "u" || typeof fetch2 > "u") return null;
       let t = null,
         n = globalThis,
-        r = () => n[ife];
+        r = () => n[afe];
       return {
         el: () => (t ??= new Audio()),
         async resolveFile(o) {
@@ -54578,29 +54579,29 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         log: e,
       };
     }
-    var afe = 5;
+    var sfe = 5;
     function OM(e) {
       return e.from === "owner" && e.source === "stt" && !e.removed;
     }
     var NM = (e) => typeof e === "number" && Number.isFinite(e);
-    function sfe(e) {
+    function lfe(e) {
       if (!e || !NM(e.t_speechEnd)) return null;
       let t = NM(e.t_uploadStart) ? e.t_uploadStart : undefined;
       if (t === undefined || t < e.t_speechEnd) return null;
       return { from: e.t_speechEnd, to: t };
     }
-    function lfe(e) {
+    function cfe(e) {
       return (e.parts?.length ? e.parts.map((n) => n.timing) : [e.timing])
-        .map(sfe)
+        .map(lfe)
         .filter((n) => n !== null);
     }
     async function Fj(e, t) {
       if (!OM(e)) return [];
       let n = [];
-      for (let r of lfe(e)) {
+      for (let r of cfe(e)) {
         let o;
         try {
-          o = await t(`${U_}?before=${r.to + 1}&limit=${afe}`, {
+          o = await t(`${U_}?before=${r.to + 1}&limit=${sfe}`, {
             headers: { accept: "application/json" },
             credentials: "same-origin",
           });
@@ -54661,7 +54662,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     }
     var ut = te(xe(), 1),
       DM = "oklch(0.6 0.11 22.3)";
-    function cfe({ heard: e, pinned: t, words: n, onPin: r }) {
+    function ufe({ heard: e, pinned: t, words: n, onPin: r }) {
       if (!e.length) return null;
       let o = e.some((a) => a.cycle),
         i =
@@ -54720,7 +54721,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         ],
       });
     }
-    function ufe({ line: e, words: t }) {
+    function dfe({ line: e, words: t }) {
       let n = GG(e);
       if (!n) return null;
       let r = [
@@ -54746,13 +54747,13 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         ),
       });
     }
-    function dfe({ lineId: e, words: t }) {
+    function pfe({ lineId: e, words: t }) {
       return (
         pr.useSyncExternalStore(OH, Q1, Q1),
-        ut.jsx(cfe, { heard: NH(e), pinned: Jl(), words: t, onPin: PH })
+        ut.jsx(ufe, { heard: NH(e), pinned: Jl(), words: t, onPin: PH })
       );
     }
-    function pfe({ message: e, words: t, ui: n }) {
+    function ffe({ message: e, words: t, ui: n }) {
       let r = jm(e) ? YG(e) : [];
       if (!r.length) return null;
       let o = (i, a) => {
@@ -54792,7 +54793,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         ),
       });
     }
-    function ffe({ message: e, ui: t }) {
+    function mfe({ message: e, ui: t }) {
       let n = jo(),
         [, r] = pr.useState(0);
       pr.useEffect(() => n.subscribe(() => r((l) => l + 1)), [n]);
@@ -54952,14 +54953,14 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
                     children: g.toLocaleString(undefined, { dateStyle: "full", timeStyle: "long" }),
                   }),
                 p && o && r && ut.jsx(Wj, { message: p, words: r.lineReplay }),
-                p && n && r && ut.jsx(pfe, { message: p, words: r, ui: n }),
-                p && n && ut.jsx(ffe, { message: p, ui: n }),
-                t && p && typeof p.id === "string" && ut.jsx(dfe, { lineId: p.id, words: t }),
+                p && n && r && ut.jsx(ffe, { message: p, words: r, ui: n }),
+                p && n && ut.jsx(mfe, { message: p, ui: n }),
+                t && p && typeof p.id === "string" && ut.jsx(pfe, { lineId: p.id, words: t }),
                 p &&
                   t?.levelHeard &&
                   t.levelWhisper &&
                   t.levelPolished &&
-                  ut.jsx(ufe, {
+                  ut.jsx(dfe, {
                     line: p,
                     words: {
                       levelHeard: t.levelHeard,
@@ -54986,10 +54987,10 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     }
     var zM = 1200,
       IM = 4000,
-      mfe = (e) => En(e).mark?.bg ?? "currentColor",
+      gfe = (e) => En(e).mark?.bg ?? "currentColor",
       ok = "data-lk-flash",
       Kj = `@keyframes lk-addr-pulse{0%{box-shadow:0 0 0 0 var(--lk-ring);transform:scale(1)}35%{box-shadow:0 0 0 3px var(--lk-ring);transform:scale(1.15)}100%{box-shadow:0 0 0 5px transparent;transform:scale(1)}}[${ok}]{border-radius:9999px;animation:lk-addr-pulse ${zM / 2}ms ease-out 2}@media (prefers-reduced-motion: reduce){[${ok}]{animation:none!important;box-shadow:0 0 0 2px var(--lk-ring)}}html[data-motion="off"] [${ok}]{animation:none!important;box-shadow:0 0 0 2px var(--lk-ring)}`,
-      ak = (e) => ({ [ok]: e, style: { "--lk-ring": mfe(e) } });
+      ak = (e) => ({ [ok]: e, style: { "--lk-ring": gfe(e) } });
     function Yj() {
       let e = new Set(),
         t = -1 / 0,
@@ -55031,8 +55032,8 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       return t;
     }
     var qj = [22.3, 60, 100, 145, 190, 235, 275, 320],
-      gfe = 0.58,
-      hfe = 0.15;
+      hfe = 0.58,
+      bfe = 0.15;
     function Xj(e) {
       let t = /^s([1-9]\d*)$/.exec(e),
         n = t ? Number(t[1]) - 1 : ju(`voice:${e}`),
@@ -55041,7 +55042,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       return {
         hue: r,
         glyph: o,
-        bg: `oklch(${gfe} ${hfe} ${r})`,
+        bg: `oklch(${hfe} ${bfe} ${r})`,
         fg: `oklch(0.98 0.02 ${r})`,
         paths: Of[o],
       };
@@ -55115,7 +55116,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       });
     }
     var Jj = new Map();
-    function bfe(e) {
+    function yfe(e) {
       let t = Jj.get(e);
       if (!t)
         ((t = fetch2(`${z$}${e}`, { credentials: "omit" })
@@ -55129,12 +55130,12 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
           Jj.set(e, t));
       return t;
     }
-    function yfe({ avatar: e, name: t }) {
+    function vfe({ avatar: e, name: t }) {
       let [n, r] = sk.useState(null);
       if (
         (sk.useEffect(() => {
           let o = true;
-          if (x1(e)) bfe(e).then((i) => o && r(i));
+          if (x1(e)) yfe(e).then((i) => o && r(i));
           return () => {
             o = false;
           };
@@ -55153,7 +55154,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       });
     }
     function bc(e) {
-      if (e.avatar && x1(e.avatar)) return fn.jsx(yfe, { avatar: e.avatar, name: e.name });
+      if (e.avatar && x1(e.avatar)) return fn.jsx(vfe, { avatar: e.avatar, name: e.name });
       return (e.lane && lk(e.lane)) || Qj(e.name);
     }
     function ck({ inline: e = false }) {
@@ -55163,17 +55164,17 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         children: "MCP",
       });
     }
-    function vfe({ lane: e, agentName: t, inline: n = false, mcp: r = false }) {
+    function kfe({ lane: e, agentName: t, inline: n = false, mcp: r = false }) {
       let o = En(e).name || t;
       if (!o) return r ? fn.jsx(ck, { inline: n }) : null;
       return fn.jsx($M, { name: o, lane: e, inline: n, mcp: r });
     }
-    var kfe = "Learning Partner AI";
+    var xfe = "Learning Partner AI";
     function uk({ m: e, name: t, agentName: n, partnerName: r, inline: o = false }) {
       let i = e.client === "mcp";
-      if (e.lane === "main" && e.label === kfe)
+      if (e.lane === "main" && e.label === xfe)
         return fn.jsx($M, { name: r || e.label, lane: "main", inline: o, mcp: i });
-      if (Ns(e.lane)) return fn.jsx(vfe, { lane: e.lane, agentName: n, inline: o, mcp: i });
+      if (Ns(e.lane)) return fn.jsx(kfe, { lane: e.lane, agentName: n, inline: o, mcp: i });
       if (e.via === "token") {
         let a = t || e.tokenLane;
         return a ? fn.jsx($M, { name: a, inline: o, mcp: i }) : null;
@@ -55217,7 +55218,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       });
     }
     var Or = te(xe(), 1);
-    function xfe(e, t, n) {
+    function wfe(e, t, n) {
       let r = e?.trim();
       if (!r) return null;
       if (r === "auto") return { name: t, auto: true, lane: null };
@@ -55225,8 +55226,8 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       if (o === "main") return { name: n?.trim() || r, auto: false, lane: o, main: true };
       return { name: (o && En(o).name) || r, auto: false, lane: o };
     }
-    var wfe = 500,
-      Sfe = 1500;
+    var Sfe = 500,
+      Tfe = 1500;
     function r9({
       icon: e,
       label: t,
@@ -55238,7 +55239,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       mainAvatar: s,
     }) {
       let l = Nn(),
-        c = xfe(i, l.polishedAuto, a),
+        c = wfe(i, l.polishedAuto, a),
         u = c ? l.polishedBy.replace("{name}", c.name) : t,
         f = Ro.useId(),
         p = Ro.useRef(null),
@@ -55279,8 +55280,8 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
                   ((w.current = true),
                     b(true),
                     clearTimeout(k.current),
-                    (k.current = setTimeout(() => b(false), Sfe)));
-                }, wfe)));
+                    (k.current = setTimeout(() => b(false), Tfe)));
+                }, Sfe)));
             },
             onPointerUp: S,
             onPointerLeave: S,
@@ -55473,7 +55474,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       );
     }
     var a9 = 24,
-      Tfe = 44,
+      Afe = 44,
       s9 = 32,
       l9 = 4,
       c9 = 32,
@@ -55487,18 +55488,18 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     var BM = (e, t) => e.filter((n) => t.has(n)),
       p9 = (e) => e.at(-1) ?? null;
     function VM(e) {
-      return Math.max(0, Math.round(e.scrollTop + e.lineTop - e.rootTop - Tfe));
+      return Math.max(0, Math.round(e.scrollTop + e.lineTop - e.rootTop - Afe));
     }
     var f9 = (e, t) => e.replaceAll("{count}", String(t));
-    var Afe = '[data-testid="debug-chat-line"]',
-      Efe = '[data-testid="debug-chat-ask"]',
-      _fe = 1e7,
-      pk = (e, t) => [...e.querySelectorAll(Afe)].find((n) => n.dataset.msg === t) ?? null;
+    var Efe = '[data-testid="debug-chat-line"]',
+      _fe = '[data-testid="debug-chat-ask"]',
+      Mfe = 1e7,
+      pk = (e, t) => [...e.querySelectorAll(Efe)].find((n) => n.dataset.msg === t) ?? null;
     function m9(e, t, n) {
       if (typeof IntersectionObserver > "u") return () => {};
       let r = new Map();
       for (let a of t) {
-        let s = pk(e, a)?.querySelector(Efe);
+        let s = pk(e, a)?.querySelector(_fe);
         if (s) r.set(s, a);
       }
       let o = new Set(),
@@ -55519,7 +55520,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
             }
             n(new Set(o));
           },
-          { root: e, rootMargin: `-${a9}px 0px ${_fe}px 0px` },
+          { root: e, rootMargin: `-${a9}px 0px ${Mfe}px 0px` },
         );
       for (let a of r.keys()) i.observe(a);
       return () => i.disconnect();
@@ -55529,7 +55530,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       WM = null;
     function b9() {
       if (typeof window > "u" || typeof document > "u") return () => {};
-      if (h9++ === 0) WM = Rfe(window, document);
+      if (h9++ === 0) WM = Lfe(window, document);
       let e = false;
       return () => {
         if (e) return;
@@ -55543,7 +55544,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     function GM(e) {
       return y9(e)?.closest(Md) ?? null;
     }
-    function Mfe(e, t) {
+    function Rfe(e, t) {
       let r = e.ownerDocument.createTreeWalker(e, NodeFilter.SHOW_TEXT, {
         acceptNode: (i) =>
           i.nodeValue?.trim() && i.parentElement?.closest(Vm)
@@ -55558,7 +55559,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       for (let i = r.nextNode(); i; i = r.nextNode()) o = i;
       return o ? [o, o.nodeValue.length] : [e, e.childNodes.length];
     }
-    function Rfe(e, t) {
+    function Lfe(e, t) {
       let n = t.getElementById(g9) ?? t.createElement("style");
       if (((n.id = g9), (n.textContent = rG), !n.isConnected))
         (t.head ?? t.documentElement).append(n);
@@ -55598,7 +55599,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
           }
           let k = oG(b, v);
           if (!k) return;
-          let [w, S] = Mfe(h, k);
+          let [w, S] = Rfe(h, k);
           try {
             m.extend(w, S);
           } catch {
@@ -55659,16 +55660,16 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       return Math.max(0, Math.round(e.scrollHeight - e.clientHeight - Math.max(0, e.gap)));
     }
     var Pd = [1, 2, 4, 8].map((e) => `0 0 ${e}px var(--background)`).join(", ");
-    function Lfe(e, t, n) {
+    function Cfe(e, t, n) {
       return Math.max(t, Math.min(e, (n - e) * 1e9));
     }
-    var Cfe = 1600;
+    var Nfe = 1600;
     function w9(e) {
       let t = e.gap ?? k9,
         n = Math.max(e.safe.top, e.visibleTop) + t,
         r = Math.round(Math.min(e.visibleBottom, e.vh - e.safe.bottom, e.barTop ?? 1 / 0) - t),
         o = r - n,
-        i = Math.round(Lfe(o, e.log.height, Cfe - (e.vh - o)));
+        i = Math.round(Cfe(o, e.log.height, Nfe - (e.vh - o)));
       return {
         left: Math.round(e.log.left),
         width: Math.round(e.log.width),
@@ -55677,20 +55678,20 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         hideBar: e.barTop === undefined,
       };
     }
-    var Nfe = {
+    var Ofe = {
         light: { l: 0.98, c: 0.01, h: 90, a: 0.72 },
         dark: { l: 0.18, c: 0.01, h: 260, a: 0.66 },
       },
-      Ofe = 0.92,
+      Pfe = 0.92,
       qm = "blur(20px) saturate(1.6)",
       v9 = (e, t) => `oklch(${e.l * 100}% ${e.c} ${e.h} / ${t})`;
     function YM(e) {
-      let { light: t, dark: n } = Nfe,
-        r = (o) => (e ? Ofe : o.a);
+      let { light: t, dark: n } = Ofe,
+        r = (o) => (e ? Pfe : o.a);
       return `light-dark(${v9(t, r(t))}, ${v9(n, r(n))})`;
     }
-    var Pfe = 0.45,
-      ZM = (e) => Math.round(e * Pfe);
+    var Dfe = 0.45,
+      ZM = (e) => Math.round(e * Dfe);
     function S9(e, t) {
       let n = null,
         r = Number.POSITIVE_INFINITY;
@@ -55837,9 +55838,9 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       let n = e.children.get(t) ?? [];
       return n.length ? 1 + Math.max(...n.map((r) => I9(e, r))) : 0;
     }
-    var Dfe = 3;
+    var Ife = 3;
     function eR(e, t) {
-      return Math.min(Dfe, I9(e, t));
+      return Math.min(Ife, I9(e, t));
     }
     var tR = (e) => ({ focusId: e.roots[0] ?? null, expanded: {}, detent: 0 });
     function z9(e, t) {
@@ -55863,7 +55864,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       }
       return r;
     }
-    function Ife(e, t) {
+    function zfe(e, t) {
       let n = t.focusId;
       if (n === null) return { s: t, limit: "max" };
       let r = t.expanded[n] ?? 0;
@@ -55871,7 +55872,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       let o = Qm(e, { ...t.expanded, [n]: r + 1 }, yc(e, n));
       return { s: { ...t, expanded: o } };
     }
-    function zfe(e, t) {
+    function $fe(e, t) {
       let n = t.focusId;
       if (n === null) return { s: t, limit: "min" };
       let r = t.expanded[n] ?? 0;
@@ -55888,7 +55889,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     function P9(e, t, n) {
       let r = { s: t };
       for (let o = 0; o < Math.abs(n); o++) {
-        let i = n > 0 ? Ife(e, r.s) : zfe(e, r.s);
+        let i = n > 0 ? zfe(e, r.s) : $fe(e, r.s);
         if (i.limit) return { s: r.s, limit: i.limit };
         r = i;
       }
@@ -55901,16 +55902,16 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         r.detent === e.detent &&
         r.atLimit === e.atLimit &&
         r.base === e.base &&
-        $fe(r.expanded, e.expanded)
+        Hfe(r.expanded, e.expanded)
       )
         return e;
       return r;
     }
-    var $fe = (e, t) => {
+    var Hfe = (e, t) => {
         let n = Object.keys(e);
         return n.length === Object.keys(t).length && n.every((r) => e[r] === t[r]);
       },
-      Hfe = (e, t) => {
+      Ufe = (e, t) => {
         let n = e.parent.get(t) ?? null;
         return n === null ? e.roots : (e.children.get(n) ?? []);
       };
@@ -55946,7 +55947,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         case "key": {
           let r = t.focusId;
           if (r === null) return t;
-          let o = Hfe(e, r),
+          let o = Ufe(e, r),
             i = o.indexOf(r),
             a = (s) => {
               let l = P9(e, t, s);
@@ -56040,14 +56041,14 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       return F9(e, { focusId: r, expanded: o });
     }
     var mn = te(xe(), 1),
-      Ufe = { open: "○", doing: "◐", blocked: "!", done: "✓" },
-      Ffe = {
+      Ffe = { open: "○", doing: "◐", blocked: "!", done: "✓" },
+      Bfe = {
         open: "oklch(0.62 0.03 260)",
         doing: "oklch(0.6 0.176 22.3)",
         blocked: "oklch(0.7 0.16 70)",
         done: "oklch(0.62 0.15 150)",
       },
-      Bfe = "oklch(0.58 0.21 33)";
+      Vfe = "oklch(0.58 0.21 33)";
     function j9({ node: e, hidden: t }) {
       let n = t ? D0(e).open : 0;
       return mn.jsxs(mn.Fragment, {
@@ -56056,8 +56057,8 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
             mn.jsx("span", {
               "aria-hidden": true,
               className: `me-0.5 inline-block ${e.status === "doing" ? gc : ""}`,
-              style: { color: Ffe[e.status] },
-              children: Ufe[e.status],
+              style: { color: Bfe[e.status] },
+              children: Ffe[e.status],
             }),
           mn.jsx("span", {
             className: e.status === "done" ? "opacity-60" : "",
@@ -56068,7 +56069,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
             mn.jsx("span", {
               "aria-label": "needs you",
               className: "ms-0.5 font-bold",
-              style: { color: Bfe },
+              style: { color: Vfe },
               children: "(!)",
             }),
           n > 0 &&
@@ -56247,10 +56248,10 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     function tK(e) {
       return e.allowed && e.pref && e.open;
     }
-    var Vfe = 1.05;
+    var Wfe = 1.05;
     function ig(e) {
       let t = e.vv;
-      if (!t || (t.scale ?? 1) > Vfe || !(t.height > 0))
+      if (!t || (t.scale ?? 1) > Wfe || !(t.height > 0))
         return { top: 0, height: Math.round(e.innerHeight), keyboard: false };
       let n = Math.max(0, Math.round(t.offsetTop)),
         r = Math.round(Math.min(t.height, e.innerHeight - n));
@@ -56328,8 +56329,8 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         ((i = true), a(), o?.());
       };
     }
-    var Wfe = Nr.fullLeavePx;
-    function lK(e, t = Wfe) {
+    var Gfe = Nr.fullLeavePx;
+    function lK(e, t = Gfe) {
       return e.full && e.dy <= -t;
     }
     var dR = te(xe(), 1);
@@ -56503,12 +56504,12 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       return { op: "fullscreen", on: t.on };
     }
     var pK = 600,
-      Gfe = (e, t) => {
+      jfe = (e, t) => {
         let n = setTimeout(e, t);
         return () => clearTimeout(n);
       };
     function fK(e) {
-      let t = e.later ?? Gfe,
+      let t = e.later ?? jfe,
         n = false;
       (e.openMenu(), e.cue(true));
       let r = t(() => {
@@ -56524,7 +56525,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         outlineOffset: "-2px",
         borderRadius: "0.375rem",
       },
-      jfe = [
+      Kfe = [
         {
           boxShadow:
             "0 0 0 0 color-mix(in oklch, var(--lk-seal-on, oklch(0.53 0.207 22.3)) 55%, transparent)",
@@ -56536,10 +56537,10 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       ];
     function gK(e, t) {
       if ((e.scrollIntoView?.({ block: "nearest" }), !t))
-        e.animate?.(jfe, { duration: pK, easing: "ease-out" });
+        e.animate?.(Kfe, { duration: pK, easing: "ease-out" });
     }
     var yk = te(xe(), 1),
-      Kfe = () => typeof matchMedia < "u" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+      Yfe = () => typeof matchMedia < "u" && matchMedia("(prefers-reduced-motion: reduce)").matches;
     function fR({
       on: e,
       cue: t = false,
@@ -56552,7 +56553,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       let s = bk.useRef(null);
       return (
         bk.useEffect(() => {
-          if (t && s.current) gK(s.current, Kfe());
+          if (t && s.current) gK(s.current, Yfe());
         }, [t]),
         yk.jsxs("button", {
           ref: s,
@@ -56587,7 +56588,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         transition: t.reduce ? "none" : `opacity ${t.ms}ms ease-out, background ${t.ms}ms ease-out`,
       };
     }
-    var Yfe = "calc(var(--lk-z-chat, 80) + 1)";
+    var Zfe = "calc(var(--lk-z-chat, 80) + 1)";
     function bK(e, t) {
       let n = e.zone,
         r = t.safe;
@@ -56604,7 +56605,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         transformOrigin: e.end ? "100% 100%" : "50% 50%",
         transform: `${n} scale(${t.hot ? 1.06 : 1})`,
         pointerEvents: "none",
-        zIndex: Yfe,
+        zIndex: Zfe,
         display: "flex",
         flexDirection: t.vertical ? "column" : "row",
         alignItems: "center",
@@ -56757,7 +56758,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       });
     }
     var xc = (e, t) => (typeof e === "number" && Number.isFinite(e) ? e : t);
-    function Zfe(e, t) {
+    function qfe(e, t) {
       let n = e.createElement("div");
       ((n.style.cssText =
         "position:fixed!important;visibility:hidden!important;pointer-events:none!important;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)!important"),
@@ -56778,8 +56779,8 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       try {
         r = e.matchMedia(t).matches;
       } catch {}
-      let o = Zfe(e.document, e),
-        i = qfe(e.innerWidth, e.innerHeight, n);
+      let o = qfe(e.document, e),
+        i = Xfe(e.innerWidth, e.innerHeight, n);
       if (!n || !(xc(n.height, 0) > 0) || !(xc(n.width, 0) > 0)) {
         let a = ig({ innerHeight: e.innerHeight, vv: null });
         return {
@@ -56809,7 +56810,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       if (n === null) return nW(e, o.width, r);
       return tg(n, fk(o.width, ag * (r > 0 ? r : 16)));
     }
-    function qfe(e, t, n) {
+    function Xfe(e, t, n) {
       let r = ig({ innerHeight: t, vv: n }),
         o = vc(
           e,
@@ -56817,7 +56818,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         );
       return { full: { x: 0, y: r.top, w: e, h: r.height }, right: e - o.right };
     }
-    function Xfe(e) {
+    function Jfe(e) {
       if (!e || typeof e !== "object") return null;
       let t = e;
       if (t.name !== "chat.open") return null;
@@ -56829,7 +56830,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     }
     function AK(e, t = window) {
       let n = (r) => {
-        let o = Xfe(r.detail);
+        let o = Jfe(r.detail);
         if (o) e(o);
       };
       return (
@@ -56882,7 +56883,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         },
       };
     }
-    function Jfe(e, t, n) {
+    function Qfe(e, t, n) {
       return t === 1 ? e * 16 : t === 2 ? e * n : e;
     }
     function RK(e, t) {
@@ -56892,7 +56893,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     function LK(e) {
       if (e.ctrlKey || !e.log || e.deltaY === 0) return 0;
       if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return 0;
-      let t = Jfe(e.deltaY, e.deltaMode, e.log.clientHeight);
+      let t = Qfe(e.deltaY, e.deltaMode, e.log.clientHeight);
       if (e.own.some((n) => RK(n, t))) return 0;
       return RK(e.log, t) ? t : 0;
     }
@@ -57058,7 +57059,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     }
     var wc = te(qe(), 1);
     var OK = "lk:debug-widget-src";
-    function Qfe(e = globalThis) {
+    function eme(e = globalThis) {
       let t,
         n = "none";
       return {
@@ -57083,9 +57084,9 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         },
       };
     }
-    var PK = Qfe(),
-      { set: GEe, get: DK } = PK;
-    var eme = new Set(["localhost", "127.0.0.1", "[::1]"]);
+    var PK = eme(),
+      { set: jEe, get: DK } = PK;
+    var tme = new Set(["localhost", "127.0.0.1", "[::1]"]);
     function IK(e) {
       if (!e?.trim()) return null;
       let t;
@@ -57094,13 +57095,13 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       } catch {
         return null;
       }
-      if (t.protocol === "https:" || (t.protocol === "http:" && eme.has(t.hostname))) return t;
+      if (t.protocol === "https:" || (t.protocol === "http:" && tme.has(t.hostname))) return t;
       return null;
     }
     var zK = (e) => new URL("events", e).href;
     var $K = "lk:tree-src",
       HK = 524288,
-      tme = new Set(["localhost", "127.0.0.1", "[::1]"]);
+      nme = new Set(["localhost", "127.0.0.1", "[::1]"]);
     function UK(e) {
       if (!e?.trim()) return null;
       let t;
@@ -57111,12 +57112,12 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       }
       if (t.username || t.password) return null;
       if (t.protocol === "https:" && t.hostname.endsWith(".ts.net")) return t;
-      if ((t.protocol === "https:" || t.protocol === "http:") && tme.has(t.hostname)) return t;
+      if ((t.protocol === "https:" || t.protocol === "http:") && nme.has(t.hostname)) return t;
       return null;
     }
-    var nme = ["details", "summary", "ul", "li", "div", "span", "p", "b", "i", "code"],
-      rme = new Set(nme),
-      ome = new Set([
+    var rme = ["details", "summary", "ul", "li", "div", "span", "p", "b", "i", "code"],
+      ome = new Set(rme),
+      ime = new Set([
         "script",
         "style",
         "template",
@@ -57130,19 +57131,19 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         "title",
         "head",
       ]),
-      ime = new Set(["br", "hr", "img", "input", "meta", "link", "wbr", "source", "area", "col"]),
-      ame = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
-    function sme(e) {
+      ame = new Set(["br", "hr", "img", "input", "meta", "link", "wbr", "source", "area", "col"]),
+      sme = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+    function lme(e) {
       return e.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (t, n) => {
         if (n[0] === "#") {
           let r =
             n[1] === "x" || n[1] === "X" ? Number.parseInt(n.slice(2), 16) : Number(n.slice(1));
           return Number.isFinite(r) && r > 0 && r <= 1114111 ? String.fromCodePoint(r) : "";
         }
-        return ame[n.toLowerCase()] ?? t;
+        return sme[n.toLowerCase()] ?? t;
       });
     }
-    function lme(e) {
+    function cme(e) {
       let t = /(?:^|\s)class\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(e);
       if (!t) return;
       return (
@@ -57152,14 +57153,14 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
           .join(" ") || undefined
       );
     }
-    var cme =
+    var ume =
       /<!--[\s\S]*?(?:-->|$)|<!\[CDATA\[[\s\S]*?(?:\]\]>|$)|<![^>]*>|<\?[^>]*>|<\/\s*([A-Za-z][\w-]*)\s*>|<([A-Za-z][\w-]*)((?:\s+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?)*)\s*(\/?)>|[^<]+|</g;
     function FK(e) {
       let t = { children: [] },
         n = [{ name: "", node: t }],
         r = () => n[n.length - 1].node,
         o = null;
-      for (let i of e.matchAll(cme)) {
+      for (let i of e.matchAll(ume)) {
         let [a, s, l, c = "", u] = i;
         if (o) {
           if (s?.toLowerCase() === o) o = null;
@@ -57167,13 +57168,13 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         }
         if (l) {
           let g = l.toLowerCase();
-          if (ome.has(g)) {
+          if (ime.has(g)) {
             if (!u) o = g;
             continue;
           }
-          if (ime.has(g) || u) continue;
-          if (rme.has(g)) {
-            let m = { tag: g, cls: lme(c), children: [] };
+          if (ame.has(g) || u) continue;
+          if (ome.has(g)) {
+            let m = { tag: g, cls: cme(c), children: [] };
             if (!m.cls) delete m.cls;
             (r().children.push(m), n.push({ name: g, node: m }));
           } else n.push({ name: g, node: r() });
@@ -57189,7 +57190,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
           continue;
         }
         if (a.startsWith("<!") || a.startsWith("<?")) continue;
-        let f = sme(a),
+        let f = lme(a),
           p = r().children;
         if (typeof p.at(-1) === "string") p[p.length - 1] = p.at(-1) + f;
         else p.push(f);
@@ -57294,26 +57295,26 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         { key: "doing", mark: "▶", label: "In progress" },
         { key: "next", mark: "›", label: "Next" },
       ],
-      ume = 6,
-      dme = 64,
+      dme = 6,
+      pme = 64,
       YK = 500;
     function ZK(e) {
       if (!e || e.type !== "agent" || !e.id) return null;
       let t = e.id.trim();
-      if (!t || t.length > dme || /[.:/\\]/.test(t)) return null;
+      if (!t || t.length > pme || /[.:/\\]/.test(t)) return null;
       return t;
     }
-    var qK = (e) => e.slice(-ume),
+    var qK = (e) => e.slice(-dme),
       XK = (e) => (e && e > 1 ? `〔${e}〕` : "");
     function JK(e) {
       return ([...e.trim()][0] ?? "?").toLocaleUpperCase();
     }
-    function pme(e) {
+    function fme(e) {
       let t = 2166136261;
       for (let n of e) ((t ^= n.codePointAt(0) ?? 0), (t = Math.imul(t, 16777619) >>> 0));
       return t % 360;
     }
-    var QK = (e) => `oklch(0.6 0.13 ${pme(e)})`;
+    var QK = (e) => `oklch(0.6 0.13 ${fme(e)})`;
     function eY(e, t = {}) {
       if (!e) return;
       let n = uE(e, { locale: t.locale, live: true }).doing;
@@ -57328,7 +57329,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       };
     }
     var Ot = te(xe(), 1),
-      fme = "color-mix(in oklch, var(--background) 85%, transparent)";
+      mme = "color-mix(in oklch, var(--background) 85%, transparent)";
     function tY({ a: e, render: t }) {
       let n = `${e.type === "agent" ? "Agent" : "Person"}: ${e.name}`;
       if (t)
@@ -57350,7 +57351,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         children: JK(e.name),
       });
     }
-    function mme({ id: e }) {
+    function gme({ id: e }) {
       let [t, n] = qs.useState(false),
         r = qs.useRef(undefined),
         o = qs.useRef(null);
@@ -57382,7 +57383,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
             Ot.jsx("span", {
               role: "tooltip",
               "data-testid": "debug-chat-frontier-id-full",
-              style: { background: fme },
+              style: { background: mme },
               className:
                 "absolute end-0 bottom-full mb-1 rounded-md border border-current/25 px-1.5 py-0.5 whitespace-nowrap backdrop-blur-md",
               children: e,
@@ -57483,7 +57484,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
                           }),
                       ],
                     }),
-                    p && Ot.jsx(mme, { id: p }),
+                    p && Ot.jsx(gme, { id: p }),
                   ],
                 }),
                 f &&
@@ -57522,7 +57523,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         }),
       });
     }
-    var gme = [
+    var hme = [
       "joined",
       "listening",
       "listeningAll",
@@ -57533,7 +57534,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       "unmuted",
     ];
     var rY = (e) => (e === "all" || e === "system" ? e : undefined);
-    var hme = {
+    var bme = {
         en: {
           joined: "{name} joined (read-only)",
           listening: "{name} is now listening live",
@@ -57794,10 +57795,10 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
           tokensNeeded: "참여하려면 토큰이 필요합니다: {names}(환경설정 → API 토큰)",
         },
       },
-      bme = (e) => typeof e === "string" && ET.includes(e),
-      oY = (e) => hme[bme(e) ? e : "en"],
-      yme = (e) => typeof e === "string" && gme.includes(e),
-      vme = (e, t) => oY(t)[e.kind].replaceAll("{name}", e.name);
+      yme = (e) => typeof e === "string" && ET.includes(e),
+      oY = (e) => bme[yme(e) ? e : "en"],
+      vme = (e) => typeof e === "string" && hme.includes(e),
+      kme = (e, t) => oY(t)[e.kind].replaceAll("{name}", e.name);
     function iY(e, t) {
       let n = oY(t);
       if (e.muted === true) return n.modeMuted;
@@ -57810,16 +57811,16 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       if (e.mode === "reader") return n.modeReader;
       return null;
     }
-    function kme(e) {
+    function xme(e) {
       if (!e || typeof e !== "object") return null;
       let t = e;
-      if (typeof t.lane !== "string" || typeof t.name !== "string" || !yme(t.kind)) return null;
+      if (typeof t.lane !== "string" || typeof t.name !== "string" || !vme(t.kind)) return null;
       return { lane: t.lane, name: t.name, kind: t.kind };
     }
     function aY(e, t) {
-      let n = e.laneEvent === undefined ? null : kme(e.laneEvent);
+      let n = e.laneEvent === undefined ? null : xme(e.laneEvent);
       if (!n) return e;
-      let r = vme(n, t);
+      let r = kme(n, t);
       return r === e.text ? e : { ...e, text: r };
     }
     var gn = te(qe(), 1);
@@ -57852,8 +57853,8 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         o = n.map((i) => i.name || "agent").join(", ");
       return r ? `${o} +${r}` : o;
     }
-    var xme = "new-token",
-      uY = `/my/preferences?${xme}=chat-agent#api-tokens`;
+    var wme = "new-token",
+      uY = `/my/preferences?${wme}=chat-agent#api-tokens`;
     function dY(e = "https://lianki.com") {
       return [
         `MCP: ${e}/mcp`,
@@ -57882,13 +57883,13 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     }
     var ke = te(xe(), 1),
       yR = "var(--lk-primary, oklch(0.53 0.207 22.3))",
-      wme = "var(--lk-on-primary, oklch(0.985 0.01 85))",
+      Sme = "var(--lk-on-primary, oklch(0.985 0.01 85))",
       fr = (e) => e.preventDefault(),
-      Sme = 18,
-      Tme = 350,
-      Ame = '<svg viewBox="0 0 24 24">…</svg>',
+      Tme = 18,
+      Ame = 350,
+      Eme = '<svg viewBox="0 0 24 24">…</svg>',
       fY = (e) => new Date(e).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-    function Eme({ p: e }) {
+    function _me({ p: e }) {
       if (e.mode !== "listener" || e.muted) return null;
       let t = e.scope === "all" || e.scope === "system";
       return ke.jsx("span", {
@@ -57918,7 +57919,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         style: { inset: n, ...(r ? {} : { animationDuration: "2.4s" }) },
       });
     }
-    var _me = (e) => pY({ id: e.lane ?? e.selfName ?? e.name, name: e.name }, Cs()),
+    var Mme = (e) => pY({ id: e.lane ?? e.selfName ?? e.name, name: e.name }, Cs()),
       hY = (e, t) => bc({ name: e.name || t, lane: e.lane, avatar: e.avatar }),
       mY =
         "inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[oklch(0.9_0.01_260)] px-1 fs-9 font-semibold text-[oklch(0.35_0.02_260)] ring-1 ring-[oklch(0.98_0.005_85)] dark:bg-[oklch(0.35_0.02_260)] dark:text-[oklch(0.92_0.01_260)] dark:ring-[oklch(0.22_0.01_260)]",
@@ -57984,7 +57985,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
                 return;
               }
               let k = Date.now();
-              if (k - f.current < Tme) ((f.current = 0), l(false), u(true));
+              if (k - f.current < Ame) ((f.current = 0), l(false), u(true));
               else ((f.current = k), l((w) => !w));
             },
             className: "tap-40 inline-flex min-h-5 items-center rounded px-0.5 py-0.5 leading-none",
@@ -58000,9 +58001,9 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
                     className: `relative inline-flex rounded-full ring-1 ring-[oklch(0.98_0.005_85)] dark:ring-[oklch(0.22_0.01_260)] ${k ? "-ms-1.5" : ""}`,
                     style: { zIndex: h.shown.length - k },
                     children: [
-                      ke.jsx(So, { src: hY(v, r), name: v.name, size: Sme, hidden: true }),
+                      ke.jsx(So, { src: hY(v, r), name: v.name, size: Tme, hidden: true }),
                       ke.jsx(gY, { p: v, t: n }),
-                      ke.jsx(Eme, { p: v }),
+                      ke.jsx(_me, { p: v }),
                     ],
                   },
                   v.key,
@@ -58039,7 +58040,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
               children: b,
             }),
           c &&
-            ke.jsx(Mme, {
+            ke.jsx(Rme, {
               live: m.live,
               readers: m.readers,
               t: n,
@@ -58051,9 +58052,9 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         ],
       });
     }
-    function Mme({ live: e, readers: t, t: n, mainName: r, onChange: o, onRemove: i, onClose: a }) {
+    function Rme({ live: e, readers: t, t: n, mainName: r, onChange: o, onRemove: i, onClose: a }) {
       let s = (p, g = false) =>
-          ke.jsx(Lme, { p, t: n, mainName: r, plain: g, onChange: o, onRemove: i }, p.key),
+          ke.jsx(Cme, { p, t: n, mainName: r, plain: g, onChange: o, onRemove: i }, p.key),
         [l, c] = gn.useState(false),
         [u, f] = gn.useState(false);
       return ke.jsxs("div", {
@@ -58133,13 +58134,13 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
                     }),
                   ],
                 }),
-                l && ke.jsx(Rme, { t: n }),
+                l && ke.jsx(Lme, { t: n }),
               ],
             }),
         ],
       });
     }
-    function Rme({ t: e }) {
+    function Lme({ t: e }) {
       let [t, n] = gn.useState(false),
         r = dY(typeof location > "u" ? undefined : location.origin);
       return ke.jsxs("div", {
@@ -58172,7 +58173,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         ],
       });
     }
-    function Lme({ p: e, t, mainName: n, plain: r, onChange: o, onRemove: i }) {
+    function Cme({ p: e, t, mainName: n, plain: r, onChange: o, onRemove: i }) {
       let [a, s] = gn.useState(false),
         [l, c] = gn.useState(false),
         [u, f] = gn.useState(false),
@@ -58189,7 +58190,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       else N.push(t.peopleActive.replaceAll("{time}", fY(e.active)));
       if (e.since) N.push(t.peopleSince.replaceAll("{time}", fY(e.since)));
       let M = N.join(" · "),
-        P = _me(e),
+        P = Mme(e),
         U = e.name || n,
         W = !r || (T && (!!o || !!i)),
         I = !e.avatar ? "auto" : e.avatarBy === "agent" ? "own" : "pasted",
@@ -58439,7 +58440,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
                                     rows: 3,
                                     "aria-label": t.peoplePaste,
                                     "aria-invalid": w || undefined,
-                                    placeholder: Ame,
+                                    placeholder: Eme,
                                     onChange: (ne) => {
                                       (k(ne.target.value), S(false));
                                     },
@@ -58494,7 +58495,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
                           else g(true);
                         },
                         className: "min-h-11 rounded-full px-3 font-medium",
-                        style: { background: yR, color: wme },
+                        style: { background: yR, color: Sme },
                         children: t.peopleRemove,
                       }),
                       ke.jsx("button", {
@@ -58603,7 +58604,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       return { bubble: e || i.trim() ? { text: e, tail: i } : null, input: "" };
     }
     var kY = (e) => e.replace(/\s+/g, " ").trim();
-    function Cme(e, t) {
+    function Nme(e, t) {
       let n = kY(t.text);
       return e.some(
         (r) =>
@@ -58613,7 +58614,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       );
     }
     function xk(e, t, n) {
-      return e.filter((r) => n - r.at < kR && !Cme(t, r));
+      return e.filter((r) => n - r.at < kR && !Nme(t, r));
     }
     function wY(e, t, n, r, o) {
       return {
@@ -58631,7 +58632,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       return [...e].length === 1;
     }
     var Sc = te(qe(), 1);
-    var Nme = {
+    var Ome = {
         tree: "Tree",
         back: "Back to the chat",
         needsMe: "Needs me",
@@ -58656,14 +58657,14 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         upNext: "Up next",
         live: "Live from the dev server",
       },
-      ug = (e) => ({ ...Nme, ...e }),
+      ug = (e) => ({ ...Ome, ...e }),
       TY = (e, t) =>
         typeof e === "string"
           ? V6(e, t)
           : Array.isArray(e)
             ? { title: "", links: [], children: e }
             : e;
-    async function Ome(e, t = {}) {
+    async function Pme(e, t = {}) {
       let n;
       if (typeof e === "string") {
         let r = await fetch2(e, { credentials: "same-origin", cache: "no-store" });
@@ -58691,7 +58692,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
             };
           }
           return (
-            Ome(e, { repo: n }).then((f) => {
+            Pme(e, { repo: n }).then((f) => {
               if (!c) return;
               (o(f), l(false), a(null));
             }, u),
@@ -58704,30 +58705,30 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       );
     }
     var C = te(xe(), 1),
-      Pme = [],
+      Dme = [],
       AY = (e, t) => TK(innerWidth, typeof visualViewport > "u" ? null : visualViewport, e, t),
-      Dme = 3000,
-      EY = "lk:debug-chat-open",
       Ime = 3000,
+      EY = "lk:debug-chat-open",
+      zme = 3000,
       _Y = "drag: move · tap: minimize · double-tap: menu",
-      zme = { direction: "ltr" },
+      $me = { direction: "ltr" },
       MY = { display: "contents", direction: "ltr" },
       wR = { left: "items-start", center: "items-center", right: "items-end" },
-      $me = { left: "left", center: "center", right: "right" },
-      Hme = (e, t) => ({ ...e, className: `${e.className} ${t}` }),
-      Ume =
+      Hme = { left: "left", center: "center", right: "right" },
+      Ume = (e, t) => ({ ...e, className: `${e.className} ${t}` }),
+      Fme =
         "Hold to talk: one line, sent when you let go (slide away to cancel). Tap: always listening. ↑/↓: scroll back through the chat",
-      Fme = 10,
-      Bme = 3,
+      Bme = 10,
+      Vme = 3,
       wk = "lk:debug-chat-pos",
-      Vme = 1500,
+      Wme = 1500,
       Ci = "color-mix(in oklch, var(--background) 55%, transparent)",
-      Wme = {
+      Gme = {
         background: Ci,
         backdropFilter: "blur(12px) saturate(1.5)",
         WebkitBackdropFilter: "blur(12px) saturate(1.5)",
       };
-    function Gme(e, t, n, r) {
+    function jme(e, t, n, r) {
       let [o, i] = A.useState(() => {
           try {
             let P = JSON.parse(TR(wk) ?? "null");
@@ -58776,7 +58777,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
               safeTop: Tk(),
             }),
             (G.style.willChange = "transform"),
-            Zme())
+            qme())
           )
             I.gaps = _j();
         }
@@ -58809,7 +58810,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         y = () => requestAnimationFrame(() => dispatchEvent(new CustomEvent("lk:chat-moved"))),
         b = (P, U) => {
           if ((m.current.flush(), P.box)) P.box.style.willChange = "";
-          if (P.gaps) qme(P.gaps.report());
+          if (P.gaps) Xme(P.gaps.report());
           let W = P.at;
           if (!W) return;
           if (((a.current = W), i(W), U)) pg(wk, JSON.stringify(W));
@@ -58929,10 +58930,10 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         fit: N,
       };
     }
-    var jme = { color: "light-dark(oklch(0.5 0.01 260), oklch(0.72 0.01 260))" },
-      Kme = { background: Qv, borderRadius: 3 },
+    var Kme = { color: "light-dark(oklch(0.5 0.01 260), oklch(0.72 0.01 260))" },
+      Yme = { background: Qv, borderRadius: 3 },
       RY = "clip-path 200ms ease-out",
-      Yme = "opacity 200ms ease-out",
+      Zme = "opacity 200ms ease-out",
       LY = () => {
         let e = (i, a) => typeof CSS < "u" && CSS.supports(i, a),
           t = e("backdrop-filter", qm) || e("-webkit-backdrop-filter", qm),
@@ -58948,21 +58949,21 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       },
       Dd = "--lk-kb-lift",
       SR = (e) => Number.parseFloat(e.style.getPropertyValue(Dd)) || 0,
-      Zme = () => {
+      qme = () => {
         try {
           return localStorage2.getItem(Mj) === "1";
         } catch {
           return false;
         }
       };
-    function qme(e) {
+    function Xme(e) {
       ((globalThis.__lkDragPerf ??= []),
         globalThis.__lkDragPerf.push(e),
         console.debug(
           `[drag-perf] ${e.frames} frames, gap p95 ${e.p95.toFixed(1)} ms, max ${e.max.toFixed(1)} ms`,
         ));
     }
-    function Xme() {
+    function Jme() {
       let e = document.createElement("div");
       ((e.style.cssText =
         "position:fixed;visibility:hidden;padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)"),
@@ -58974,7 +58975,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         };
       return (e.remove(), n);
     }
-    function Jme() {
+    function Qme() {
       let e = document.createElement("div");
       ((e.style.cssText =
         "position:fixed;visibility:hidden;padding-bottom:env(safe-area-inset-bottom)"),
@@ -58983,9 +58984,9 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       return (e.remove(), t);
     }
     function Tk() {
-      return Qme("top");
+      return ege("top");
     }
-    function Qme(e) {
+    function ege(e) {
       let t = document.createElement("div");
       ((t.style.cssText = `position:fixed;visibility:hidden;padding-${e}:env(safe-area-inset-${e})`),
         document.body.append(t));
@@ -58997,15 +58998,15 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       pg = (e, t) => T4(e, t),
       ER = () => (typeof speechSynthesis > "u" ? null : speechSynthesis),
       AR = "lk:debug-chat-target";
-    function ege(e) {
+    function tge(e) {
       if (typeof window > "u") return;
       (DY(Pb(e) ?? lr), window.dispatchEvent(new CustomEvent(AR, { detail: e })));
     }
-    var tge = () => (typeof window > "u" ? lr : (window.__lkDebugChatTarget ?? lr)),
+    var nge = () => (typeof window > "u" ? lr : (window.__lkDebugChatTarget ?? lr)),
       DY = (e) => {
         if (typeof window < "u") window.__lkDebugChatTarget = e;
       };
-    if (typeof window < "u") window.__lkDebugChat = { setTarget: ege };
+    if (typeof window < "u") window.__lkDebugChat = { setTarget: tge };
     var CY = false;
     function Sk() {
       let e = ER();
@@ -59024,7 +59025,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         i = `${Tc(t.getHours())}:${Tc(t.getMinutes())}`;
       return n === o ? `${i}:${Tc(t.getSeconds())}` : `${n} ${i}`;
     }
-    var nge = {
+    var rge = {
       mic: false,
       speaking: false,
       hold: false,
@@ -59046,7 +59047,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       ct().unblock?.();
     }
     var dg = 18,
-      rge = 128,
+      oge = 128,
       PY = new Set();
     function _R({
       live: e,
@@ -59064,7 +59065,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       onSend: p,
       onAnswer: g,
       onPassageEnd: m,
-      echoes: h = Pme,
+      echoes: h = Dme,
       onEchoMine: y,
       sessions: b = [],
       onEnd: v,
@@ -59291,8 +59292,8 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
           offset: PR,
           handle: Qn,
           begin: qY,
-          moveTo: Mge,
-          end: Rge,
+          moveTo: Rge,
+          end: Lge,
           cancel: DR,
           dragging: XY,
           posNow: JY,
@@ -59301,7 +59302,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
           wasDrag: IR,
           holding: $d,
           fit: _k,
-        } = Gme(
+        } = jme(
           (d) => NR.current(d),
           {
             now: () => mr.current,
@@ -59364,7 +59365,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         let d = Ba.current?.getBoundingClientRect(),
           x = FR.current?.getBoundingClientRect();
         if (!d || !x) return;
-        let { left: _, right: Y } = Xme(),
+        let { left: _, right: Y } = Jme(),
           J = Z9({
             side: J9(Cc.current.edge),
             barLeft: d.left,
@@ -59809,7 +59810,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
           }
         );
       }, [Rg]);
-      let [Lg, yZ] = A.useState(tge),
+      let [Lg, yZ] = A.useState(nge),
         Cg = A.useRef(Lg),
         rl = (d) => {
           let x = Pb(d) ?? lr;
@@ -59990,7 +59991,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
                   vh: innerHeight,
                   visibleTop: de?.offsetTop ?? 0,
                   visibleBottom: de ? de.offsetTop + de.height : innerHeight,
-                  safe: { top: Fd.current, bottom: Jme() },
+                  safe: { top: Fd.current, bottom: Qme() },
                   log: { left: _.left, width: _.width, bottom: _.bottom, height: _.height },
                   barTop: er ? Ba.current?.getBoundingClientRect().top : undefined,
                 });
@@ -60182,7 +60183,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
           if (((d.style.height = ""), !d.value || d.clientWidth < 40)) return;
           d.style.height = "auto";
           let x = d.offsetHeight - d.clientHeight;
-          d.style.height = `${Math.min(d.scrollHeight + x, rge)}px`;
+          d.style.height = `${Math.min(d.scrollHeight + x, oge)}px`;
         };
       (A.useEffect(() => {
         let d = so.current;
@@ -60263,7 +60264,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         if (Do.source !== "none")
           ct().log({ ev: "local-stt", state: "route", source: Do.source, urls: Do.urls ?? "" });
       }, [Do.source, Do.urls]);
-      let [yr, IL] = A.useState(nge);
+      let [yr, IL] = A.useState(rge);
       (A.useEffect(() => {
         let d = ct();
         return (IL(d.state()), d.subscribe(IL));
@@ -60506,7 +60507,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         let d = Vg.current,
           x = Vt.current;
         if (!d || !x) return;
-        if (Date.now() - d.at > Vme) {
+        if (Date.now() - d.at > Wme) {
           Vg.current = null;
           return;
         }
@@ -60936,7 +60937,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
             df(lt.current)?.complete === false
           )
             return ja(0);
-          (ja((d) => d + 1), ($i.current = setTimeout(ii, Dme)));
+          (ja((d) => d + 1), ($i.current = setTimeout(ii, Ime)));
         },
         li = A.useRef(Xa);
       li.current = Xa;
@@ -61308,7 +61309,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         },
         [jZ, aC] = A.useState(0),
         [KZ, YZ] = A.useState(false),
-        [ZZ, Lge] = A.useState(false),
+        [ZZ, Cge] = A.useState(false),
         Zg = A.useRef(0),
         ep = A.useRef(null);
       ep.current ??= _M();
@@ -61345,7 +61346,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       let QZ = (d) => {
           Zg.current = d;
           let x = Se.length - d;
-          (Uc(Se.slice(Math.max(0, x - Bme), x)), aC((_) => _ + 1));
+          (Uc(Se.slice(Math.max(0, x - Vme), x)), aC((_) => _ + 1));
         },
         tp = A.useRef(EM()),
         wx = A.useRef(AM()),
@@ -61395,7 +61396,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
           (clearTimeout($i.current),
             Io.current?.speechStart(),
             qa.current?.speechStart(),
-            navigator2.vibrate?.(Fme));
+            navigator2.vibrate?.(Bme));
         },
         release: (d) => {
           let x = Ja.current,
@@ -61467,7 +61468,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
           [o, Bd],
         ));
       let n7 = {
-          description: Ume,
+          description: Fme,
           ptt: e7,
           onPointerDown: (d) => {
             if (Rt.current?.busy()) {
@@ -61534,7 +61535,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
           d.pages ? ` · ${d.pages.length === 1 ? "1 page" : `${d.pages.length} pages`} only` : "",
         i7 = (d, x) => {
           if ((clearTimeout(Wk.current), Bk === d)) return (Vk(null), x());
-          (Vk(d), (Wk.current = setTimeout(() => Vk(null), Ime)));
+          (Vk(d), (Wk.current = setTimeout(() => Vk(null), zme)));
         },
         a7 = b.filter((d) => d.scope !== "chat"),
         hC = N ? "pe-6" : "pe-2",
@@ -61615,7 +61616,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
               "data-lk-tap": true,
               className: "tap-40 relative flex shrink-0 items-center justify-center rounded-full",
               children: [
-                C.jsx(oge, {}),
+                C.jsx(ige, {}),
                 C.jsx("span", {
                   "aria-hidden": true,
                   className: "absolute end-1.5 top-1 size-1.5 rounded-full",
@@ -61726,7 +61727,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
                 },
                 "data-testid": "debug-chat-tree-body",
                 onScroll: iL,
-                ...Hme(
+                ...Ume(
                   jM({ expanded: !d || Hi || er, fade: dZ, touch: !d && cx }),
                   `min-w-0 flex-1 ${!d ? "h-[30vh]" : ""}`,
                 ),
@@ -61741,7 +61742,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
           let _ = Se.find((J) => J.id === d.id) ?? d,
             Y = Qd(_);
           return C.jsx(
-            ige,
+            age,
             {
               details: Nc.forMessage,
               m: _,
@@ -61811,7 +61812,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
             ref: oZ,
             "data-testid": "debug-chat-float-box",
             "data-side": tl.side,
-            style: { left: tl.left, textAlign: $me[tl.side] },
+            style: { left: tl.left, textAlign: Hme[tl.side] },
             className: `pointer-events-none absolute bottom-full mb-1 flex w-max max-w-[min(20rem,calc(100vw-16px))] flex-col gap-1 ${wR[tl.side]}`,
             children: [
               Mt && yC(true),
@@ -62496,7 +62497,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
                   "span",
                   {
                     "data-read": de,
-                    style: de === "spoken" ? jme : de === "speaking" ? Kme : undefined,
+                    style: de === "spoken" ? Kme : de === "speaking" ? Yme : undefined,
                     children: me,
                   },
                   J,
@@ -63282,7 +63283,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
                         "pointer-events-none absolute inset-x-0 bottom-0 -z-10 border border-current/25",
                       style: {
                         ...FA(),
-                        ...Wme,
+                        ...Gme,
                         top: -al,
                         borderTopLeftRadius: E0(al),
                         borderTopRightRadius: E0(al),
@@ -63491,7 +63492,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
                       opacity: BL ? 0 : undefined,
                       ...(BL ? { backdropFilter: "none", WebkitBackdropFilter: "none" } : {}),
                       ...fG((ml && !nt) || gl),
-                      transition: Po() ? undefined : `${Yme}, ${mG}`,
+                      transition: Po() ? undefined : `${Zme}, ${mG}`,
                     },
                     "data-in-glass": (ml && !nt) || undefined,
                     className:
@@ -63525,7 +63526,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
                       d7,
                       C.jsx("div", {
                         "data-testid": "debug-chat-input-slot",
-                        style: { ...zme, ...W5 },
+                        style: { ...$me, ...W5 },
                         inert: !he,
                         "aria-hidden": !he || undefined,
                         className: `relative flex w-0 min-w-0 flex-1 transition-opacity duration-[180ms] ease-out motion-reduce:transition-none ${he ? "opacity-100" : "max-h-8 overflow-hidden opacity-0"}`,
@@ -63751,7 +63752,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         ],
       });
     }
-    function oge() {
+    function ige() {
       return C.jsx("svg", {
         "data-testid": "debug-chat-grip",
         viewBox: "0 0 18 18",
@@ -63764,7 +63765,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         ),
       });
     }
-    function ige({
+    function age({
       details: e,
       m: t,
       who: n,
@@ -63861,7 +63862,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     function zY(e, t, n) {
       return t[e].replaceAll("{name}", n);
     }
-    function age(e, t = 16) {
+    function sge(e, t = 16) {
       let n = (r) =>
         r.replace(/(^|[^\w.\\])(-?(?:\d+\.?\d*|\.\d+))rem\b/g, (o, i, a) => {
           let s = Number(a) * t;
@@ -63872,13 +63873,13 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         (r, o, i, a, s) => `${o}${i}${a}${n(s)}`,
       );
     }
-    function sge(e) {
+    function lge(e) {
       return e
         .replace(/:root\b/g, ":host")
         .replace(/(^|[},]\s*)(html|body)(\s*[{,])/g, "$1:host$3")
         .replace(/:host\s*,\s*:host\b/g, ":host");
     }
-    function lge(e) {
+    function cge(e) {
       let t = e.replace(/@import[^;]*;/g, "");
       for (let n of ["@font-face", "@property"]) {
         let r = t.indexOf(n);
@@ -63894,10 +63895,10 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       }
       return t;
     }
-    function cge(e) {
-      return age(sge(lge(e)));
+    function uge(e) {
+      return sge(lge(cge(e)));
     }
-    function uge() {
+    function dge() {
       return [
         "@layer theme, base, components, utilities;",
         ":host{all:initial!important;display:block!important;position:fixed!important;inset:auto 0 0 auto!important;width:0!important;height:0!important;overflow:visible!important;z-index:2147483647!important;contain:none!important}",
@@ -63911,7 +63912,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       ].join(`
 `);
     }
-    var dge = [
+    var pge = [
       ["all", "initial"],
       ["display", "block"],
       ["position", "fixed"],
@@ -63930,10 +63931,10 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       ["opacity", "1"],
       ["pointer-events", "none"],
     ];
-    function pge(e) {
-      for (let [t, n] of dge) e.style.setProperty(t, n, "important");
+    function fge(e) {
+      for (let [t, n] of pge) e.style.setProperty(t, n, "important");
     }
-    function fge(e, t) {
+    function mge(e, t) {
       let n = e.ownerDocument,
         r = n.defaultView?.CSSStyleSheet ?? globalThis.CSSStyleSheet;
       try {
@@ -63954,7 +63955,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       return o.length && o.every((i) => i.sheet) ? "style" : "blocked";
     }
     var $Y = ["keydown", "keyup", "keypress"];
-    function mge(e) {
+    function gge(e) {
       let t = (n) => n.stopPropagation();
       for (let n of $Y) e.addEventListener(n, t);
       return () => {
@@ -63963,12 +63964,12 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     }
     function MR(e, t) {
       let n = e.createElement("div");
-      (pge(n), n.setAttribute("data-lk-chat-host", ""));
+      (fge(n), n.setAttribute("data-lk-chat-host", ""));
       let r = n.attachShadow({ mode: "closed" }),
-        o = fge(r, [uge(), ...t.map(cge)]),
+        o = mge(r, [dge(), ...t.map(uge)]),
         i = e.createElement("div");
       ((i.className = "lk-partner-root"), r.append(i));
-      let a = mge(r);
+      let a = gge(r);
       return (
         (e.documentElement ?? e.body).append(n),
         {
@@ -63982,10 +63983,10 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         }
       );
     }
-    var gge = "lianki-partner",
-      hge = 30000,
+    var hge = "lianki-partner",
+      bge = 30000,
       HY = 200,
-      bge = 4000;
+      yge = 4000;
     var UY = (e) => (e.length > HY ? e.slice(e.length - HY) : e);
     function FY(e) {
       let t = { live: false, listeners: 0, messages: [], busy: null },
@@ -64048,7 +64049,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
           try {
             b = e.open(
               `${e.url}?label=${encodeURIComponent(y)}${e.query ?? ""}`,
-              e.cookie ? [] : [gge, h],
+              e.cookie ? [] : [hge, h],
             );
           } catch {
             return m("connect");
@@ -64062,7 +64063,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
             (b.onerror = () => {}),
             (b.onclose = (k) => {
               if (o !== b) return;
-              if (((o = null), r({ live: false, busy: null }), v && k.code < bge && c())) f();
+              if (((o = null), r({ live: false, busy: null }), v && k.code < yge && c())) f();
             }));
         },
         p = () => {
@@ -64075,7 +64076,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         },
         g = () => {
           if ((clearTimeout(s), c())) f();
-          else if (o) s = setTimeout(p, hge);
+          else if (o) s = setTimeout(p, bge);
         },
         m = (h) => {
           if (t.blocked) return;
@@ -64131,8 +64132,8 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       return `${e.host}${e.pathname} ${t}`.slice(0, 300);
     }
     var VY = 200,
-      yge = new Set(["account-changed", "signed-out", "off"]);
-    function vge(e, t) {
+      vge = new Set(["account-changed", "signed-out", "off"]);
+    function kge(e, t) {
       let n = new Map();
       for (let o of e) if ((o.seq ?? 0) > t.prunedThroughSeq || o.seq === undefined) n.set(o.id, o);
       for (let o of t.messages) n.set(o.id, o);
@@ -64140,7 +64141,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       let r = [...n.values()].sort((o, i) => o.at - i.at || o.id.localeCompare(i.id));
       return r.length > VY ? r.slice(r.length - VY) : r;
     }
-    function kge(e, t) {
+    function xge(e, t) {
       return (
         !!e || t?.context != null || (Array.isArray(t?.attachments) && t.attachments.length > 0)
       );
@@ -64157,7 +64158,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         a,
         s,
         l = (h) => {
-          if (!yge.has(h)) return false;
+          if (!vge.has(h)) return false;
           return (f(), e.onInvalidAccount(h), true);
         },
         c = async (h) => {
@@ -64184,7 +64185,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
               return;
             }
             a = y.range.throughSeq;
-            let b = vge(t.messages, y.range);
+            let b = kge(t.messages, y.range);
             if (s !== undefined && b.some((k) => k.from === "agent" && (k.seq ?? 0) > s))
               s = undefined;
             let v = s !== undefined && !y.pending;
@@ -64266,7 +64267,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         },
         send(h, y, b) {
           if (o) return false;
-          if (kge(y, b)) return (r({ problem: "advanced" }), false);
+          if (xge(y, b)) return (r({ problem: "advanced" }), false);
           let v = h.trim();
           if (!v) return false;
           let k = { id: _d().replace(/-/g, "_"), text: v };
@@ -64321,9 +64322,9 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       );
     }
     var oo = te(xe(), 1),
-      xge = "oklch(0.97 0.01 82 / 0.9)",
+      wge = "oklch(0.97 0.01 82 / 0.9)",
       KY = "oklch(0.25 0.02 65)";
-    function wge({ text: e, appOrigin: t, onHide: n, hideLabel: r, openLabel: o }) {
+    function Sge({ text: e, appOrigin: t, onHide: n, hideLabel: r, openLabel: o }) {
       return oo.jsxs("div", {
         role: "status",
         "data-testid": "partner-note",
@@ -64334,7 +64335,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
           maxWidth: "min(320px, calc(100vw - 16px))",
           padding: "10px 12px",
           borderRadius: "12px",
-          background: xge,
+          background: wge,
           color: KY,
           border: "1px solid oklch(0.25 0.02 65 / 0.15)",
           backdropFilter: "blur(12px) saturate(1.4)",
@@ -64393,7 +64394,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         i = Um[o],
         a = $W[o];
       if (r.blocked)
-        return oo.jsx(wge, {
+        return oo.jsx(Sge, {
           text: zY(r.blocked, a, i),
           appOrigin: t.appOrigin,
           onHide: t.hide,
@@ -64417,7 +64418,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
           : {}),
       });
     }
-    function Sge(e, t) {
+    function Tge(e, t) {
       let n = () => {
           for (let o of e.querySelectorAll(
             '[data-testid="debug-chat-grip"], [data-testid="debug-menu-minimize"]',
@@ -64433,7 +64434,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         r = new MutationObserver(n);
       return (r.observe(e, { childList: true, subtree: true }), n(), () => r.disconnect());
     }
-    function Tge({ client: e, o: t, portal: n }) {
+    function Age({ client: e, o: t, portal: n }) {
       let r = RR.useSyncExternalStore(e.subscribe, e.get, e.get),
         o =
           r.problem === "advanced"
@@ -64461,7 +64462,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         menuItems: [{ id: "exclude", label: t.strings.excludeHere, onSelect: t.onExclude }],
       });
     }
-    function Age(e) {
+    function Ege(e) {
       if (typeof e.draftScope !== "string" || !e.draftScope.startsWith("portable~"))
         throw Error("portable chat needs an account and site draft scope");
       let t = MR(e.doc, e.css);
@@ -64477,8 +64478,8 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         r = LR.createRoot(t.container, {
           onUncaughtError: (s) => e.report?.("portable-render", String(s?.message ?? s)),
         });
-      r.render(oo.jsx(Tge, { client: n, o: e, portal: t.container }));
-      let o = Sge(t.root, e.strings.collapse ?? e.strings.name),
+      r.render(oo.jsx(Age, { client: n, o: e, portal: t.container }));
+      let o = Tge(t.root, e.strings.collapse ?? e.strings.name),
         i = e.doc.defaultView ?? window,
         a = jY(t.root, e.doc, i);
       return {
@@ -64489,7 +64490,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         },
       };
     }
-    function Ege(e) {
+    function _ge(e) {
       let t = MR(e.doc, e.css),
         n = e.doc.defaultView ?? window,
         o = {
@@ -66767,7 +66768,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
   transform: translateY(-50%);
 }`,
       ],
-      rev: "2to9jycl",
+      rev: "2k68i11t",
     };
   }
   var portableChatStrings = {
