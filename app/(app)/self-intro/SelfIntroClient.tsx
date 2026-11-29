@@ -245,7 +245,7 @@ export default function SelfIntroClient({
           <div className="mb-8">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-2xl font-bold">
-                {interview.learning
+                {interview.learning.value
                   .replace("{lang}", selectedLanguage!.nativeName)
                   .replace("{name}", selectedLanguage!.name)}
               </h2>
@@ -263,7 +263,7 @@ export default function SelfIntroClient({
               />
             </div>
             <p className="text-sm text-gray-600 mt-2">
-              {interview.questionProgress
+              {interview.questionProgress.value
                 .replace("{current}", (currentQuestionIndex + 1).toString())
                 .replace("{total}", QUESTIONS.length.toString())}
             </p>
@@ -496,7 +496,7 @@ export default function SelfIntroClient({
                     )}
                   </div>
                   <p className="text-gray-600 dark:text-gray-400 mb-4">
-                    {review.yourAnswer.replace("{answer}", answers[q.id])}
+                    {review.yourAnswer.value.replace("{answer}", answers[q.id])}
                   </p>
 
                   {isEditing[q.id] ? (
