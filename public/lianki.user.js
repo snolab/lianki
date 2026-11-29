@@ -14,7 +14,7 @@
 // @grant       GM_info
 // @grant       unsafeWindow
 // @grant       GM_registerMenuCommand
-// @version     2.24.83
+// @version     2.24.84
 // @author      lianki.com
 // @description LiCards by Lianki: turn any web page into a spaced-repetition card and review it right on the page (Alt+F). Offline-first with IndexedDB sync. Press , or . (or media keys) to control video speed with difficulty markers.
 // @description:zh    链卡（Lianki）：把任意网页变成间隔重复卡片，直接在网页上复习（Alt+F）。离线优先，IndexedDB 同步。按 , 或 .（或媒体键）调节视频速度，并标记难度。
@@ -26198,13 +26198,9 @@ Please report this to https://github.com/markedjs/marked.`),
         },
         sweet: {
           prefer: [
-            "Lili",
-            "Shasha",
-            "Meijia",
-            "Xiaoyi",
             "Tingting",
-            "Yu-shu",
             "Xiaoxiao",
+            "Xiaoyi",
             "Zoe",
             "Nicky",
             "Ava",
@@ -26219,6 +26215,10 @@ Please report this to https://github.com/markedjs/marked.`),
             "Amelie",
             "Monica",
             "Paulina",
+            "Yu-shu",
+            "Meijia",
+            "Lili",
+            "Shasha",
           ],
           pitch: 1.2,
           rate: 1.04,
@@ -66767,7 +66767,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
   transform: translateY(-50%);
 }`,
       ],
-      rev: "3otl2xe0",
+      rev: "2to9jycl",
     };
   }
   var portableChatStrings = {
