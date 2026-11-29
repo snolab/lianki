@@ -2732,6 +2732,16 @@ first start and estimate (`TreeEta.plan`), when it differs by 2 px or more
 (`ghostShows`). The progress underline and arrow stay as they are. The
 legend line adds `etaGanttLegendTicks`.
 
+A tap on a coloured status phase uses the same bottom note to show its task,
+status, duration and local start/end times. This works on task rows, open
+category roll-ups and folded slices; a slice still opens its category as
+before. Close or Escape dismisses the note before closing the chart.
+Completed tasks without recorded status transitions keep only their base
+done colour. With history, the last working/review/waiting phase lasts until
+the actual completion time; completion does not recolour that earlier time.
+Parked tasks retain recorded phases, while parked tasks without history stay
+hollow.
+
 **The home view** (owner, 2026-11-10; `gantt-view.ts homeView`, on open,
 on reopening, and on the Now button), on either axis: the rows are sorted
 by end time, expected or actual (`ganttRowsByEnd`); the red Now line is at
@@ -2752,6 +2762,12 @@ batched to one per frame; two fingers down stop the native pan
 (`touchstart` prevented), and Safari's gesture events, which fire with the
 touches there, only stop the page zoom (before, both zoomed: a double, jumpy
 step). On a Mac trackpad the gesture events still zoom.
+
+The first meaningful spread change locks that gesture to horizontal,
+vertical or both axes. Later diagonal motion does not switch the lock.
+Vertical disclosure restores its scroll anchor only after the updated
+category and row layout commits, including when row height is already at a
+zoom limit.
 
 The fitted zoom's two defaults (owner, 2026-11-10): `GANTT_FIT_PERCENTILE`
 0.95 and `GANTT_FIT_WIDTH` 0.75 — the P95 duration spans 75% of the width.
