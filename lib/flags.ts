@@ -436,6 +436,14 @@ export const FLAGS = {
     default: false,
     group: "mcp",
   },
+  // Auth: one of the exceptions to "new flags ship on" (docs/secrets-and-auth.md, "Child tokens").
+  "tokens.child": {
+    description:
+      "子令牌（docs/secrets-and-auth.md「Child tokens」）：你在 偏好设置 → API 令牌 里给某个车道的令牌打开「可建子令牌」后，这个车道就能自己给它的子 agent 建短期令牌（lianki token child create），子 agent 在聊天里用自己的名字发言，显示为「小克·子1」。子令牌的权限只能是父令牌的一部分，不能再建子令牌，到期不晚于父令牌，每个父令牌同时最多几个（/dev/config 的 tokens.child*）；撤销或到期父令牌，子令牌立刻一起失效。建和撤销都记在安全日志里，密钥从不记录。只有 dev 账号的令牌能用。关闭（默认）：/api/token/child 不存在（404），已建的子令牌全部失效（行还在，重新打开即恢复），「可建子令牌」开关不显示。",
+    default: false,
+    audience: "owner",
+    group: "tokens",
+  },
   "mcp.events": {
     description:
       "MCP 事件（docs/chat-wake.md）：连上 https://lianki.com/mcp 的 ChatGPT 会话可以订阅「被 @ 名字」事件——你在这个令牌所在的聊天里写一行带 @令牌名（不分大小写）的话，Lianki 就向 ChatGPT 的回呼地址发一条签名通知，只带这一行的 id、文字和作者，不带历史。代理自己的行永远不会触发。打开后：内测组账号的令牌能订阅。关闭（默认）：不再宣告事件能力，订阅被拒绝，任何通知都不发（已有订阅留着，重新打开即恢复；令牌被撤销时订阅自动删除）。",
