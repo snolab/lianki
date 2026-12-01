@@ -81,6 +81,14 @@ describe("session token name-only PATCH", () => {
       .run(id);
     expect((await tokenApi(patch({ id, name: "Other" }), deps)).status).toBe(404);
   });
+  it("keeps a minted child's lane name on a session rename", async () => {
+    db.raw()
+      .prepare("UPDATE api_tokens SET parent_hash = ? WHERE token_hash = ?")
+      .run("c".repeat(64), id);
+    const before = await row();
+    expect((await tokenApi(patch({ id, name: "New name" }), deps)).status).toBe(404);
+    expect(await row()).toEqual(before);
+  });
   it("retains legacy own-row matching without adopting another account", async () => {
     db.raw().prepare("UPDATE api_tokens SET user_id = NULL WHERE token_hash = ?").run(id);
     expect((await tokenApi(patch({ id, name: "Legacy renamed" }), deps)).status).toBe(200);
