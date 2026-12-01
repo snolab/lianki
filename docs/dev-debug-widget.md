@@ -2736,6 +2736,10 @@ A tap on a coloured status phase uses the same bottom note to show its task,
 status, duration and local start/end times. This works on task rows, open
 category roll-ups and folded slices; a slice still opens its category as
 before. Close or Escape dismisses the note before closing the chart.
+While the chart is open, the surrounding chat's capture key handlers yield
+to it: closing a note or the chart never changes the chat's full-screen
+preference or dismisses its tree. After the chart closes, the chat's own
+Escape behavior resumes.
 Completed tasks without recorded status transitions keep only their base
 done colour. With history, the last working/review/waiting phase lasts until
 the actual completion time; completion does not recolour that earlier time.
