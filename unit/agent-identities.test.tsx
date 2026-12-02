@@ -220,7 +220,23 @@ describe("agent identities backend gate & naming", () => {
       });
     };
 
-    // 4. CLI whoami works while untitled.
+    // 4. CLI whoami works while untitled (both plain and --json).
+    const cliPlainOut: string[] = [];
+    const codePlain = await runCli(["whoami"], {
+      env: { LIANKI_TOKEN: token },
+      version: "0.0.0-test",
+      fetch: routeFetch,
+      out: (s: string) => cliPlainOut.push(s),
+      err: () => {},
+      store: { get: async () => null },
+      config: { read: () => ({ sites: {} }) },
+      readStdin: async () => "",
+      stdinIsTTY: false,
+      now: () => now,
+    });
+    expect(codePlain).toBe(0);
+    expect(cliPlainOut[0]).toContain("(untitled)");
+
     const cliOut: string[] = [];
     const code1 = await runCli(["whoami", "--json"], {
       env: { LIANKI_TOKEN: token },
@@ -241,9 +257,24 @@ describe("agent identities backend gate & naming", () => {
       account: "u1@example.com",
     });
 
-    // 5. CLI set-name names the token.
+    // 5. CLI set-name rejects blank names and names the token (plain output).
+    const cliErr: string[] = [];
+    const badCode = await runCli(["set-name", "   "], {
+      env: { LIANKI_TOKEN: token },
+      version: "0.0.0-test",
+      fetch: routeFetch,
+      out: () => {},
+      err: (s: string) => cliErr.push(s),
+      store: { get: async () => null },
+      config: { read: () => ({ sites: {} }) },
+      readStdin: async () => "",
+      stdinIsTTY: false,
+      now: () => now,
+    });
+    expect(badCode).toBe(1);
+
     const cliOut2: string[] = [];
-    const code2 = await runCli(["set-name", "Arden", "--json"], {
+    const code2 = await runCli(["set-name", "Arden"], {
       env: { LIANKI_TOKEN: token },
       version: "0.0.0-test",
       fetch: routeFetch,
@@ -256,7 +287,7 @@ describe("agent identities backend gate & naming", () => {
       now: () => now,
     });
     expect(code2).toBe(0);
-    expect(JSON.parse(cliOut2[0]!).data).toMatchObject({ ok: true, name: "Arden" });
+    expect(cliOut2[0]).toBe("named Arden");
 
     // 6. MCP lianki_whoami sees the new name, and study is now unlocked.
     const whoamiTool = TOOLS.find((t: { name: string }) => t.name === "lianki_whoami")!;
@@ -278,6 +309,70 @@ describe("agent identities backend gate & naming", () => {
     const unlocked = await checkToken(db as unknown as D1Like, token, "study", now);
     expect(unlocked.ok).toBe(true);
   });
+
+  test("identityApi enforces HTTP method, bearer auth, identity:self scope, and valid names", async () => {
+    const callId = (req: Request) =>
+      identityApi(req, {
+        db: () => db as unknown as D1Like,
+        allowed: async () => true,
+        now: () => now,
+      });
+
+    expect(
+      (await callId(new Request("https://lianki.com/api/my/identity", { method: "PUT" }))).status,
+    ).toBe(405);
+    expect((await callId(new Request("https://lianki.com/api/my/identity"))).status).toBe(401);
+    expect(
+      (
+        await callId(
+          new Request("https://lianki.com/api/my/identity", {
+            headers: { authorization: `Bearer lk_${"f".repeat(64)}` },
+          }),
+        )
+      ).status,
+    ).toBe(401);
+
+    const studyOnly = await tokenApi(
+      jsonReq("POST", { name: "StudyOnly", scopes: ["study"], expiry: { days: 30 } }),
+      makeDeps(db, true),
+    );
+    const { token: studyToken } = (await studyOnly.json()) as { token: string };
+    const noScope = await callId(
+      new Request("https://lianki.com/api/my/identity", {
+        headers: { authorization: `Bearer ${studyToken}` },
+      }),
+    );
+    expect(noScope.status).toBe(403);
+    expect(await noScope.json()).toMatchObject({
+      error: "scope",
+      requestUrl: expect.stringContaining("scope=identity%3Aself"),
+    });
+
+    const minted = await tokenApi(
+      jsonReq("POST", { untitled: true, scopes: ["identity:self"], expiry: { days: 90 } }),
+      makeDeps(db, true),
+    );
+    const { token } = (await minted.json()) as { token: string };
+    const badName = await callId(
+      new Request("https://lianki.com/api/my/identity", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ name: "   " }),
+      }),
+    );
+    expect(badName.status).toBe(400);
+    expect(await badName.json()).toEqual({ error: "invalid-name" });
+
+    const badJson = await callId(
+      new Request("https://lianki.com/api/my/identity", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: "{",
+      }),
+    );
+    expect(badJson.status).toBe(400);
+    expect(await badJson.json()).toEqual({ error: "invalid-name" });
+  });
 });
 
 describe("TokenManager Add My Agent UI", () => {
@@ -296,10 +391,18 @@ describe("TokenManager Add My Agent UI", () => {
         expired: false,
       },
     ];
+    const copiedTexts: string[] = [];
     const restore = stubGlobals({
       window: win,
       document: win.document,
       location: win.location,
+      navigator: {
+        clipboard: {
+          writeText: async (text: string) => {
+            copiedTexts.push(text);
+          },
+        },
+      },
       IS_REACT_ACT_ENVIRONMENT: true,
       fetch: (url: string, options?: RequestInit) => {
         const method = options?.method ?? "GET";
@@ -399,6 +502,12 @@ describe("TokenManager Add My Agent UI", () => {
       const patch = requests.find((r) => r.method === "PATCH");
       expect(patch?.body).toEqual({ id: "t1", name: "Codex" });
       expect(host.textContent).toContain("Codex");
+
+      const copyGuideBtn = host.querySelector('[data-testid="token-guide-copy"]')!;
+      await act(async () => {
+        copyGuideBtn.dispatchEvent(new win.MouseEvent("click", { bubbles: true }) as never);
+      });
+      expect(copiedTexts.some((txt) => txt.includes("/agent-guide."))).toBe(true);
     } finally {
       await act(async () => root.unmount());
       restore();
