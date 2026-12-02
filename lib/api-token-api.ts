@@ -31,6 +31,7 @@ import {
   cleanTokenName,
   createToken,
   listTokens,
+  ownTokenName,
   parseExpiry,
   parseScopes,
   revokeToken,
@@ -46,6 +47,8 @@ export type TokenApiDeps = {
   db: () => D1Like & AuditDb;
   /** Does this account hold `dev` now (lib/permissions.ts)? Only then is `eval` offered or accepted. Absent: no. */
   siteOwner?: (userId: string) => Promise<boolean>;
+  /** Allow creating/renaming untitled identity tokens and `identity:self` (`chat.agent-identities` + owner). */
+  allowUntitled?: (userId: string) => Promise<boolean>;
   /** Revoked tokens' listening sockets close (lib/push-chat-tokens.ts). */
   revoked: (ids: string[]) => Promise<void>;
   /** The flag `tokens.child`, read now: the page then offers the "may mint child tokens" switch. Absent: off. */
@@ -75,14 +78,21 @@ export async function tokenApi(req: Request, deps: TokenApiDeps): Promise<Respon
   const db = deps.db();
 
   const isOwner = async () => (deps.siteOwner ? deps.siteOwner(owner.userId) : false);
+  const untitledAllowed = async () =>
+    deps.allowUntitled ? deps.allowUntitled(owner.userId) : false;
   if (req.method === "GET") {
-    const site = await isOwner();
+    const [site, untitledOk] = await Promise.all([isOwner(), untitledAllowed()]);
     // `token:mint-child` is never on the create form: it is switched on a token's row.
-    const offered = SCOPES.filter((s) => s.id !== MINT_CHILD);
+    const offered = SCOPES.filter(
+      (s) =>
+        s.id !== MINT_CHILD &&
+        (site || !OWNER_SCOPES.includes(s.id)) &&
+        (untitledOk || s.id !== "identity:self"),
+    );
     const child = site && deps.childTokens ? await deps.childTokens().catch(() => false) : false;
     return json({
       account: owner.email,
-      scopes: site ? offered : offered.filter((s) => !OWNER_SCOPES.includes(s.id)),
+      scopes: offered,
       expiryDays: EXPIRY_DAYS,
       maxExpiryDays: MAX_EXPIRY_DAYS,
       ...(site ? { evalMaxDays: EVAL_MAX_DAYS } : {}),
@@ -102,11 +112,14 @@ export async function tokenApi(req: Request, deps: TokenApiDeps): Promise<Respon
       return json({ error: "Only id and name may be changed" }, 400);
     const name = cleanTokenName(body.name);
     if (!name) return json({ error: "name: 1–40 characters" }, 400);
-    const renamed = await renameToken(db, owner, body.id, name);
+    const current = await ownTokenName(db, owner, body.id);
+    if (!current) return json({ error: "Not found" }, 404);
+    if (!current.name && !(await untitledAllowed())) return json({ error: "Not available" }, 403);
+    const renamed = await renameToken(db, owner, body.id, name, now);
     if (!renamed) return json({ error: "Not found" }, 404);
     await audit(
       db,
-      { kind: "api-token.rename", actor: owner.userId, subject: tagOf(renamed.id) },
+      { kind: "api-token.rename", actor: owner.userId, subject: tagOf(renamed.id), detail: name },
       now,
     );
     return json({ ok: true, id: renamed.id, name: renamed.name });
@@ -130,8 +143,13 @@ export async function tokenApi(req: Request, deps: TokenApiDeps): Promise<Respon
     return json({ ok: true, children: gone.children.length });
   }
 
-  const name = cleanTokenName(body.name);
-  if (!name) return json({ error: "name: 1–40 characters" }, 400);
+  const wantsIdentity =
+    body.untitled === true || (Array.isArray(body.scopes) && body.scopes.includes("identity:self"));
+  const untitledOk = wantsIdentity ? await untitledAllowed() : false;
+  if (wantsIdentity && !untitledOk) return json({ error: "Not available" }, 403);
+  const untitled = body.untitled === true && untitledOk;
+  const name = untitled ? "" : cleanTokenName(body.name);
+  if (name === null) return json({ error: "name: 1–40 characters" }, 400);
   if (
     Array.isArray(body.scopes) &&
     body.scopes.some(

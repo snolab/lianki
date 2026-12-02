@@ -60,6 +60,8 @@ export const SCOPES = [
   // credits (POST /api/mic/polish; docs/mic-polish-api.md): the otoji.org/mic
   // userscript's server. Spends credits; nothing else of the account is reached.
   { id: "mic:polish", group: "mic" },
+  // Name and configure the calling agent identity itself (docs/agent-identities.md).
+  { id: "identity:self", group: "identity" },
   // Run code on the owner's open pages (eval.ts, lianki-dev), no pairing tap:
   // a site owner's token only (OWNER_SCOPES), at most EVAL_MAX_DAYS.
   { id: "eval", group: "owner" },
@@ -376,6 +378,7 @@ export async function renameToken(
   owner: TokenOwner,
   id: unknown,
   name: string,
+  now = Date.now(),
 ): Promise<TokenInfo | null> {
   if (typeof id !== "string" || !/^[0-9a-f]{64}$/.test(id)) return null;
   const row = await db
@@ -384,7 +387,36 @@ export async function renameToken(
     )
     .bind(owner.userId, owner.email, id, name)
     .first<Row>();
-  return row ? info(row, Date.now()) : null;
+  return row ? info(row, now) : null;
+}
+
+/**
+ * Atomically claim the calling untitled token's name via its identity:self bootstrap.
+ * Returns true only once (when name was NULL or empty); permanently closed afterward.
+ */
+export async function renameSelfToken(db: D1Like, id: string, name: string): Promise<boolean> {
+  const row = await db
+    .prepare(
+      `UPDATE api_tokens SET name = ?1 WHERE token_hash = ?2 AND (name IS NULL OR name = '') AND ${OWN} AND parent_hash IS NULL RETURNING token_hash`,
+    )
+    .bind(name, id)
+    .first<{ token_hash: string }>();
+  return row !== null;
+}
+
+/** Read a non-child manual token's name when owned by `owner`, for rename gating. */
+export async function ownTokenName(
+  db: D1Like,
+  owner: TokenOwner,
+  id: unknown,
+): Promise<{ name: string } | null> {
+  if (typeof id !== "string" || !/^[0-9a-f]{64}$/.test(id)) return null;
+  return db
+    .prepare(
+      `SELECT name FROM api_tokens WHERE token_hash = ?3 AND ${MINE} AND ${OWN} AND parent_hash IS NULL`,
+    )
+    .bind(owner.userId, owner.email, id)
+    .first<{ name: string }>();
 }
 
 /** Every token of the account (a sign-out everywhere, the account deleted). Their ids. */
@@ -442,7 +474,7 @@ export type CheckResult =
     }
   | {
       ok: false;
-      reason: "malformed" | "unknown" | "expired" | "scope";
+      reason: "malformed" | "unknown" | "expired" | "untitled" | "scope";
       id?: string;
       userId?: string;
       needScope?: ScopeId;
@@ -459,7 +491,7 @@ export async function checkToken(
   token: unknown,
   need: ScopeId,
   now = Date.now(),
-  opts: { byHash?: boolean } = {},
+  opts: { byHash?: boolean; allowUntitled?: boolean } = {},
 ): Promise<CheckResult> {
   let id: string;
   if (opts.byHash) {
@@ -495,6 +527,7 @@ export async function checkToken(
   // A child with no live parent (or the flag off) is as if it did not exist.
   const scopes = childScopes(rowScopes(r.scopes), r, now);
   if (!scopes) return { ok: false, reason: "unknown" };
+  if (!r.name && !opts.allowUntitled) return { ok: false, reason: "untitled", id, userId: r.uid };
   if (!scopes.includes(need))
     return { ok: false, reason: "scope", id, userId: r.uid, ...tokenScopeRequest(id, need)! };
   let touched = false;
