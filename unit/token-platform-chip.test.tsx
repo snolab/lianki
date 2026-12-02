@@ -61,3 +61,60 @@ test("platform quick-pick sets only the token name and aria-pressed without POST
     restore();
   }
 });
+
+test("named token renders AgentGuide and copying the guide pointer uses the clipboard", async () => {
+  const win = new Window({ url: "https://test.invalid/my/preferences" });
+  const copiedTexts: string[] = [];
+  const restore = stubGlobals({
+    window: win,
+    document: win.document,
+    location: win.location,
+    navigator: {
+      clipboard: {
+        writeText: async (text: string) => {
+          copiedTexts.push(text);
+        },
+      },
+    },
+    IS_REACT_ACT_ENVIRONMENT: true,
+    fetch: () =>
+      Promise.resolve(
+        Response.json({
+          account: "u@example.com",
+          tokens: [
+            {
+              id: "tok1",
+              name: "Claude",
+              email: "u@example.com",
+              scopes: ["cards:read"],
+              createdAt: "2026-10-01T00:00:00.000Z",
+              expiresAt: "2027-01-01T00:00:00.000Z",
+              lastUsedAt: null,
+              expired: false,
+            },
+          ],
+        }),
+      ),
+  });
+  const { act } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const host = win.document.createElement("div");
+  win.document.body.appendChild(host);
+  const root = createRoot(host as never);
+
+  try {
+    await act(async () => {
+      root.render(<TokenManager />);
+    });
+    const copyBtn = host.querySelector('[data-testid="token-guide-copy"]')!;
+    await act(async () => {
+      copyBtn.dispatchEvent(new win.MouseEvent("click", { bubbles: true }) as never);
+    });
+    expect(copiedTexts.some((txt) => txt.includes("/agent-guide."))).toBe(true);
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    restore();
+  }
+});

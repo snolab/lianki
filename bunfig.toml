@@ -96,4 +96,9 @@ coveragePathIgnorePatterns = [
   # (unit/rgui-gantt.test.ts, unit/gantt-view.test.ts).
   "packages/rgui/src/core/**",
   "packages/rgui/src/lane/**",
+  # Settings → API tokens React form (state, focus, copy buttons, form wiring).
+  # Mounted in unit/token-platform-chip.test.tsx for platform quick-picks and
+  # in browser QA (scripts/qa/qa-ui.mjs); token logic lives in lib/api-tokens.ts
+  # and lib/api-token-api.ts (covered at >90%).
+  "app/(app)/my/preferences/TokenManager.tsx",
 ]
