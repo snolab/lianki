@@ -71,6 +71,7 @@ export function TokenRename({
     return (
       <button
         type="button"
+        data-testid="token-rename"
         className="text-sm text-primary hover:underline"
         onClick={() => {
           setDraft(name);
@@ -91,6 +92,7 @@ export function TokenRename({
         id={inputId}
         value={draft}
         disabled={busy}
+        data-testid="token-rename-input"
         onChange={(e) => setDraft(e.target.value)}
         className="w-full rounded border border-gray-300 bg-transparent px-2 py-1 dark:border-gray-600"
       />
@@ -104,6 +106,7 @@ export function TokenRename({
         <button
           type="submit"
           disabled={busy}
+          data-testid="token-rename-save"
           className="rounded bg-primary px-3 py-1 text-white disabled:opacity-50"
         >
           {labels.save}
@@ -111,6 +114,7 @@ export function TokenRename({
         <button
           type="button"
           disabled={busy}
+          data-testid="token-rename-cancel"
           onClick={() => setEditing(false)}
           className="text-sm hover:underline"
         >

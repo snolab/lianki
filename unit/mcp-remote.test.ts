@@ -203,6 +203,7 @@ describe("tools", () => {
   test("tools/list with every permission: every remote-safe tool, omitting local-only audio", async () => {
     const { env } = setup({
       scopes: [
+        "identity:self",
         "study",
         "chat:read",
         "chat:write",

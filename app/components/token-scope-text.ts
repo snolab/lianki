@@ -13,6 +13,7 @@ export const SCOPE_TEXT: Record<ScopeId, { label: string; hint: string }> = {
   "chat:ask": { label: "scopeChatAsk", hint: "scopeChatAskHint" },
   "chat:play": { label: "scopeChatPlay", hint: "scopeChatPlayHint" },
   "mic:polish": { label: "scopeMicPolish", hint: "scopeMicPolishHint" },
+  "identity:self": { label: "scopeIdentitySelf", hint: "scopeIdentitySelfHint" },
   eval: { label: "scopeEval", hint: "scopeEvalHint" },
   progress: { label: "scopeProgress", hint: "scopeProgressHint" },
   "recordings:read": { label: "scopeRecordingsRead", hint: "scopeRecordingsReadHint" },

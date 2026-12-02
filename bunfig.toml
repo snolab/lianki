@@ -102,4 +102,12 @@ coveragePathIgnorePatterns = [
   # gantt-plan, gantt-states…); unit/gantt-hooks.test.tsx mounts the component
   # only to guard the hook order, which pulled it into the report at 44%.
   "packages/debug-chat/src/GanttFull.tsx",
+  # Settings → API tokens React/DOM glue (form state, clipboard, inline rows,
+  # connected OAuth list). Pure logic lives in lib/api-tokens.ts,
+  # lib/api-token-api.ts, lib/agent-guide.ts, and lib/identity-api.ts (all held
+  # to 90%+), while full UI flows run in qa-ui / qa-preferences-a11y / mcp-oauth;
+  # unit/token-platform-chip.test.tsx and unit/agent-identities.test.tsx mount
+  # TokenManager only for targeted UI checks.
+  "app/(app)/my/preferences/TokenManager.tsx",
+  "app/(app)/my/preferences/ConnectedApps.tsx",
 ]

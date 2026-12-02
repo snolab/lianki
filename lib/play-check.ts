@@ -95,7 +95,10 @@ export async function playCheck(
         },
         now,
       );
-    return { ok: false, error: c.reason === "unknown" ? "unknown" : c.reason };
+    return {
+      ok: false,
+      error: c.reason === "unknown" ? "unknown" : c.reason === "untitled" ? "scope" : c.reason,
+    };
   }
   // The flag's audience: holders of `dev`, straight from D1.
   const devs = await readHolders(db, "dev");
