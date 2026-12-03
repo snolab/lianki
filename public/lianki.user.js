@@ -14,7 +14,7 @@
 // @grant       GM_info
 // @grant       unsafeWindow
 // @grant       GM_registerMenuCommand
-// @version     2.24.88
+// @version     2.24.89
 // @author      lianki.com
 // @description LiCards by Lianki: turn any web page into a spaced-repetition card and review it right on the page (Alt+F). Offline-first with IndexedDB sync. Press , or . (or media keys) to control video speed with difficulty markers.
 // @description:zh    链卡（Lianki）：把任意网页变成间隔重复卡片，直接在网页上复习（Alt+F）。离线优先，IndexedDB 同步。按 , 或 .（或媒体键）调节视频速度，并标记难度。
@@ -46145,6 +46145,16 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           description:
             "聊天轻量整理每个API token的独立鉴权限流；不占用发送、提问或读取历史的额度。",
         }),
+        "chat.identityBootstrapCalls": U({
+          default: 10,
+          min: 1,
+          max: 120,
+          unit: "calls/10min",
+          group: "chat",
+          audience: "server",
+          description:
+            "每个 API token 调用 /api/my/identity 命名引导（whoami / set-name）的 10 分钟限流上限。",
+        }),
         "tokens.childDefaultMinutes": U({
           default: 240,
           min: 5,
@@ -64013,10 +64023,10 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     function yge(e) {
       return gge(hge(bge(e)));
     }
-    function vge() {
+    function vge(e = 2147483647) {
       return [
         "@layer theme, base, components, utilities;",
-        ":host{all:initial!important;display:block!important;position:fixed!important;inset:auto 0 0 auto!important;width:0!important;height:0!important;overflow:visible!important;z-index:2147483647!important;contain:none!important}",
+        `:host{all:initial!important;display:block!important;position:fixed!important;inset:auto 0 0 auto!important;width:0!important;height:0!important;overflow:visible!important;z-index:${e}!important;contain:none!important}`,
         "@layer base{",
         '.lk-partner-root{all:initial;display:block;font-family:system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", "PingFang SC", "Hiragino Sans", "Microsoft YaHei", sans-serif;font-size:14px;line-height:1.4;font-weight:400;font-style:normal;letter-spacing:normal;word-spacing:normal;text-transform:none;text-align:start;text-indent:0;text-shadow:none;white-space:normal;direction:ltr;color:var(--foreground,oklch(0.25 0.02 65));-webkit-text-size-adjust:100%;text-size-adjust:100%;-webkit-font-smoothing:antialiased;cursor:auto;visibility:visible;pointer-events:none}',
         ".lk-partner-root *,.lk-partner-root *::before,.lk-partner-root *::after{box-sizing:border-box;border:0 solid;margin:0;padding:0;font-family:inherit}",
@@ -64077,23 +64087,25 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         for (let n of GY) e.removeEventListener(n, t);
       };
     }
-    function OR(e, t) {
-      let n = e.createElement("div");
-      (xge(n), n.setAttribute("data-lk-chat-host", ""));
-      let r = n.attachShadow({ mode: "closed" }),
-        o = wge(r, [vge(), ...t.map(yge)]),
-        i = e.createElement("div");
-      ((i.className = "lk-partner-root"), r.append(i));
-      let a = Sge(r);
+    function OR(e, t, n = 2147483647) {
+      let r = e.createElement("div");
+      (xge(r),
+        r.style.setProperty("z-index", String(n), "important"),
+        r.setAttribute("data-lk-chat-host", ""));
+      let o = r.attachShadow({ mode: "closed" }),
+        i = wge(o, [vge(n), ...t.map(yge)]),
+        a = e.createElement("div");
+      ((a.className = "lk-partner-root"), o.append(a));
+      let s = Sge(o);
       return (
-        (e.documentElement ?? e.body).append(n),
+        (e.documentElement ?? e.body).append(r),
         {
-          host: n,
-          root: r,
-          container: i,
-          styles: o,
+          host: r,
+          root: o,
+          container: a,
+          styles: i,
           destroy() {
-            (a(), n.remove());
+            (s(), r.remove());
           },
         }
       );
@@ -64580,8 +64592,9 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
     function Pge(e) {
       if (typeof e.draftScope !== "string" || !e.draftScope.startsWith("portable~"))
         throw Error("portable chat needs an account and site draft scope");
-      let t = OR(e.doc, e.css);
-      if (t.styles === "blocked") throw (t.destroy(), Error("styles blocked"));
+      let t = OR(e.doc, e.css, 2147483644);
+      if ((t.container.style.setProperty("--lk-bottom-reserve", "72px"), t.styles === "blocked"))
+        throw (t.destroy(), Error("styles blocked"));
       let n = XY({
           call: e.call,
           principal: e.principal,
@@ -66883,7 +66896,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
   transform: translateY(-50%);
 }`,
       ],
-      rev: "20ta54cq",
+      rev: "3b7ki380",
     };
   }
   var portableChatStrings = {

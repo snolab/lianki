@@ -946,7 +946,20 @@ try {
         acc.name + " page realm: real socket stores and echoes chat",
       );
       const link = f.getByTestId("debug-chat-warning-link");
+      check(
+        (await link.count()) === 0,
+        acc.name + " page realm: ordinary chat has no standing advanced-action link",
+      );
+      const deniedText = "qa advanced denial " + acc.name + " " + RUN;
+      const input = f.getByTestId("debug-chat-input");
+      await input.fill("@/plan " + deniedText);
+      await input.press("Enter");
       await link.waitFor({ timeout: 15000 });
+      check(
+        (await input.inputValue()).includes(deniedText) &&
+          !socks.some((s) => s.got.some((g) => g.includes(deniedText))),
+        acc.name + " page realm: advanced action is refused locally and preserves its draft",
+      );
       check(
         (await link.getAttribute("href")) === "/chat?from=" + encodeURIComponent(SITE_B) &&
           (await link.getAttribute("target")) === "_blank" &&
