@@ -1,5 +1,7 @@
 import { BACK_ORDER, type BackPart } from "@/lib/words/row-layout";
 import { spokenText, type SpokenCard } from "@/lib/words/spoken";
+import { publicCfg } from "@/lib/config-client";
+import { dropForeignParens } from "@/lib/words/foreign-parens";
 
 /**
  * What a tap reads aloud: the word, then its example sentence, then its
@@ -11,15 +13,22 @@ export type PartKind = "word" | "meaning" | "example";
  * `owner`: the card it belongs to (its key), so the spoken-word highlight
  * lights that card's example and no other card showing the same sentence.
  */
-export type SayPart = { kind: PartKind; text: string; lang: string; owner?: string };
+export type SayPart = {
+  /** Explicit playback from the private original recording; never substitute a synthetic voice. */
+  originalOnly?: boolean;
+  kind: PartKind;
+  text: string;
+  lang: string;
+  owner?: string;
+  /** Private original pronunciation belongs to this exact card, never to text globally. */
+  card?: { listId: string; term: string };
+};
 
-/**
- * Who voices the meaning, until the owner decides:
- * - "server": /api/words/tts (MeloTTS for most meanings, generated once and
- *   kept in R2 — see docs/workers-ai.md, "Prefetch and cost").
- * - "browser": the device's speech engine, free, but voices vary by device.
+/*
+ * The meaning is voiced like every other part: the server's voice
+ * (/api/words/tts, docs/workers-ai.md "Prefetch and cost") with "Server voice"
+ * on; with it off, the device's own voice where it has one for the language.
  */
-export const MEANING_VOICE: "server" | "browser" = "server";
 
 /**
  * The meaning's first sense, without notes: "outside, exterior; other" →
@@ -147,17 +156,21 @@ export function exampleParts(ex: string, lang: string, uiLocale: string): SayPar
 
 /**
  * The word, then the back in the row's order (BACK_ORDER: example → meaning);
- * empty parts and repeats left out.
+ * empty parts and repeats left out. With `words.speak.skipForeignParens` on,
+ * a bracketed translation in another script ("I like apples. (我喜欢苹果。)")
+ * is not read (lib/words/foreign-parens.ts); the screen still shows it.
  */
 export function sayParts(
   it: SpokenCard & { ex?: string },
   lang: string,
   readingOnBack: boolean,
   uiLocale: string,
+  skipForeignParens: boolean = publicCfg("words.speak.skipForeignParens"),
 ): SayPart[] {
-  const word = spokenText(it, lang, readingOnBack);
+  const speakable = (t: string) => (skipForeignParens ? dropForeignParens(t, lang).text : t).trim();
+  const word = speakable(spokenText(it, lang, readingOnBack));
   const meaning = meaningText(it.back);
-  const ex = it.ex?.trim() ?? "";
+  const ex = speakable(it.ex?.trim() ?? "");
   const back: Record<BackPart, SayPart[]> = {
     meaning:
       meaning && meaning !== word

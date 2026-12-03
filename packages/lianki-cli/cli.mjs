@@ -11,7 +11,7 @@
 
 import yargs from "yargs";
 import { readPublishInput } from "./app-publish.mjs";
-import { CliError, EXIT, LOGIN_HINT, PREF_KEYS, SCOPE_HINT, call, nextHlc } from "./api.mjs";
+import { CliError, EXIT, LOGIN_HINT, PREF_KEYS, SCOPE_HINT, call, callBytes, nextHlc } from "./api.mjs";
 export { nextHlc };
 import { DEVICE_RE, randomId, s256, TOKEN_RE } from "./auth.mjs";
 import { createChatBridge, filterDecision, ayDeliver, bridgeConfig } from "./chat-bridge.mjs";
@@ -36,10 +36,19 @@ import {
   sinceMs,
   statsOf,
 } from "./progress.mjs";
+import {
+  RECORDINGS_PATH,
+  RECORDING_LIST_DEFAULT,
+  RECORDING_LIST_MAX,
+  RECORDING_MAX_BYTES,
+  clipSummary,
+  recordingsListQuery,
+  validateRecordingId,
+} from "./recordings.mjs";
 import { join } from "node:path";
 import { readFile } from "node:fs/promises";
 
-export { CliError, EXIT, PREF_KEYS, call };
+export { CliError, EXIT, PREF_KEYS, call, callBytes };
 
 export const SCHEMA_VERSION = 1;
 export const DEFAULT_URL = "https://lianki.com";
@@ -122,6 +131,26 @@ const cardLine = (x) => `${x.url}${x.title ? `  ${x.title}` : ""}`;
 const nextOf = (d) => (d?.nextUrl ? { url: d.nextUrl, title: d.nextTitle ?? null } : null);
 
 // ── Commands ──────────────────────────────────────────────────────────────
+
+async function cmdWhoami(c) {
+  const token = await needToken(c);
+  const { data } = await call(c, token, { path: "/api/my/identity" });
+  emit(c, "whoami", data, (d) =>
+    `${d.name || "(untitled)"}  ${d.account}  [${(d.scopes ?? []).join(", ")}]`,
+  );
+}
+
+async function cmdSetName(c) {
+  const token = await needToken(c);
+  const name = String(c.argv.name ?? "").trim();
+  if (!name) throw usage("name is required", 'lianki set-name "My Agent"');
+  const { data } = await call(c, token, {
+    method: "POST",
+    path: "/api/my/identity",
+    body: { name },
+  });
+  emit(c, "set-name", data, (d) => `named ${d.name}`);
+}
 
 async function cmdAdd(c) {
   const token = await needToken(c);
@@ -310,6 +339,70 @@ async function cmdStatus(c) {
     { site: c.site, signedIn: true, source: t.from, account: t.meta?.email ?? user, tokenName: t.meta?.name ?? null },
     (d) => `signed in to ${d.site} as ${d.account} (token from ${d.source})`,
   );
+}
+
+// ── Child tokens: a lane's own subagents (lib/api-token-child.ts) ─────────
+
+const CHILD_PATH = "/api/token/child";
+
+/** "2h", "90m" or "90" (minutes) → minutes; anything else is a usage error. */
+export function ttlMinutes(raw) {
+  const m = /^(\d{1,5})\s*(m|min|h)?$/i.exec(String(raw).trim());
+  if (!m) throw usage("--ttl takes minutes or hours: 90m, 2h", "lianki token child create --name 子1 --ttl 2h");
+  const n = Number(m[1]) * (m[2]?.toLowerCase() === "h" ? 60 : 1);
+  if (!Number.isSafeInteger(n) || n <= 0) throw usage("--ttl must be positive");
+  return n;
+}
+
+async function cmdTokenChildCreate(c) {
+  const token = await needToken(c);
+  const name = String(c.argv.name ?? "").trim();
+  if (!name) throw usage("create needs --name", "lianki token child create --name 子1");
+  const scopes =
+    c.argv.scopes === undefined
+      ? undefined
+      : String(c.argv.scopes)
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+  const ttl = c.argv.ttl === undefined ? undefined : ttlMinutes(c.argv.ttl);
+  const { data } = await call(c, token, {
+    method: "POST",
+    path: CHILD_PATH,
+    body: { name, ...(scopes ? { scopes } : {}), ...(ttl ? { ttlMinutes: ttl } : {}) },
+  });
+  // The secret alone on stdout (CHILD=$(lianki token child create …)); what it is on stderr.
+  if (!c.json) c.deps.err(`${data.name}  [${(data.scopes ?? []).join(" ")}]  until ${data.expiresAt}`);
+  emit(c, "token child create", data, (d) => d.token);
+}
+
+async function cmdTokenChildList(c) {
+  const token = await needToken(c);
+  const { data } = await call(c, token, { method: "GET", path: CHILD_PATH });
+  emit(c, "token child list", data, (d) =>
+    (d.children ?? []).length
+      ? d.children
+          .map((x) => `${x.id.slice(0, 16)}  ${x.name}  [${x.scopes.join(" ")}]  until ${x.expiresAt}`)
+          .join("\n")
+      : "no child tokens",
+  );
+}
+
+async function cmdTokenChildRevoke(c) {
+  const token = await needToken(c);
+  const id = String(c.argv.id ?? "").trim();
+  let full = id;
+  if (!/^[0-9a-f]{64}$/.test(id)) {
+    // A prefix (as `list` prints it): resolved against this token's own children only.
+    if (!/^[0-9a-f]{6,63}$/.test(id)) throw usage("revoke takes a child's id (or the start of it, from list)");
+    const { data } = await call(c, token, { method: "GET", path: CHILD_PATH });
+    const hits = (data.children ?? []).filter((x) => x.id.startsWith(id));
+    if (hits.length !== 1)
+      throw new CliError("not_found", EXIT.notFound, hits.length ? "that id is ambiguous" : "no such child token");
+    full = hits[0].id;
+  }
+  await call(c, token, { method: "DELETE", path: CHILD_PATH, body: { id: full } });
+  emit(c, "token child revoke", { id: full, revoked: true }, () => "revoked");
 }
 
 async function cmdLogout(c) {
@@ -570,7 +663,25 @@ async function cmdAppPublish(c) {
   emit(c, "app publish", data, (d) => `published ${d.url}`);
 }
 
+/**
+ * `say --play <src> [--title …] [--kind file|stream]`: audio the user's phone
+ * may play on this line. Only its shape is checked here (https:// or
+ * file:<id>); lianki.com checks the rest and never fetches it.
+ */
+export function playOf(argv) {
+  if (argv.play === undefined) return undefined;
+  const src = String(argv.play ?? "").trim();
+  if (!/^(https:\/\/\S+|file:[0-9a-f]{20})$/.test(src))
+    throw usage("--play takes an https URL or file:<id> (a My Files id)", 'lianki chat say --play https://example.com/a.mp3 "listen"');
+  const kind = argv.kind === undefined ? undefined : String(argv.kind);
+  if (kind !== undefined && kind !== "file" && kind !== "stream")
+    throw usage("--kind is file or stream", 'lianki chat say --play https://radio.example/live --kind stream "live"');
+  const title = argv.title === undefined ? undefined : String(argv.title).trim();
+  return { src, ...(title ? { title } : {}), ...(kind ? { kind } : {}) };
+}
+
 async function cmdChatSay(c) {
+  const play = playOf(c.argv);
   const token = await needToken(c);
   const parts = (c.argv.text ?? []).map(String);
   if (c.argv.stdin && parts.length > 0)
@@ -596,6 +707,7 @@ async function cmdChatSay(c) {
       // How it cuts into the reading when it arrives live: stop yours, or pause and go on.
       ...(c.argv.supersede ? { cut: "supersede" } : {}),
       ...(c.argv.interject ? { cut: "interject" } : {}),
+      ...(play ? { play } : {}),
     },
   });
   emit(
@@ -662,9 +774,58 @@ async function cmdChatRead(c) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw usage("--limit must be 1–100");
   const { data } = await call(c, token, { method: "POST", path: CHAT_PATH, body: { op: "read", limit, ...readWindow(c.argv["after-seq"], c.argv["through-seq"]) } });
   const messages = Array.isArray(data.messages) ? data.messages : [];
-  emit(c, "chat read", { thread: data.thread ?? null, lane: data.lane ?? null, messages, ...readCoverage(data) }, (d) =>
+  emit(c, "chat read", { thread: data.thread ?? null, lane: data.lane ?? null, messages,
+    ...(typeof data.partnerStandardFlow === "boolean" ? { partnerStandardFlow: data.partnerStandardFlow } : {}),
+    ...readCoverage(data) }, (d) =>
     d.messages.length ? d.messages.map(chatLine).join("\n") : "no messages",
   );
+}
+
+/** A stored file's name as a plain file name here: no folders, no control characters. */
+const safeFileName = (name, id) =>
+  String(name ?? "")
+    .replace(/[\u0000-\u001f\u007f/\\]/g, "_")
+    .replace(/^\.+/, "")
+    .slice(0, 200) || `${id}.bin`;
+
+/**
+ * `chat attachment get <id>`: one file posted in this token's own thread
+ * (chat:read). The server hands a single-use 60 s ticket; it rides in a
+ * header, never the URL, and is never printed.
+ */
+async function cmdChatAttachmentGet(c) {
+  const id = String(c.argv.id ?? "");
+  if (!/^[0-9a-f]{20}$/.test(id)) throw usage("the id is the 20-character file id on a chat line");
+  const token = await needToken(c);
+  const { data } = await call(c, token, { method: "POST", path: CHAT_PATH, body: { op: "attachment", id } });
+  const path = typeof data.path === "string" && data.path.startsWith("/api/my/inbox/") ? data.path : null;
+  if (!path || typeof data.ticket !== "string") throw new CliError("server", EXIT.server, `${c.site} did not hand a ticket`);
+  let r;
+  try {
+    r = await c.deps.fetch(new URL(path, c.base + "/"), {
+      headers: { [String(data.header || "x-inbox-ticket")]: data.ticket },
+      redirect: "manual",
+    });
+  } catch (e) {
+    throw new CliError("network", EXIT.server, `cannot reach ${c.site}: ${e?.message ?? e}`);
+  }
+  if (r.status !== 200) throw new CliError("refused", EXIT.refused, `${c.site} refused the download (${r.status})`);
+  const bytes = new Uint8Array(await r.arrayBuffer());
+  const item = data.item && typeof data.item === "object" ? data.item : {};
+  // The name is the sender's: prefixed with the id, and never written over an
+  // existing file ("wx"), so a file named package.json or .env cannot clobber one here.
+  const file = join(String(c.argv.out ?? "."), `${id}-${safeFileName(item.name, id)}`);
+  try {
+    await (c.deps.writeFile ?? (async (f, b) => {
+      const { mkdir, writeFile } = await import("node:fs/promises");
+      await mkdir(String(c.argv.out ?? "."), { recursive: true });
+      await writeFile(f, b, { flag: "wx" });
+    }))(file, bytes);
+  } catch (e) {
+    if (e?.code === "EEXIST") throw new CliError("exists", EXIT.refused, `${file} already exists; not overwritten (pick another --out)`);
+    throw e;
+  }
+  emit(c, "chat attachment get", { id, name: item.name ?? null, type: item.type ?? null, size: bytes.length, file }, (d) => d.file);
 }
 
 async function cmdChatSeen(c) {
@@ -694,7 +855,7 @@ async function cmdChatListen(c) {
   await chatSocket(c, token, {
     history,
     mode: c.argv.reader ? "reader" : "listener",
-    ...(c.argv.everyone && !c.argv.reader ? { scope: "all" } : {}),
+    ...(c.argv.reader ? {} : c.argv.system ? { scope: "system" } : c.argv.everyone ? { scope: "all" } : {}),
     onEvent: (m) => {
       if (m.type === "history") for (const x of m.messages ?? []) c.deps.out(c.json ? JSON.stringify({ type: "chat", message: x, history: true }) : chatLine(x));
       else if (m.type === "chat") c.deps.out(c.json ? JSON.stringify(m) : chatLine(m.message));
@@ -910,6 +1071,63 @@ async function cmdProgressHistory(c) {
   emit(c, "progress history", { items }, (d) => formatHistory(d.items));
 }
 
+const recordingLine = (x) =>
+  `${new Date(x.at).toISOString().slice(0, 19).replace("T", " ")}  ${x.id}  ${(Number(x.durationMs ?? 0) / 1000).toFixed(1)}s${x.speaker ? `  [${x.speaker}]` : ""}${x.text ? `  ${x.text}` : ""}`;
+
+async function cmdRecordingsList(c) {
+  const query = recordingsListQuery({
+    day: c.argv.day,
+    before: c.argv.before,
+    limit: c.argv.limit,
+  });
+  const token = await needToken(c);
+  const { data } = await call(c, token, { path: RECORDINGS_PATH, query });
+  const clips = (Array.isArray(data.clips) ? data.clips : []).map(clipSummary);
+  const out = query.day
+    ? { day: data.day ?? query.day, clips }
+    : { clips, more: Boolean(data.more) };
+  emit(c, "recordings list", out, (d) =>
+    d.clips.length ? d.clips.map(recordingLine).join("\n") : "no recordings",
+  );
+}
+
+async function cmdRecordingsGet(c) {
+  const id = validateRecordingId(c.argv.id);
+  const token = await needToken(c);
+  const { bytes, contentType } = await callBytes(c, token, {
+    path: RECORDINGS_PATH,
+    query: { clip: id },
+    accept: "audio/wav",
+    maxBytes: RECORDING_MAX_BYTES,
+  });
+  if (!bytes.length) throw new CliError("server", EXIT.server, `${c.site} returned empty audio`);
+  const outDir = String(c.argv.out ?? ".");
+  const file = join(outDir, `${id}.wav`);
+  try {
+    await (
+      c.deps.writeFile ??
+      (async (f, b) => {
+        const { mkdir, writeFile } = await import("node:fs/promises");
+        await mkdir(outDir, { recursive: true });
+        await writeFile(f, b, { flag: "wx" });
+      })
+    )(file, bytes);
+  } catch (e) {
+    if (e?.code === "EEXIST")
+      throw new CliError(
+        "exists",
+        EXIT.refused,
+        `${file} already exists; not overwritten (pick another --out)`,
+      );
+    throw e;
+  }
+  const ct = String(contentType ?? "").trim();
+  const mimeType = ct.toLowerCase().startsWith("audio/")
+    ? ct.split(";")[0].trim().toLowerCase()
+    : "audio/wav";
+  emit(c, "recordings get", { id, mimeType, bytes: bytes.length, file }, (d) => d.file);
+}
+
 async function cmdMcp(c) {
   const { serveMcp } = await import("./mcp.mjs");
   await serveMcp(c);
@@ -959,6 +1177,36 @@ function build(args, deps, box) {
           .command("status", "Who am I signed in as?", (y) => examples(y, [["lianki auth status --json", "check before a script runs"]]), act(cmdStatus))
           .command("logout", "Revoke the token on the server and forget it", (y) => examples(y, [["lianki auth logout", ""]]), act(cmdLogout)),
         [["lianki auth login", "sign in through the browser"]],
+      ),
+    )
+    .command("token", "This token's own child tokens (for its subagents)", (y) =>
+      sub(y).command("child", "Child tokens: create, list, revoke", (y) =>
+        examples(
+          sub(y)
+            .usage("lianki token child <create|list|revoke>")
+            .command(
+              "create",
+              "Mint a short-lived child token for one of your subagents; prints the secret once",
+              (y) =>
+                y
+                  .option("name", { type: "string", demandOption: true, describe: "The subagent's name (up to 12 characters); shown as <lane>·<name>" })
+                  .option("scopes", { type: "string", describe: "Comma-separated permissions, a subset of this token's (default chat:read,chat:write)" })
+                  .option("ttl", { type: "string", describe: "How long it lives: 90m, 2h (default from the site, never past this token's expiry)" })
+                  .epilogue("Needs the token:mint-child permission (the owner switches it on the token's row). The secret goes to stdout only; hand it to that subagent as LIANKI_TOKEN and never post it."),
+              act(cmdTokenChildCreate),
+            )
+            .command("list", "This token's live child tokens", (y) => y, act(cmdTokenChildList))
+            .command(
+              "revoke <id>",
+              "Revoke one child token (its id, or the start of it from list)",
+              (y) => y.positional("id", { type: "string", describe: "The child's id" }),
+              act(cmdTokenChildRevoke),
+            ),
+          [
+            ['LIANKI_TOKEN=$(lianki token child create --name 子1 --ttl 2h) lianki chat say "hi"', "the subagent posts as 「小克·子1」"],
+            ["lianki token child list", "live children"],
+          ],
+        ),
       ),
     )
     .command(
@@ -1091,10 +1339,17 @@ function build(args, deps, box) {
                     type: "boolean",
                     describe: "Urgent: pauses the line being read, reads this one, then goes on",
                   })
+                  .option("play", {
+                    type: "string",
+                    describe: "Audio the phone plays on this line: an https URL (file or stream) or file:<id> (needs chat:play)",
+                  })
+                  .option("title", { type: "string", describe: "With --play: a short name on its play button" })
+                  .option("kind", { type: "string", describe: "With --play: file or stream (default: from the URL)" })
                   .option("stdin", { type: "boolean", hidden: true }),
                 [
                   ['lianki chat say "PR #12 is green"', "→ 【<token name>】PR #12 is green"],
                   ['lianki chat say --voice main "hi"', "read in main's voice instead of the lane's"],
+                  ['lianki chat say --play https://example.com/hello.mp3 "listen to this"', "a line with a ▶ on the phone"],
                   ["git log -1 --format=%s | lianki chat say -", ""],
                 ],
               ),
@@ -1147,12 +1402,31 @@ function build(args, deps, box) {
             act(cmdChatSeen),
           )
           .command(
+            "attachment",
+            "A file posted in your own chat",
+            (y) =>
+              y
+                .command(
+                  "get <id>",
+                  "Download one file from a line of your chat (single-use ticket)",
+                  (z) =>
+                    examples(
+                      z.positional("id", { type: "string", describe: "The file id on the chat line (attachments[].id)" })
+                        .option("out", { type: "string", default: ".", describe: "Folder to save it in" }),
+                      [["lianki chat attachment get 0123456789abcdef0123 --out /tmp/li", "saves it under its own name"]],
+                    ),
+                  act(cmdChatAttachmentGet),
+                )
+                .demandCommand(1),
+          )
+          .command(
             "listen",
             "Follow the thread live (one JSON line an event with --json)",
             (y) =>
               examples(y.option("history", { type: "number", default: 0, describe: "First print the last n lines (0–100; memory only with --deliver)" })
                 .option("reader", { type: "boolean", describe: "Listen as a reader, not a resident listener (the lane's mode in the chat)" })
-                .option("everyone", { type: "boolean", describe: "Tell the chat this listener's agent hears every line (agents' and system lines too), not only the owner's" })
+                .option("everyone", { type: "boolean", describe: "Tell the chat this listener's agent hears every line (the other agents' too), not only the owner's" })
+                .option("system", { type: "boolean", describe: "Tell the chat this listener's agent hears every line and the system notices too (implies --everyone)" })
                 .option("deliver", { type: "string", describe: "Optionally bridge to this ay agent target" })
                 .option("cwd", { type: "string", describe: "Agent directory for ay target ." })
                 .option("filter-service", { type: "string", describe: "Optional AI filter URL for --deliver" })
@@ -1289,13 +1563,101 @@ function build(args, deps, box) {
       ),
     )
     .command(
+      "recordings",
+      "Read your own mic recordings (requires recordings:read)",
+      (y) =>
+        examples(
+          sub(y)
+            .usage("lianki recordings <list|get>")
+            .command(
+              "list",
+              "List your mic recordings (metadata and transcripts, newest first)",
+              (y) =>
+                examples(
+                  y
+                    .option("limit", {
+                      type: "number",
+                      describe: `How many clips (1–${RECORDING_LIST_MAX}, default ${RECORDING_LIST_DEFAULT})`,
+                    })
+                    .option("before", {
+                      type: "number",
+                      describe: "Clips recorded before this epoch timestamp (ms)",
+                    })
+                    .option("day", {
+                      type: "string",
+                      describe:
+                        "One UTC calendar day YYYY-MM-DD (oldest first; cannot combine with --before/--limit)",
+                    }),
+                  [
+                    ["lianki recordings list --limit 10 --json", "latest 10 recordings"],
+                    ["lianki recordings list --day 2026-11-27 --json", "one UTC day"],
+                  ],
+                ),
+              act(cmdRecordingsList),
+            )
+            .command(
+              "get <id>",
+              "Download one recording's WAV audio",
+              (y) =>
+                examples(
+                  y
+                    .positional("id", {
+                      type: "string",
+                      describe: "The clip id (from recordings list)",
+                    })
+                    .option("out", {
+                      type: "string",
+                      default: ".",
+                      describe: "Folder to save <id>.wav in",
+                    }),
+                  [["lianki recordings get abcdefghijklmnop --out /tmp/rec", "saves <id>.wav"]],
+                ),
+              act(cmdRecordingsGet),
+            )
+            .epilogue(
+              "Needs a token with recordings:read (lianki.com/my/preferences → API tokens; dev accounts only). Never writes or deletes recordings.",
+            ),
+          [["lianki recordings list --limit 5", ""]],
+        ),
+    )
+    .command(
+      "whoami",
+      "Show this token's agent identity (works before naming)",
+      (y) => examples(y, [["lianki whoami --json", "inspect identity, scopes, untitled status"]]),
+      act(cmdWhoami),
+    )
+    .command(
+      "set-name <name>",
+      "Set this agent identity's display name on first connect",
+      (y) =>
+        examples(
+          y.positional("name", { type: "string", describe: "Display name (1-40 characters)" }),
+          [['lianki set-name "Claude Desktop"', "name this identity"]],
+        ),
+      act(cmdSetName),
+    )
+    .command(
       "mcp",
       "Run a local MCP server for your AI app (stdio)",
       (y) =>
         examples(
-          y.epilogue(
-            "Tools for your cards and chat, only those the token allows; no deletes. Uses the token from `lianki auth login` (or LIANKI_TOKEN). stdout is the protocol; messages go to stderr.",
-          ),
+          y
+            .option("allow-audio", {
+              type: "boolean",
+              default: false,
+              describe:
+                "Expose recording transcripts (lianki_recordings_list) and WAV audio (lianki_recordings_audio) over stdio MCP (sends recordings to whatever model reads this MCP)",
+            })
+            .epilogue(
+              "Tools for your cards and chat, only those the token allows; no deletes.\n" +
+                "Uses the token from `lianki auth login` (or LIANKI_TOKEN).\n" +
+                "By default, stdio `lianki mcp` exposes recording metadata only (`id`, `at`, `durationMs`)\n" +
+                "and withholds both transcripts and raw audio (local stdio transport does not\n" +
+                "guarantee local inference). Opt in with --allow-audio or LIANKI_MCP_ALLOW_AUDIO=1\n" +
+                "(sends recordings to whatever model reads this MCP).\n" +
+                "Plain `lianki recordings list` and `lianki recordings get` always work locally.\n" +
+                "stdout is the protocol; messages go to stderr.",
+            ),
           [
             ["claude mcp add lianki -- npx -y lianki mcp", "Claude Code"],
             ['{"mcpServers": {"lianki": {"command": "npx", "args": ["-y", "lianki", "mcp"]}}}', "Claude Desktop, Cursor"],

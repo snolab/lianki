@@ -1,4 +1,5 @@
 "use client";
+import { isMeetingsPath } from "@/lib/meetings/core";
 import {
   createChatOutbox,
   migrateSessionOutbox,
@@ -38,6 +39,8 @@ import { PARTNER_SUBPROTOCOL } from "@/lib/stt-ticket";
 import { chatExtra } from "@lianki/debug-chat/chat-ui-locales";
 import { setRepeatLimits } from "@lianki/debug-chat/stt-repeat";
 import { setGuardLimits } from "@lianki/debug-chat/stt-guard";
+import { setShortAnswerLimits } from "@lianki/debug-chat/short-answer";
+import { setOwnerRoutes } from "@lianki/debug-chat/owner-routes";
 import { setVadThresholds } from "@lianki/debug-chat/adaptive";
 import { dispatchChatUi } from "@lianki/debug-chat/ui-cue";
 import { getKey, isKey, setKey } from "@lianki/debug-chat/storage-keys";
@@ -59,18 +62,33 @@ import {
 import { markWithdrawn } from "@lianki/debug-chat/speak-rules";
 import { setLexicon } from "@lianki/debug-chat/lexicon";
 import { setLaneTable } from "@lianki/debug-chat/voices";
+import { setPhoneticMaxNear, setPhoneticOwnSyllables } from "@lianki/debug-chat/lane-phonetic";
+import { setOtherAvatar, setOtherAvatarBelow } from "@lianki/debug-chat/avatar-rules";
+import { setSpeakerAvatars } from "@lianki/debug-chat/cluster-avatar";
+import { waitText } from "@/lib/wait-text";
 import { setCloudVoices } from "@lianki/debug-chat/voices";
-import { setTalkOver } from "@lianki/debug-chat/aec";
+import { setCloudWhileMic, setTalkOver } from "@lianki/debug-chat/aec";
 import { polishReadback, setPolishReadback } from "@lianki/debug-chat/polish-readback";
 import type { RecheckAmend, RecheckConf } from "@lianki/debug-chat/whisper-recheck";
 import { hubClock, syncWait } from "@lianki/debug-chat/sync-speak";
+import { hubSpanOf, setEchoReports, setPlaySender } from "@lianki/debug-chat/play-report";
+import { applyEchoFrame } from "@lianki/debug-chat/echo-rows";
+import {
+  AUDIO_SYNC_LOCAL_KEY,
+  type AudioSyncHub,
+  createAudioSyncHub,
+} from "@lianki/debug-chat/audio-sync-hub";
+import { cloudOut, existingCtx } from "@lianki/debug-chat/voice-out";
+import { setLocalTtsFallbacks } from "@lianki/debug-chat/local-tts-fallback";
 import { voiceLatency } from "@lianki/debug-chat/latency";
+import { messageTelemetry } from "@lianki/debug-chat/message-telemetry";
 import { pageScene } from "@lianki/debug-chat/scene";
 import { liveTreeSource, progressSocketUrl } from "@/lib/progress-tree";
 import { TABS_CHANNEL, joinTabs } from "@lianki/debug-chat/debug-chat-tabs";
 import { withLane } from "@lianki/debug-chat/voices";
 import { type Present, parsePresent } from "@lianki/debug-chat/presence";
 import { publicCfg } from "@/lib/config-client";
+import { autoPlayLine } from "@lianki/debug-chat/li-player";
 import { spokenOf } from "@lianki/debug-chat/rich-text";
 import { missedReply } from "@lianki/debug-chat/speak-rules";
 import { voice } from "@lianki/debug-chat/voice";
@@ -178,6 +196,8 @@ export type PartnerStrings = ChatStrings & {
   unavailable: string;
   /** The inbox's one-tap import of an Anki package (.apkg) as a deck (lib/inbox/client.ts). */
   importDeck: string;
+  /** An upload refused for a full file space, with {used} and {max} (lib/inbox/client.ts). */
+  storageFull?: string;
   /** The AI replies on a friend's thread (docs/partner-ai.md): empty-log hint, status, two warnings. */
   aiHint: string;
   aiStatus: string;
@@ -202,22 +222,31 @@ export function DebugEval({
   partnerOpen = false,
   dev = false,
   etaBar = false,
+  webgpuStt,
   fullScreen = false,
   liHub = false,
+  echoReports = false,
+  audioSync = false,
   lexicon,
   cloudVoices,
   talkOver = false,
   polishReadback: readback,
   foldOthers = true,
+  speakerAvatars = true,
   whisperRecheck,
   pttMaxCaptureMs,
   mergeReopenSec,
+  playAudio = false,
+  lineReplay = false,
+  messageWidgets = false,
   box = null,
   account = null,
   cacheLines = 0,
 }: {
   /** Flag `voice.fold-others`: fold utterances recognized as another voice into a compact line by default. */
   foldOthers?: boolean;
+  /** Flag `voice.speaker-avatars`: each voice in the room gets its own avatar (cluster-avatar.ts). */
+  speakerAvatars?: boolean;
   /**
    * Flag `stt.whisper-recheck` + dev: at a run's passage end his Mac's Whisper re-reads
    * the run whole, and the line takes it before its polish (whisper-recheck.ts). None: off.
@@ -233,7 +262,7 @@ export function DebugEval({
    * Flag `voice.polish-readback` + dev: a voice line an agent polished is read
    * back once in his cloned voice (polish-readback.ts); config voice.cloneTimeoutMs. None: off.
    */
-  polishReadback?: { on: boolean; timeoutMs?: number };
+  polishReadback?: { on: boolean; timeoutMs?: number; personVoices?: string[] };
   /**
    * The signed-in account's id, from the server's session (null: a guest). It
    * keys the device's copy of the chat (lib/chat-cache.ts) and gates the
@@ -266,15 +295,50 @@ export function DebugEval({
   dev?: boolean;
   /** Flag chat.eta-bar (lib/eta-ping.ts): the ETA bar on the owner's chat, and its pings. */
   etaBar?: boolean;
+  webgpuStt?:
+    | boolean
+    | { enabled: boolean; modelUrl?: string; cacheMb?: number; idleUnloadMs?: number };
   /** `partner.fullscreen` on: the chat's full screen for every chat user (off: the owner only). */
   fullScreen?: boolean;
   /** Flag `voice.li-hub`: on the owner's pages, Li's sound hub observes (docs/li-sound-hub.md). */
   liHub?: boolean;
+  /**
+   * Flag `voice.echo-reports` (audience owner): this page reports what it reads
+   * aloud to the hub (play-report.ts), and shows read-aloud echoes collapsed.
+   */
+  echoReports?: boolean;
+  /** Flag `voice.audio-sync`: millisecond-level multi-device WebRTC + Web Audio sync. */
+  audioSync?: boolean;
+  /**
+   * Flag `chat.play-audio` (audience owner): an agent's `say --play` lines get
+   * a ▶ and may play by themselves (docs/li-sound-hub.md, "Playing audio from an agent").
+   */
+  playAudio?: boolean;
+  /** Flag `chat.message-widgets` (audience owner): a paired agent's widget blocks render. */
+  messageWidgets?: boolean;
+  /**
+   * Flags `chat.line-replay` + `voice.recordings` (audience owner): his own spoken
+   * line's details offer "Play original audio" (docs/recordings.md, "Replay from the chat").
+   */
+  lineReplay?: boolean;
 } = {}) {
   // Idempotent and cheap: the live table is in place before the first reply is read.
   if (lexicon !== undefined) setLexicon(lexicon);
   // The lanes beyond the built-in four, and more names for them (config chat.lanes): live, no deploy.
   setLaneTable(publicCfg("chat.lanes"));
+  // How near a lane name may sound and still be that name (lane-phonetic.ts): live, no deploy.
+  setPhoneticMaxNear(publicCfg("lanes.phoneticMaxNear"));
+  // How long a heard spelling must be to need no mark after it (lane-phonetic.ts): live, no deploy.
+  setPhoneticOwnSyllables(publicCfg("lanes.phoneticOwnSyllables"));
+  // Undecided voice lines well under his print get another voice's avatar (avatar-rules.ts).
+  setOtherAvatarBelow(publicCfg("voice.otherAvatarBelow"));
+  setOtherAvatar(publicCfg("voice.otherAvatar"), publicCfg("voice.otherAvatarName"));
+  // One avatar per voice in the room (cluster-avatar.ts): the flag and its live palette.
+  setSpeakerAvatars({
+    on: speakerAvatars,
+    hues: publicCfg("voice.clusterHues"),
+    minScore: publicCfg("voice.clusterMinScore"),
+  });
   // The mic's repetition guard on every final (stt-repeat.ts): live, no deploy.
   setRepeatLimits({
     maxRuns: publicCfg("stt.repeatMaxRuns"),
@@ -291,9 +355,45 @@ export function DebugEval({
     },
   });
   setGuardLimits({ minSpeechMs: publicCfg("stt.guardMinSpeechMs") });
+  // Short spoken answers kept past the noise gates (short-answer.ts): live, no deploy.
+  setShortAnswerLimits({
+    maxChars: publicCfg("stt.shortAnswerMaxChars"),
+    maxWordChars: publicCfg("stt.shortAnswerMaxWordChars"),
+    minSpeechMs: publicCfg("stt.shortAnswerMinSpeechMs"),
+    words: publicCfg("stt.shortAnswerWords"),
+  });
+  // The owner's default speech routes (owner-routes.ts, read by local-stt.ts): live, no deploy.
+  setOwnerRoutes(publicCfg("stt.ownerRoutes"));
   setCloudVoices(cloudVoices);
+  // Existing local voices only for developer diagnostics; other accounts never
+  // start probing a private network because a cloud model was retired.
+  setLocalTtsFallbacks(dev ? publicCfg("voice.localFallbacks") : {});
   setTalkOver(talkOver);
+  // What this page reads aloud goes to the hub for the cross-device echo match (play-report.ts).
+  setEchoReports(echoReports);
+  // Read with the cloud voice while the mic is open (aec.ts): the echo canceller hears it.
+  setCloudWhileMic(publicCfg("voice.cloudWhileMic"));
   setPolishReadback(readback);
+  const telemetrySamplePct = publicCfg("chat.telemetrySamplePct");
+  const telemetryFlushMs = publicCfg("chat.telemetryFlushMs");
+  const telemetryBatchSize = publicCfg("chat.telemetryBatchSize");
+  // Developer diagnostics only; account changes discard the previous account's samples.
+  useEffect(() => {
+    const metrics = messageTelemetry();
+    metrics.configure({
+      sampleRate: telemetrySamplePct / 100,
+      flushMs: telemetryFlushMs,
+      batchSize: telemetryBatchSize,
+      log: dev && account && !box ? devLog : null,
+    });
+    const flush = () => metrics.flush();
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      // Discard on account changes; never upload one account's samples using another session.
+      metrics.configure({ log: null });
+    };
+  }, [dev, account, box, telemetrySamplePct, telemetryFlushMs, telemetryBatchSize]);
   const openRef = useRef(partnerOpen);
   openRef.current = partnerOpen;
   const devRef = useRef(dev);
@@ -318,6 +418,8 @@ export function DebugEval({
    * once the hub's are in (lib/use-chat-cache.ts). DebugEval renders in the
    * browser only, so reading storage in the first render is safe.
    */
+  // His voice lines the hub judged read-aloud echoes: shown collapsed, never as lines (echo-rows.ts).
+  const [echoes, setEchoes] = useState<ChatMessage[]>([]);
   const { cachedLines, messages, setMessages, fromHub, setFromHub } = useChatCache({
     account,
     box: !!box,
@@ -506,6 +608,10 @@ export function DebugEval({
   // Li's sound hub, phase 0 (docs/li-sound-hub.md): it only observes, on the
   // owner's pages with `voice.li-hub` on. Off, the module is not even loaded.
   const liOn = liHub && owner && friend === null;
+  // An agent's audio lines: the flag, and a `dev` holder's own thread (the flag's audience).
+  const playOn = playAudio && dev && owner && friend === null;
+  const playRef = useRef(playOn);
+  playRef.current = playOn;
   useEffect(() => {
     if (!liOn) return;
     let stop = () => {};
@@ -618,6 +724,15 @@ export function DebugEval({
     };
 
     const run = async (sock: WebSocket, id: string, to: string, code: string) => {
+      // Meetings' pages hold recordings of other people: no eval runs there (docs/meetings.md).
+      if (isMeetingsPath(location.pathname)) {
+        try {
+          sock.send(
+            JSON.stringify({ type: "result", id, to, ok: false, error: "refused: private page" }),
+          );
+        } catch {}
+        return;
+      }
       clearTimeout(hideToast);
       setToast(`eval ran · ${id}`);
       hideToast = setTimeout(() => setToast(null), TOAST_MS);
@@ -782,8 +897,26 @@ export function DebugEval({
         if (!friendRef.current) devLog({ ev: "eval-socket", label });
         // The hub's clock, for reading lines in step with his other devices (sync-speak.ts).
         hubClock().reset();
+        // The hub sends the echoes it keeps again (its `echoes` snapshot).
+        setEchoes([]);
         clockPing(sock);
+        if (
+          !friendRef.current &&
+          !boxRef.current &&
+          (audioSync || getKey(AUDIO_SYNC_LOCAL_KEY) === "1")
+        ) {
+          audioSyncHub?.close();
+          audioSyncHub = createAudioSyncHub({
+            cloud: cloudOut,
+            ctx: existingCtx as unknown as Parameters<typeof createAudioSyncHub>[0]["ctx"],
+            sendHub: (m) => {
+              if (sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify(m));
+            },
+          });
+          audioSyncHub.requestPeers();
+        }
       };
+      let audioSyncHub: AudioSyncHub | null = null;
       let catchupAt = agentAtRef.current;
       const catchupAgents = new Map<string, ChatMessage>();
       sock.onmessage = (e) => {
@@ -822,6 +955,10 @@ export function DebugEval({
         // A clock pong (sync-speak.ts): noted; the round goes on until it has its samples.
         if (msg.type === "clock") {
           if (hubClock().pong(msg as { t0?: unknown; t1?: unknown; t2?: unknown })) clockPing(sock);
+          return;
+        }
+        if (msg.type === "audio-sync-peers" || msg.type === "audio-sync-signal") {
+          audioSyncHub?.handleHubEvent(msg);
           return;
         }
         if (msg.type === "friend-status") {
@@ -872,8 +1009,11 @@ export function DebugEval({
               ? Number.isFinite(retryMin) && retryMin > 0
                 ? (
                     s?.aiLimitIn ??
-                    "Your {name} is taking a short break. It can reply again in about {n} min."
-                  ).replaceAll("{n}", String(Math.ceil(retryMin)))
+                    "Your {name} is taking a short break. It can reply again in about {n}."
+                  ).replaceAll(
+                    "{n}",
+                    waitText(retryMin, document.documentElement.lang || navigator.language),
+                  )
                 : (s?.aiLimit ?? "Your {name} is taking a short break. Try again in a while.")
               : (s?.aiFailed ?? "No reply this time. Please try again in a moment.");
           setWarning(line.replaceAll("{name}", s?.name || "Learning Partner"));
@@ -905,6 +1045,13 @@ export function DebugEval({
               if (sock.readyState !== WebSocket.OPEN) throw new Error("socket closed");
               sock.send(JSON.stringify(m));
             });
+            // His own socket: what this page reads aloud is reported on it (play-report.ts).
+            if (!boxRef.current)
+              setPlaySender((f) => {
+                if (ws !== sock || sock.readyState !== WebSocket.OPEN) return false;
+                sock.send(JSON.stringify(f));
+                return true;
+              });
             // Hot islands follow the owner's code-run grant for this page.
             islandStore.setGrant(grantUntil(msg as HubState, Date.now()));
           }
@@ -1080,9 +1227,20 @@ export function DebugEval({
           );
           return;
         }
+        // Read-aloud echoes (flag voice.echo-reports): their own frames, never a line, never read aloud.
+        if (msg.type === "echo" || msg.type === "echoes" || msg.type === "echo-gone") {
+          setEchoes((list) => applyEchoFrame(list, msg) ?? list);
+          return;
+        }
         if (msg.type === "chat" && msg.message && typeof msg.message === "object") {
           const m = withLane(msg.message as ChatMessage);
           if (typeof m.text !== "string" || typeof m.id !== "string") return;
+          messageTelemetry().received({
+            id: m.id,
+            from: m.from,
+            source: m.source === "stt" ? "stt" : "typed",
+            lane: m.tokenLane ?? m.agentId ?? (m.from === "agent" ? m.label : undefined),
+          });
           outbox.acknowledge(acknowledgedChatIds([m]));
           recovered.observe(m.seq);
           setMessages((list) => trimHistory(recovered.merge(list, [m])));
@@ -1105,6 +1263,9 @@ export function DebugEval({
               // live: a superseding or interjecting line cuts in (voice.ts); history never does.
               voice().reply(said, m, { live: true, ...syncStart(sock, msg) });
             voiceLatency().heard(m, spoken === true);
+            // `say --play`: plays by itself only on a visible, unlocked phone page with the mic off.
+            if (fresh && m.audio && playRef.current)
+              autoPlayLine(m, tabsRef.current?.isSpeaker() ?? true, devLog);
           } else {
             setWarning(null);
             voiceLatency().heard(m);
@@ -1182,11 +1343,14 @@ export function DebugEval({
         if (ws !== sock) return;
         outbox.disconnect();
         recovered.disconnect();
+        audioSyncHub?.close();
+        audioSyncHub = null;
         readReceipt.sent = 0;
         ws = null;
         hubOwnerRef.current = false;
         setPhase("closed");
         setClipsSender(null);
+        setPlaySender(null);
         reporter.detach();
         sockRef.current = null;
         liveRef.current = false;
@@ -1390,11 +1554,15 @@ export function DebugEval({
       const wakeReason = wake ? mic?.wakeReason : undefined;
       // The page selection attached with the + menu (bounded as the hub bounds it).
       const context = cleanContext(opts?.context);
-      // Files from the owner's inbox (lib/inbox/client.ts): refs only, the bytes are in R2.
+      // Files from the signed-in account's own file space (lib/inbox/client.ts): refs
+      // only, the bytes are in R2. Every account (owner 2026-11-26); the hub keeps a
+      // non-owner's refs only after checking each id is that thread's account's own.
       const attachments =
-        owner && friend === null ? cleanAttachments(opts?.attachments) : undefined;
+        account || (owner && friend === null) ? cleanAttachments(opts?.attachments) : undefined;
       // Where a voice line was spoken (path, title, screen text): its polish draws on it.
       const scene = opts?.source === "stt" ? pageScene() : undefined;
+      // When it was spoken on the hub's clock: the hub lines it up with what his devices read aloud.
+      const hubSpan = timing ? hubSpanOf(timing) : undefined;
       const accepted = outbox.enqueue({
         text,
         ...(to ? { to } : {}),
@@ -1409,9 +1577,11 @@ export function DebugEval({
         ...(context ? { context } : {}),
         ...(attachments ? { attachments } : {}),
         ...(scene ? { scene } : {}),
+        ...(hubSpan ? { hubSpan } : {}),
       });
       if (!accepted) return false;
       const id = outbox.items().at(-1)!.id;
+      messageTelemetry().sent({ id, source: opts?.source === "stt" ? "stt" : "typed" });
       if (attachments)
         linkInboxLine(
           attachments.map((a) => a.id),
@@ -1493,10 +1663,16 @@ export function DebugEval({
   }, [treeOn]);
   // The chat inbox's host side (lib/inbox/client.ts): an Anki package imports in one tap.
   const importDeck = strings?.importDeck ?? "Import as a deck";
+  const storageFull = strings?.storageFull;
   const accountFiles = useMemo(
     () =>
-      inboxFiles({ importDeck, go: (path) => router.push(path), account: account ?? undefined }),
-    [importDeck, router, account],
+      inboxFiles({
+        importDeck,
+        go: (path) => router.push(path),
+        account: account ?? undefined,
+        ...(storageFull ? { storageFull } : {}),
+      }),
+    [importDeck, router, account, storageFull],
   );
   if (!live && !toast && !chat) return null;
   return (
@@ -1516,6 +1692,7 @@ export function DebugEval({
             etaTicker={{
               sec: publicCfg("chat.etaTickerSec"),
               keep: publicCfg("chat.etaTickerKeep"),
+              cycle: publicCfg("chat.etaBarCycle"),
             }}
             onReadSeq={(seq) => {
               const thread =
@@ -1554,6 +1731,12 @@ export function DebugEval({
               sendHub({ type: "passage-end", ...(recheck ? { recheck } : {}) })
             }
             onUnmerge={(id) => sendHub({ type: "unmerge", id })}
+            echoes={echoes}
+            // "This was me": the hub posts the echo as his line (restoreEcho, via unmerge).
+            onEchoMine={(id) => {
+              setEchoes((list) => list.filter((m) => m.id !== id));
+              sendHub({ type: "unmerge", id });
+            }}
             nodes={state?.nodes}
             notice={
               friend === "blocked"
@@ -1621,6 +1804,7 @@ export function DebugEval({
             strings={friendStrings}
             treeSource={treeOn ? ownerTree : undefined}
             etaBar={etaOn && treeOn && !!ownerTree}
+            webgpuStt={owner && !isFriend ? webgpuStt : false}
             // This page's ETA timer went off: the hub pings the agent at most once per estimate.
             onEtaDue={(id) => ownerTree?.send({ type: "eta", id })}
             treeRepo="snolab/lianki"
@@ -1647,6 +1831,11 @@ export function DebugEval({
             whisperRecheck={whisperRecheck}
             pttMaxCaptureMs={pttMaxCaptureMs}
             mergeReopenSec={mergeReopenSec}
+            playAudio={playOn}
+            messageWidgets={messageWidgets}
+            widgetHtmlMaxPx={publicCfg("chat.widgetHtmlMaxPx")}
+            // His own recordings, behind the same gate as /my/recordings (the route checks it again).
+            lineReplay={lineReplay && dev && owner && friend === null}
             // Back leaves full screen, as it closes any overlay (docs/ui-state.md).
             backToClose={backToCloseChat}
           />

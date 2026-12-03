@@ -69,6 +69,11 @@ const nextConfig = {
     },
     resolveAlias: {
       "node:sqlite": "./lib/stubs/node-sqlite.js",
+      // WebGPU STT (packages/debug-chat/src/webgpu-stt.ts): the ORT build that
+      // loads its wasm from ort.env.wasm.wasmPaths (a pinned CDN) instead of
+      // the default `.bundle` build, whose new URL("…jsep.wasm") made Turbopack
+      // emit a 25.6 MiB asset, over the Workers 25 MiB per-file limit.
+      "onnxruntime-web/webgpu": "./node_modules/onnxruntime-web/dist/ort.webgpu.min.mjs",
       ...(process.env.CF_BUILD === "1" ? { mongodb: "./lib/stubs/mongodb.js" } : {}),
     },
   },
@@ -108,7 +113,25 @@ const nextConfig = {
       source: "/embed/partner",
       headers: [
         { key: "Content-Security-Policy", value: "frame-ancestors *" },
+        // Framed by any site: never screen capture (docs/meetings.md).
+        { key: "Permissions-Policy", value: "display-capture=()" },
         { key: "Cache-Control", value: "no-store" },
+      ],
+    },
+    // Meetings (docs/meetings.md, "Security and privacy"): screen capture and the
+    // mic at the top level of lianki.com only, and the pages can never be framed.
+    {
+      source: "/my/meetings/:path*",
+      headers: [
+        { key: "Permissions-Policy", value: "display-capture=(self), microphone=(self)" },
+        { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+      ],
+    },
+    {
+      source: "/my/meetings",
+      headers: [
+        { key: "Permissions-Policy", value: "display-capture=(self), microphone=(self)" },
+        { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
       ],
     },
     // A friend's dev box (devbox/README.md) is `next dev` behind Cloudflare, which

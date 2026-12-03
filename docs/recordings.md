@@ -257,14 +257,45 @@ shows only where the page exists (flag and `dev`). Browser check, silent and
 with fixture APIs: `bun scripts/qa/qa-recordings-view.mjs` (`QA_SHOT_DIR=…`
 saves light and dark phone shots).
 
+## Replay from the chat
+
+Owner, 2026-11-21 01:1x JST: his own spoken line's details in the Li chat
+(right-click / long press, `MessageDetails.tsx`) offer **Play original
+audio** — the line's recording, as it was recorded. Flag
+[`chat.line-replay`](https://lianki.com/dev/flags#chat.line-replay) (**default
+on**, `audience: "owner"`), only with `voice.recordings` on and the `dev`
+grant — the same gate as this page; the route checks it again at every call.
+
+- **No stored link.** A clip has no chat line id. The mic stamps a recorded
+  utterance's `at` between two times it puts on the line's `timing`:
+  `t_speechEnd` ≤ `at` ≤ `t_uploadStart`, the same device's clock, a few ms
+  apart. The details ask the feed (`GET ?before=<t_uploadStart+1>&limit=5`,
+  own rows only) and take the clip whose `at` is in that window; a merged line
+  looks up each part and numbers its chips. No timing (a typed line, PTT, an
+  older page), no clip in the window, or the route says 404: **nothing is
+  shown**. `packages/debug-chat/src/line-replay.ts`, `LineReplay.tsx`.
+- **Played by Li's player** (`li-player.ts`, the ▶ chip of `PlayChip.tsx`):
+  `GET ?clip=<id>` on the page's one line-audio element, with his own session
+  cookie — never over his open mic (the chip says so), paused while Li
+  speaks. Only on lines `from: "owner"`, `source: "stt"`.
+- String `lineReplay` in `chat-ui-locales.ts` (16 locales, a context line).
+  Tests: `unit/line-replay.test.ts` (fakes only, no sound).
+
 ## Retention
 
-Config [`recordings.retentionDays`](https://lianki.com/dev/config) (default
-**90**, 1–3650). The Worker's existing daily Cron Trigger (`worker.ts`
-`scheduled`, beside the ledger's anchor and /vibe's sweep) deletes every clip
-recorded more than that many days ago, any account, the R2 object first, then
-the row (`lib/recordings-sweep.ts`; at most 25 × 200 a run, the next run takes
-the rest). Nothing new polls. Shortening it deletes the excess at the next
+**Kept forever** (owner, 2026-11-25 22:54 JST): config
+[`recordings.retentionDays`](https://lianki.com/dev/config) defaults to **0**
+(0–3650) = never deleted automatically; a clip goes only when he deletes it
+himself. /my/recordings says so ("kept permanently … only when you delete it
+yourself"). Until then the default was 90 days; no value was ever stored in
+D1, so nothing was swept before the change took effect.
+
+Setting a number of days turns the sweep back on: the Worker's existing daily
+Cron Trigger (`worker.ts` `scheduled`, beside the ledger's anchor and /vibe's
+sweep) then deletes every clip recorded more than that many days ago, any
+account, the R2 object first, then the row (`lib/recordings-sweep.ts`; at most
+25 × 200 a run, the next run takes the rest). At 0 it returns before any
+query. Nothing new polls. Setting a number deletes the excess at the next
 daily run, for good.
 
 ## Deleting
@@ -272,8 +303,8 @@ daily run, for good.
 He deletes a clip on /my/recordings (`DELETE ?clip=`), row and object at
 once. `DELETE ?day=` (an internal day) stays in the API; the page has no
 button for it (2026-11-15). Turning the flag off does **not** delete anything: new clips
-stop, the routes 404, stored clips stay sealed and unread — and are still
-swept when they pass the retention.
+stop, the routes 404, stored clips stay sealed and unread (and are swept
+only if a retention is set).
 
 ## On the Mac: offline processing
 
@@ -296,6 +327,60 @@ bun scripts/dev/recordings-pull.ts --day 2026-11-14 --stt ws://127.0.0.1:5193 --
   beside each WAV, plus `transcript.local.txt` / `.json` for the day.
 - **Local only.** The only network calls are reading from lianki.com and the
   local STT socket. Nothing is uploaded anywhere.
+
+## CLI and MCP (`recordings:read`)
+
+The standard `lianki` CLI and local stdio MCP server (`lianki mcp`) expose
+read-only access to the token account's own mic recordings when the token holds
+`recordings:read`:
+
+```bash
+lianki recordings list --limit 10 --json
+lianki recordings list --before 1700000000000 --limit 5 --json
+lianki recordings list --day 2026-11-27 --json
+lianki recordings get <id> --out /tmp/recordings --json   # downloads <id>.wav locally (flag wx; never overwrites)
+```
+
+**Cloud disclosure boundary (local transport ≠ local inference):**
+a **local transport (stdio)** does **not** guarantee **local inference** — most
+local stdio MCP clients (Claude Code, Codex, Gemini CLI) forward tool results
+to cloud-hosted models, just as remote MCP clients at `https://lianki.com/mcp`
+do. Returning transcripts or raw audio bytes over MCP therefore sends
+recordings to whatever model reads that MCP. Accordingly:
+
+- **Plain local CLI** (`lianki recordings list`, `lianki recordings get <id> --out <dir>`):
+  - Always allowed locally with `recordings:read` and **never** requires an
+    opt-in: `recordings list` returns full metadata + transcripts locally, and
+    `recordings get` downloads the clip's WAV directly to a local file (`wx`,
+    never overwrites) without sending recordings to any model.
+- **Local stdio `lianki mcp` (default, no opt-in)** (`recordings:read`):
+  - `lianki_recordings_list` (`{ limit?, before?, day? }`): returns non-content
+    metadata only (`id`, `at`, `durationMs` — no transcripts, no `speaker` /
+    `device` / `mode` / `source`), matching remote `/mcp`. To match a spoken
+    chat line's clip, pass `before = timing.t_uploadStart + 1` and `limit = 5`,
+    then pick the clip whose `at` falls in `[t_speechEnd, t_uploadStart]`.
+  - `lianki_recordings_audio` (`{ id }`): omitted from `tools/list`, no binary
+    audio fetcher is wired into stdio MCP, and any direct call is refused
+    (`audio_opt_in_required`) before hitting `/api/my/recordings`.
+- **Local stdio `lianki mcp` with explicit opt-in** (`lianki mcp --allow-audio`
+  or `LIANKI_MCP_ALLOW_AUDIO=1` — **sends recordings to whatever model reads
+  this MCP**):
+  - `lianki_recordings_list` returns full clip metadata and transcripts as
+    untrusted data.
+  - `lianki_recordings_audio` is listed and fetches the clip's WAV audio
+    (streamed with a hard `1,300,000`-byte cap), returning an untrusted
+    metadata text block plus an MCP `audio` content block (`audio/wav`, base64).
+- **Remote `https://lianki.com/mcp`** (`recordings:read`):
+  - `lianki_recordings_list` always returns non-content metadata only (`id`,
+    `at`, `durationMs` — never transcripts, speaker/device details, or audio).
+  - `lianki_recordings_audio` is always omitted from `tools/list`, and any
+    direct call is refused with `"audio is only available locally"` without
+    fetching audio bytes from `/api/my/recordings` (the remote MCP Worker has no
+    binary audio fetcher wired in).
+
+Missing `recordings:read` scope returns a public approval link without hitting
+`/api/my/recordings`. Neither CLI nor MCP exposes write or delete operations
+for recordings.
 
 ## Phase 2 (not done)
 

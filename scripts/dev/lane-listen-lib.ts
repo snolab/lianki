@@ -3,7 +3,16 @@
  * token comes from (never printed), reading both listeners' JSON lines, and
  * what the lane's agent is handed. Tested in unit/lane-listen.test.ts.
  */
-import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
+import {
+  closeSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
@@ -16,7 +25,14 @@ import {
 } from "../../lib/lane-route";
 import { isLaneId, laneOf, laneSpec } from "../../packages/debug-chat/src/voices";
 import { lanesConfig } from "../../lib/lanes-config";
+import { SPEND_ALERT_LABEL } from "../../lib/payments/spend-alert-config";
 import { ownerClock, ownerTag } from "./owner-time";
+import {
+  partnerCoordination,
+  coordinationNote,
+  currentPartnerCoordination,
+} from "../../packages/lianki-cli/chat-coordination.mjs";
+import { type Digest, type DigestEdit, lineNames, namedLanes } from "./lane-digest-lib";
 
 /** Where a lane's token is kept on this Mac. */
 export const laneTokenDir = (env: Record<string, string | undefined> = process.env) =>
@@ -73,9 +89,10 @@ export type Line = {
   /** The Mac's voiceprint decision on a spoken owner line: "me" | "other" | "unknown" (absent: typed, or no print). */
   voice?: string;
   /**
-   * An agent's line ("agent") or a system line ("system": the hub's lane events, the
-   * lanes manager's, a state-tree line for another lane), for a lane that hears every
-   * line (lane-listen --everyone, tier ①). Absent: the owner's (or a friend's) line.
+   * An agent's line ("agent", for a lane that hears every line: lane-listen --everyone,
+   * tier ①) or a system line ("system": the hub's lane events, the lanes manager's, a
+   * state-tree line for another lane; only for tier ⓪, --system). Absent: the owner's
+   * (or a friend's) line.
    */
   kind?: "agent" | "system";
   /** An agent line's sender: its shown name ("coco", "Li") and its lane (token name or lane id). */
@@ -83,6 +100,14 @@ export type Line = {
   senderLane?: string;
   /** A lane event's lane (a system line about that lane). */
   eventLane?: string;
+  /** The hub's sequence number for the line in its thread (absent on an old hub). */
+  seq?: number;
+  /** How an owner line was made: "stt" spoken from the widget's mic; absent = typed. */
+  source?: string;
+  /** A digest of his lines (digest mode, lane-digest-lib.ts): `text` is its polished text. */
+  digest?: Digest;
+  /** Only this notice's canonical source references; rechecked after busy buffering. */
+  advisory?: { text: string; message: Record<string, unknown> };
 };
 /**
  * Whether a lane may hear this owner line (owner, 2026-11-14 23:2x: "只有我自己的
@@ -134,12 +159,57 @@ export function lineOf(raw: string): (Line & { history: boolean }) | null {
       ? { voice: (m.speaker as { decision: string }).decision }
       : {}),
     ...(m.from === "agent" ? agentFields(m) : {}),
+    ...(validSeq(m.seq) ? { seq: m.seq } : {}),
+    ...(m.from === "owner" && typeof m.source === "string" ? { source: m.source } : {}),
     history: v.history === true,
   };
 }
 
-/** The labels of lines the system posts (lane-registry.ts LANE_EVENT_LABEL, the lanes manager's token). */
-const SYSTEM_LABELS = new Set(["lanes"]);
+/**
+ * An `edited` event (the hub's automatic polish, a lane's polish, a merged passage
+ * or summary: workers/push/src/debug.ts tellEdit) as the digest takes it: the line's
+ * new text, and the lines a passage or summary now covers. Null for anything else.
+ */
+export function editOf(raw: string): (DigestEdit & { thread: string }) | null {
+  let v: Record<string, unknown>;
+  try {
+    v = JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  if (!v || v.type !== "edited" || typeof v.id !== "string" || typeof v.text !== "string")
+    return null;
+  const ids = (x: unknown) =>
+    x && typeof x === "object" && Array.isArray((x as { ids?: unknown }).ids)
+      ? ((x as { ids: unknown[] }).ids.filter((i) => typeof i === "string") as string[])
+      : [];
+  const covers = [...ids(v.passage), ...ids(v.summary)];
+  return {
+    id: v.id,
+    text: v.text,
+    thread: typeof v.thread === "string" ? v.thread : "owner",
+    ...(covers.length ? { covers } : {}),
+  };
+}
+
+/** His own line in his own thread (not a test, not a state-tree nudge, not an agent's): what digest mode buffers. */
+export const digestible = (l: Line): boolean =>
+  l.from === "owner" && (l.thread ?? "owner") === "owner" && !l.kind && !l.etaLane;
+
+/**
+ * The bypass in digest mode: a TYPED line that names this lane with an explicit
+ * "@name" in front ("@codex 停一下") goes to it at once, on its own, as before.
+ */
+export function bypassLine(lane: RouteLane, l: Line): boolean {
+  if (l.source === "stt" || !/^\s*[@＠]/u.test(l.text)) return false;
+  return addressee(lane, l.text).to === "mine";
+}
+
+/**
+ * The labels of lines the system posts (lane-registry.ts LANE_EVENT_LABEL, the lanes
+ * manager's token; the hub's spend alerts, debug.ts spendApi).
+ */
+const SYSTEM_LABELS = new Set(["lanes", SPEND_ALERT_LABEL]);
 
 /** An agent line's kind, sender and (its prefix gone) text; a system line's kind and event lane. */
 function agentFields(m: Record<string, unknown>): Partial<Line> {
@@ -162,9 +232,11 @@ function agentFields(m: Record<string, unknown>): Partial<Line> {
   const senderLane = tokenLane ?? r.lane ?? (label || undefined);
   const known = r.lane ?? (tokenLane && isLaneId(tokenLane) ? tokenLane : null);
   const sender = (known && laneSpec(known).name) || (known === "main" ? "Li" : "") || senderLane;
+  const coordination = partnerCoordination(m);
   return {
     kind: "agent",
-    text: r.text,
+    text: r.text + (coordination ? coordinationNote(coordination) : ""),
+    ...(coordination ? { advisory: { text: r.text, message: m } } : {}),
     ...(sender ? { sender } : {}),
     ...(senderLane ? { senderLane } : {}),
   };
@@ -175,15 +247,22 @@ export type TakeOpts = {
   lane: string;
   tests?: boolean;
   all?: boolean;
-  /** --everyone: agents' and system lines too. */
+  /** --everyone: agents' lines too (tier ①). */
   everyone?: boolean;
+  /** --system: the system lines as well (tier ⓪; with --everyone). */
+  system?: boolean;
   /** --skip-owner: none of his lines (the lane has its own feed of them). */
   skipOwner?: boolean;
 };
 
-/** Does this listener take the line: a state-tree nudge to it, his lines it hears, and with --everyone agents' and system lines. */
+/**
+ * Does this listener take the line: a state-tree nudge to it, his lines it hears, with
+ * --everyone agents' lines, and with --system the system lines (owner, 2026-11-16 02:16
+ * JST: only the top tier hears the system notices).
+ */
 export function listenerTakes(o: TakeOpts, l: Line): boolean {
   if (l.etaLane === o.lane) return true;
+  if (l.kind === "system" && !o.system) return false;
   if (o.everyone && everyoneTakes(o.lane, l)) return true;
   if (o.skipOwner && l.from === "owner") return false;
   return laneTakes(routeKey(o.lane), l, { tests: o.tests, all: o.all });
@@ -205,7 +284,8 @@ export function ownLine(lane: string, l: Pick<Line, "kind" | "senderLane" | "eve
 
 /**
  * Does a lane that hears every line (--everyone) take this agent or system line? In the
- * owner thread, not its own. Owner lines go through laneTakes as before.
+ * owner thread, not its own (listenerTakes keeps system lines for --system). Owner
+ * lines go through laneTakes as before.
  */
 export function everyoneTakes(
   lane: string,
@@ -226,130 +306,177 @@ export const ownerAt = (at?: string) => {
  * The rule every lane hears (owner, 2026-11-15 15:0x JST: "我在 @ 你的时候，这些只读
  * AI（包括 mimiai）不要乱回复"): answer only a line that names you or 全体.
  */
-export const NO_CROSS_RULE = "只回答点名我或「全体」的话；被点名的是别人时不插话、不代答、不追问。";
+export const NO_CROSS_RULE =
+  "主人消息只答「点名你」「全体」；点名别人的不插话、不代答。助手间自主回应或不答。";
+/**
+ * The rule of a lane that may answer unnamed lines (lanes.agents answerUnnamed; owner,
+ * 2026-11-15 22:55 JST: "@coco 和杰咪都应该回复我，哪怕是没点名的信息，只要他们觉得他们有回答的想法就可以来回答"):
+ * a line naming another lane is still never answered.
+ */
+export const ANSWER_UNNAMED_RULE =
+  "主人消息：「点名你」「全体」必答；「未点名」与你的项目有关才简短答；点名别人的不插话。助手间自主回应或不答。";
+
+/** How a lane treats his lines that name nobody: listen only (default), or answer briefly when it has something to say. */
+export type UnnamedOpts = { answerUnnamed?: boolean };
 
 /** Whom a line is for, as `lane` sees it: "mine" (its name or 全体), "other" (another lane's name), or "none". */
 export function addressee(
   lane: RouteLane,
   text: string,
-): { to: "mine" } | { to: "other"; names: string[] } | { to: "none" } {
+): { to: "mine"; all: boolean } | { to: "other"; names: string[] } | { to: "none" } {
   const r = routeLine(text);
   if (!r.addressed) return { to: "none" };
-  if (r.all || r.lanes.includes(routeKey(lane))) return { to: "mine" };
+  if (r.all) return { to: "mine", all: true };
+  if (r.lanes.includes(routeKey(lane))) return { to: "mine", all: false };
   return { to: "other", names: r.lanes.map((x) => laneSpec(laneOfRoute(x)).name || x) };
 }
 
-/** The marker in front of a line he addressed to another lane by name. */
-export const otherMark = (names: readonly string[]) => `【FYI · 点名 ${names.join("、")}，不是你】`;
-/** Once per batch that holds such a line: what to do with it. */
-export const OTHER_NOTE = "点名别人的：不要回答、不要代做；只在点名你或 全体 时回复。";
-/** Once per batch that holds a line with no name (a listen-to-all lane). */
-export const NONE_NOTE = "未点名：只听，不回。";
-/** Once per batch that holds an agent's or a system line (--everyone): they are FYI, never his asks. */
-export const FYI_NOTE = "agent/系统消息仅供了解：不要回答、不要代做；只在他点名你或 全体 时回复。";
+/**
+ * The marks in front of a line (owner, 2026-11-15 23:13 JST: "每次从监听器转给 agent 的
+ * token 不要消耗太多……回答规则之类的，可以作为 SKILL 加载"): one short token each; what
+ * each means and what to do with it is in HANDOFF_SKILL, read once.
+ */
+export const MINE_MARK = "点名你";
+export const ALL_MARK = "全体";
+export const NONE_MARK = "未点名";
+export const TEST_MARK = "测试";
+export const STATE_TREE_MARK = "状态树";
+/** After the mark of a spoken line the voiceprint could not decide. */
+export const UNSURE_MARK = "（声纹未定）";
+/** The mark of a line he addressed to another lane by name. */
+export const otherMark = (names: readonly string[]) => `点名${names.join("、")}（不是你）`;
 /** How an agent line and a system line are marked in a hand-off. */
 export const agentMark = (name?: string) => `【agent · ${name || "?"}】`;
 export const SYSTEM_MARK = "【系统】";
+/** Once per batch that holds a state-tree line for this lane: where to answer it. */
+export const STATE_TREE_NOTE = "状态树：在节点上用 scripts/dev/progress.ts 报告。";
 
-/** What the lane's agent is handed: his words, and how to answer as itself. */
-export function handoff(lane: RouteLane, l: Line, repo: string): string {
-  if (l.etaLane === lane)
-    return [
-      `【state tree → ${lane}】(${ownerAt(l.at)}, automatic) ${l.text}`,
-      "",
-      'The state tree\'s hub sent this to your lane (docs/state-tree.md, "Blocked and paused", "Receipts"). Act on it; report on the node with bun scripts/dev/progress.ts, or answer in Li with:',
-      `  bun ${join(repo, "scripts", "dev", "lianki-dev.ts")} say --repo ${repo} --as ${lane} "<your reply>"`,
-    ].join("\n");
-  if (l.kind)
-    return [
-      `${l.kind === "agent" ? agentMark(l.sender) : SYSTEM_MARK}(${ownerAt(l.at)}, Li chat) ${l.text}`,
-      "",
-      `${FYI_NOTE} You hear every line in his chat (lane-listen --everyone); this one is not his.`,
-    ].join("\n");
-  const test = testText(l);
-  const words = test ?? l.text;
-  const said = addressee(lane, words);
-  const reply = `bun ${join(repo, "scripts", "dev", "lianki-dev.ts")} say --repo ${repo} --as ${lane} "<your reply>"`;
-  return [
-    test === null
-      ? `【owner → ${lane}】(${ownerAt(l.at)}, Li chat) ${words}`
-      : `【lane-test → ${lane}】(${ownerAt(l.at)}) ${words}`,
-    "",
-    test !== null
-      ? 'This is a routing TEST, not the owner. Answer once, starting "[lane-test] ", one short line, so the test sees you heard it:'
-      : said.to === "mine"
-        ? `He addressed this to you by name; only you got it, the other lanes stay silent. Answer once, yourself, short, in his language${routeLine(words).text ? "" : " (he only said your name: ask what he needs)"}:`
-        : said.to === "other"
-          ? `${otherMark(said.names)} He addressed this to another lane by name: do not answer, do not do it for them, do not follow up. ${OTHER_NOTE} Only if he names you or 全体 later:`
-          : `${NONE_NOTE} Heard, not addressed to you by name (you listen to all his lines): keep it as context and stay silent; another lane answers. Only if he names you or 全体:`,
-    `  ${reply}`,
-    "It posts as your lane (your name, mark and voice) with your own lane token; never read or print the token. Do not hand this to another lane.",
-  ].join("\n");
+/** A digest's mark (digest mode): what it is to this lane. */
+export const DIGEST_MARK = "摘要";
+/** Once per batch with a digest for the chat lane: answer once, with the status; named lanes have theirs. */
+export const DIGEST_CHAT_NOTE =
+  "摘要：他连着说的几句合成一条；回一次，结合状态树和计划说现状。点名别的车道的已转给它们，不代答。";
+/** Once per batch with a digest for a named lane: only the part that names you. */
+export const DIGEST_NAMED_NOTE = "摘要：只答点名你（或全体）的部分，一次；其余是上下文。";
+/** Once per batch with a digest: where the raw lines are. */
+export const digestRawNote = (lane: string) => `原话按 id：lianki-dev read --as ${lane} --limit 30`;
+
+/** The names of the lanes a digest names, as shown (小克, coco, 杰咪…). */
+const shownNames = (lanes: readonly RouteLane[]) =>
+  lanes.map((x) => laneSpec(laneOfRoute(x)).name || x);
+
+/** The mark of a digest as `lane` sees it: 摘要·点名你 / 摘要·全体 / 摘要（点名coco，已转） / 摘要·未点名. */
+export function digestMark(lane: RouteLane, d: Digest): string {
+  const me = routeKey(lane);
+  const named = d.lines.filter((l) => !l.bypass).map(lineNames);
+  if (named.some((n) => n.all)) return `${DIGEST_MARK}·${ALL_MARK}`;
+  if (named.some((n) => n.lanes.includes(me))) return `${DIGEST_MARK}·${MINE_MARK}`;
+  const others = namedLanes(d).filter((x) => x !== me && x !== "chat");
+  return others.length
+    ? `${DIGEST_MARK}（${otherMark(shownNames(others))}，已转）`
+    : `${DIGEST_MARK}·${NONE_MARK}`;
+}
+
+/** Room a digest's raw lines may take in a hand-off; beyond it the ids alone stand for them. */
+export const DIGEST_RAW_BUDGET = 420;
+
+/**
+ * A digest as hand-off bullets: `- 摘要… [n 行 · ids a,b,c] <polished text>`, then
+ * its raw lines `  · <id> <mark> <text>` when they fit in DIGEST_RAW_BUDGET (the
+ * ids stand for them otherwise: `lianki-dev read` reads them).
+ */
+export function digestBullet(lane: RouteLane, l: Line & { digest: Digest }): string {
+  const d = l.digest;
+  // The voiceprint warning stays on the digest even when its raw lines do not fit.
+  const unsure = d.lines.some((x) => x.voice === "unknown") ? UNSURE_MARK : "";
+  const head = `- ${digestMark(lane, d)}${unsure} [${d.ids.length} 行 · ids ${d.ids.join(",")}] ${l.text}`;
+  const raw = d.lines.map(
+    (x) =>
+      `  · ${x.id} ${lineMark(lane, { id: x.id, thread: "owner", from: "owner", text: x.raw, ...(x.voice ? { voice: x.voice } : {}) })}${x.bypass ? "（已直接转）" : ""} ${x.raw}`,
+  );
+  const rawLen = raw.reduce((n, x) => n + x.length + 1, 0);
+  // The raw lines only while the hand-off stays well inside ay's limit (the notes and header need room too).
+  const fits = rawLen <= DIGEST_RAW_BUDGET && head.length + rawLen <= SEND_MAX_CHARS - 240;
+  return d.lines.length > 1 && fits ? [head, ...raw].join("\n") : head;
+}
+
+/** The one mark of a line, as `lane` sees it. */
+export function lineMark(lane: RouteLane, l: Line): string {
+  if (l.digest) return digestMark(lane, l.digest);
+  if (l.etaLane === lane) return STATE_TREE_MARK;
+  if (l.kind === "agent") return agentMark(l.sender);
+  if (l.kind === "system") return SYSTEM_MARK;
+  if (testText(l) !== null) return TEST_MARK;
+  const to = addressee(lane, l.text);
+  const mark =
+    to.to === "mine"
+      ? to.all
+        ? ALL_MARK
+        : MINE_MARK
+      : to.to === "other"
+        ? otherMark(to.names)
+        : NONE_MARK;
+  return l.voice === "unknown" ? `${mark}${UNSURE_MARK}` : mark;
 }
 
 /** The skill every lane's agent reads once; after that the hand-offs stay short. */
 export const HANDOFF_SKILL = ".agents/skills/lane-listen/SKILL.md";
 
-/**
- * One owner line as a bullet of a brief hand-off: the id to answer with, "@你"
- * when he said this lane's name (lane-route.ts), then his words (owner,
- * 2026-11-14: every short line used to arrive as its own long message with the
- * whole instruction block; the instructions now live in HANDOFF_SKILL).
- */
+/** One line as a bullet of a hand-off: `- <id> <mark> <text>`. */
 export function briefBullet(lane: RouteLane, l: Line): string {
-  if (l.etaLane === lane) return `- (state tree) ${l.text}`;
-  if (l.kind === "agent") return `- (id:${l.id}) ${agentMark(l.sender)}${l.text}`;
-  if (l.kind === "system") return `- (id:${l.id}) ${SYSTEM_MARK}${l.text}`;
-  const test = testText(l);
-  if (test !== null) return `- (id:${l.id}) [lane-test] ${test}`;
-  const to = addressee(lane, l.text);
-  const mark = to.to === "mine" ? " @你" : to.to === "other" ? ` ${otherMark(to.names)}` : "";
-  const unsure = l.voice === "unknown" ? "（声纹未定）" : "";
-  return `- (id:${l.id})${mark}${unsure} ${l.text}`;
-}
-
-/** The notes a batch carries once each: OTHER_NOTE when a line names another lane, NONE_NOTE when one names nobody. */
-export function batchNotes(lane: RouteLane, lines: readonly Line[]): string[] {
-  const kinds = new Set(
-    lines
-      .filter((l) => l.etaLane !== lane && !l.kind && testText(l) === null)
-      .map((l) => addressee(lane, l.text).to),
-  );
-  return [
-    ...(kinds.has("other") ? [OTHER_NOTE] : []),
-    ...(kinds.has("none") ? [NONE_NOTE] : []),
-    ...(lines.some((l) => l.kind && l.etaLane !== lane) ? [FYI_NOTE] : []),
-  ];
+  if (l.digest) return digestBullet(lane, l as Line & { digest: Digest });
+  return `- ${l.id} ${lineMark(lane, l)} ${testText(l) ?? l.text}`;
 }
 
 /**
- * A brief hand-off for one or more lines (several when the agent was busy and
- * they waited): a header with the lane and the newest line's time, one bullet
- * per line, and — only the first time in this listener's life — where the
- * rules are. ~2 lines per message instead of ~8.
+ * The notes a batch carries once each: STATE_TREE_NOTE when it holds a state-tree
+ * line for this lane; with a digest, what to do with it (the chat lane's note or a
+ * named lane's) and where the raw lines are.
+ */
+export function batchNotes(lane: RouteLane, lines: readonly Line[]): string[] {
+  const out = lines.some((l) => l.etaLane === lane) ? [STATE_TREE_NOTE] : [];
+  if (lines.some((l) => l.digest))
+    out.push(routeKey(lane) === "chat" ? DIGEST_CHAT_NOTE : DIGEST_NAMED_NOTE, digestRawNote(lane));
+  return out;
+}
+
+/**
+ * A hand-off for one or more lines (several when the agent was busy and they
+ * waited): a header with the lane and the newest line's time, one bullet per
+ * line, and — only the first time in this listener's life — the rule and
+ * where the rules are (firstLines).
  */
 export function handoffBrief(
   lane: RouteLane,
   lines: readonly Line[],
   repo: string,
   first: boolean,
+  o: UnnamedOpts = {},
 ): string {
   const at = ownerAt(lines.at(-1)?.at);
-  // Only agents' and system lines (--everyone): not his words, so not "owner →".
-  const from = lines.some((l) => !l.kind) ? "owner" : "chat";
+  // Only agents' and system lines (--everyone, --system): not his words, so not "owner →".
+  const from = lines.some((l) => !l.kind && l.etaLane !== lane)
+    ? "owner"
+    : lines.every((l) => l.etaLane === lane)
+      ? "state tree"
+      : "chat";
   const out = [
     `【${from} → ${lane}】${at}`,
-    ...batchNotes(lane, lines),
     ...lines.map((l) => briefBullet(lane, l)),
+    ...batchNotes(lane, lines),
   ];
-  if (first) out.push(...firstLines(lane, repo));
+  if (first) out.push(...firstLines(lane, repo, o));
   return out.join("\n");
 }
 
-/** What only the first message of a listener's (or a woken reader's) life carries: the rule, and where the rules are. */
-export const firstLines = (lane: RouteLane, repo: string) => [
-  NO_CROSS_RULE,
-  `规则只读这一次：${join(repo, HANDOFF_SKILL)}（回复：bun ${join(repo, "scripts", "dev", "lianki-dev.ts")} reply --as ${lane} --id <id> "…"）`,
+/** One line as its own hand-off (the same short form as a batch of one). */
+export const handoff = (lane: RouteLane, l: Line, repo: string, o: UnnamedOpts = {}) =>
+  handoffBrief(lane, [l], repo, false, o);
+
+/** What only the first message of a listener's (or a woken reader's) life carries: the rule, and the skill path + reply command. */
+export const firstLines = (lane: RouteLane, repo: string, o: UnnamedOpts = {}) => [
+  o.answerUnnamed ? ANSWER_UNNAMED_RULE : NO_CROSS_RULE,
+  `规则读一次：${join(repo, HANDOFF_SKILL)}；回复：bun ${join(repo, "scripts", "dev", "lianki-dev.ts")} reply --as ${lane} --id <id> "…"`,
 ];
 
 /** How often a busy agent is looked at while lines wait for it. */
@@ -426,17 +553,30 @@ export type InterruptOnTimeout = {
  */
 export const urgentLine = (lane: RouteLane, l: Line) => {
   if (l.etaLane === lane) return true;
+  // A digest has waited its pause already, and goes only where it is meant to be answered.
+  if (l.digest) return true;
   // An agent's or a system line never breaks in: FYI, whatever names it holds.
   if (l.kind) return false;
   return addressee(lane, l.text).to === "mine";
 };
 /** The body `ay send` still accepts: its own 1024 limit minus its ~150-char wrapper, with room for the header and the skill line. */
 export const SEND_MAX_CHARS = 800;
-/** A batch cut into parts whose bullets (and their batch notes) stay under SEND_MAX_CHARS; one bullet too long on its own is cut with "…". */
+
+/** A failed/off/stale recheck drops only the optional notice, never an original user line. */
+export function refreshAdvisoryLines(lines: Line[], snapshot: unknown): Line[] {
+  return lines.flatMap((line) => {
+    if (!line.advisory) return [line];
+    const { advisory, ...plain } = line;
+    const c = currentPartnerCoordination(advisory.message, snapshot);
+    return c ? [{ ...plain, text: coordinationNote(c).trimStart() + "\n" + advisory.text }] : [];
+  });
+}
+/** A batch cut into parts whose bullets (and their batch note) stay under SEND_MAX_CHARS (`_o` is kept for callers; the text no longer depends on it); one bullet too long on its own is cut with "…". */
 export function chunkLines(
   lane: RouteLane,
   lines: readonly Line[],
   max = SEND_MAX_CHARS,
+  _o: UnnamedOpts = {},
 ): Line[][] {
   const parts: Line[][] = [];
   let cur: Line[] = [];
@@ -463,12 +603,16 @@ export function chunkLines(
   return parts;
 }
 export function makeDeliverer(
-  o: { lane: RouteLane; repo: string },
+  o: { lane: RouteLane; repo: string } & UnnamedOpts,
   send: (body: string, interrupt: boolean) => Promise<SendResult>,
   busy: () => Promise<boolean>,
   log: (v: Record<string, unknown>) => void = () => {},
   recheckMs = BUSY_RECHECK_MS,
-  debounceMs = DEFAULT_DEBOUNCE_MS,
+  /** After each hand-over: its lines, and whether `ay send` took them (0 or 4). */
+  sent: (lines: Line[], ok: boolean) => void = () => {},
+  prepare?: (lines: Line[]) => Promise<Line[]>,
+  discarded: (lines: Line[]) => void = () => {},
+  debounceMs = 0,
   interruptOnTimeout?: InterruptOnTimeout,
 ) {
   const pending: Line[] = [];
@@ -509,6 +653,99 @@ export function makeDeliverer(
     clearTimeout(timer);
     timer = undefined;
   };
+  let advisoryTail = Promise.resolve();
+  let advisoryPending = 0;
+  const sendParts = async (lines: Line[], interrupt: boolean, recheckAdvisory = false) => {
+    let code: number | undefined;
+    const room = SEND_MAX_CHARS - (first ? firstLines(o.lane, o.repo, o).join("\n").length + 1 : 0);
+    const unnamed = { answerUnnamed: o.answerUnnamed };
+    // An advisory is one independently rechecked notice. Keep its full source
+    // until that check finishes; only the final displayed text is truncated.
+    const parts = recheckAdvisory
+      ? lines.map((line) => [line])
+      : chunkLines(o.lane, lines, room, unnamed);
+    for (const part of parts) {
+      let ready = part;
+      if (recheckAdvisory && prepare) {
+        // Each part waits locally. A previous AY hand-over can itself take
+        // time, or start a new turn: never reuse its earlier flag/history read.
+        for (;;) {
+          while (await busy()) await new Promise<void>((r) => setTimeout(r, recheckMs));
+          try {
+            ready = await prepare(part);
+          } catch {
+            ready = refreshAdvisoryLines(part, undefined);
+          }
+          // prepare refreshes this notice, never authorizes unrelated lines.
+          const updated = ready.find((line) => line.id === part[0]?.id);
+          ready = updated ? [updated] : [];
+          if (!ready.length || !(await busy())) break;
+        }
+        const kept = new Set(ready.map((l) => l.id));
+        const skipped = part.filter((l) => !kept.has(l.id));
+        if (skipped.length) {
+          log({ type: "advisory-skipped", lane: o.lane, ids: skipped.map((l) => l.id) });
+          discarded(skipped);
+        }
+        if (!ready.length) continue;
+        // Budget the actual envelope too (header, bullet, rule lines), after
+        // refresh rebuilt the full text. One notice is one transport part.
+        const line = ready[0]!;
+        const overhead = handoffBrief(
+          o.lane,
+          [{ ...line, text: "" }],
+          o.repo,
+          first,
+          unnamed,
+        ).length;
+        const available = SEND_MAX_CHARS - overhead;
+        if (available < 1) {
+          log({ type: "advisory-skipped", lane: o.lane, ids: [line.id], reason: "header-budget" });
+          discarded(ready);
+          continue;
+        }
+        if (line.text.length > available)
+          ready = [{ ...line, text: line.text.slice(0, available - 1) + "…" }];
+      }
+      const withRules = first;
+      // Reserve the first header before yielding: a raw send may run while
+      // the independent advisory queue is finishing its live read.
+      first = false;
+      try {
+        const res = await send(handoffBrief(o.lane, ready, o.repo, withRules, unnamed), interrupt);
+        code = typeof res === "number" ? res : res.code;
+        if (interrupt && (code === 0 || code === 4))
+          scheduleRelease(
+            typeof res === "number" ? undefined : res.target,
+            ready.map((l) => l.id),
+          );
+      } catch {
+        code = 1;
+      }
+      log({ type: "delivered", lane: o.lane, ids: ready.map((l) => l.id), interrupt, ay: code });
+      const ok = code === 0 || code === 4;
+      if (!ok) log({ type: "lost", lane: o.lane, ids: ready.map((l) => l.id), ay: code });
+      sent(ready, ok);
+    }
+    return code;
+  };
+  const queueAdvisories = (group: Line[]) => {
+    if (!group.length || !prepare) return;
+    advisoryPending += group.length;
+    advisoryTail = advisoryTail
+      .then(async () => {
+        await sendParts(group, false, true);
+      })
+      .catch(() => {
+        // Keep failed work held for normal recovery. Do not turn an optional
+        // notification failure into an unhandled live-stream rejection.
+        log({ type: "lost", lane: o.lane, ids: group.map((l) => l.id), ay: 1 });
+        sent(group, false);
+      })
+      .finally(() => {
+        advisoryPending -= group.length;
+      });
+  };
   const flush = async (interrupt = false): Promise<number | undefined> => {
     clearTimer();
     if (!pending.length) return undefined;
@@ -522,22 +759,14 @@ export function makeDeliverer(
       return undefined;
     }
     const batch = pending.splice(0, pending.length);
-    // `ay send` refuses a message over 1024 characters (its wrapper takes ~150),
-    // and a refused batch was simply lost (2026-11-14 23:xx, four of coco's).
-    // So a long batch goes as several messages, each under SEND_MAX_CHARS.
-    let code: number | undefined;
-    // The first message also carries firstLines: its parts leave room for them.
-    const room = SEND_MAX_CHARS - (first ? firstLines(o.lane, o.repo).join("\n").length + 1 : 0);
-    for (const part of chunkLines(o.lane, batch, room)) {
-      const res = await send(handoffBrief(o.lane, part, o.repo, first), interrupt);
-      code = typeof res === "number" ? res : res.code;
-      first = false;
-      const ids = part.map((l) => l.id);
-      log({ type: "delivered", lane: o.lane, ids, interrupt, ay: code });
-      if (code !== 0 && code !== 4) log({ type: "lost", lane: o.lane, ids, ay: code });
-      // Only an urgent hand-off may break in later; a lost one has nothing to release.
-      else if (interrupt) scheduleRelease(typeof res === "number" ? undefined : res.target, ids);
-    }
+    if (!prepare) return sendParts(batch, interrupt);
+    const code = await sendParts(
+      batch.filter((l) => !l.advisory),
+      interrupt,
+    );
+    // Never await this chain from add/handle: a notice arriving before the next
+    // raw line must not hold the serial stdout reader for its network timeout.
+    queueAdvisories(batch.filter((l) => l.advisory));
     return code;
   };
   return {
@@ -552,7 +781,8 @@ export function makeDeliverer(
       }, debounceMs);
       return undefined;
     },
-    pending: () => pending.length,
+    pending: () => pending.length + advisoryPending,
+    settled: () => advisoryTail,
     /** An interrupt check is waiting for its timeout. */
     releasePending: () => releases.size > 0,
   };
@@ -624,6 +854,16 @@ export function sameSession(rows: readonly AyRow[], t: SendTarget): boolean {
   return sessionOf(r) === t.session;
 }
 
+/**
+ * The ay codes to try for one hand-off, in order. An urgent line breaks into the
+ * turn with alt-m, but an ay without that key (v1.303, 2026-11-16 00:16 JST)
+ * refuses the whole send and the line was lost: plain Enter follows it.
+ */
+export const sendCodes = (interrupt: boolean): string[] =>
+  interrupt ? ["alt-m", "enter"] : ["enter"];
+/** ay refused the key itself (not the target): try the next code. */
+export const unknownCode = (stderr: string) => /unknown key\/code/i.test(stderr);
+
 export const RECONNECT_RESET_MS = 60_000;
 
 /**
@@ -640,4 +880,310 @@ export function reconnectWait(
 ): { wait: number; next: number } {
   const wait = ranMs >= RECONNECT_RESET_MS ? 1_000 : backoff;
   return { wait, next: Math.min(wait * 2, code === 5 ? 600_000 : 60_000) };
+}
+
+// ── Delivered cursor and read receipts (docs/lane-listen.md "Read receipts") ──
+
+const validSeq = (v: unknown): v is number =>
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+
+/** Where a lane keeps its delivered cursor: the last seq of the owner's thread it is done with. */
+export const laneCursorPath = (lane: string, env?: Record<string, string | undefined>) =>
+  join(laneTokenDir(env), `${lane}.seq`);
+
+/** The saved cursor, or null when there is none yet (a first run starts from the live stream). */
+export function readCursor(lane: string, env?: Record<string, string | undefined>): number | null {
+  try {
+    const text = readFileSync(laneCursorPath(lane, env), "utf8").trim();
+    if (!/^\d+$/.test(text)) return null;
+    const n = Number(text);
+    return validSeq(n) ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Atomic replacement: a crash cannot truncate the last durable checkpoint. */
+export function writeCursor(
+  lane: string,
+  seq: number,
+  env?: Record<string, string | undefined>,
+): boolean {
+  if (!validSeq(seq)) return false;
+  let temporary: string | undefined;
+  try {
+    mkdirSync(laneTokenDir(env), { recursive: true, mode: 0o700 });
+    const path = laneCursorPath(lane, env);
+    // A delayed checkpoint must not replace a newer one already saved.
+    const previous = readCursor(lane, env);
+    if (previous !== null && previous >= seq) return true;
+    temporary = `${path}.${process.pid}.${crypto.randomUUID()}.tmp`;
+    writeFileSync(temporary, `${seq}\n`, { mode: 0o600, flag: "wx" });
+    renameSync(temporary, path);
+    temporary = undefined;
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (temporary)
+      try {
+        unlinkSync(temporary);
+      } catch {}
+  }
+}
+
+/** Only successful durable writes advance the cached checkpoint; a failure can retry. */
+export function makeCursorCheckpoint(start: number | null, write: (seq: number) => boolean) {
+  let saved = start;
+  return (seq: number): boolean => {
+    if (!validSeq(seq)) return false;
+    if (saved !== null && seq <= saved) return true;
+    if (!write(seq)) return false;
+    saved = seq;
+    return true;
+  };
+}
+
+/** A restored checkpoint also gates live replay, not just catch-up API reads. */
+export function makeLineAdmission(deliveredThrough: number | null) {
+  const seen = new Set<string>();
+  return {
+    take(line: Pick<Line, "id" | "seq">): boolean {
+      if (deliveredThrough !== null && validSeq(line.seq) && line.seq <= deliveredThrough)
+        return false;
+      if (seen.has(line.id)) return false;
+      seen.add(line.id);
+      return true;
+    },
+    /** A failed hand-over stays held and may be retried by recovery. */
+    retry(ids: readonly string[]) {
+      for (const id of ids) seen.delete(id);
+    },
+  };
+}
+
+/**
+ * The delivered cursor. A line is passed (nothing to hand over: another
+ * lane's, history, refused voice) or held until `ay send` took it. The
+ * cursor is the highest seq with nothing held at or below it, so a line
+ * lost in delivery keeps the cursor before it and the next connect's
+ * recovery (`chat read --after-seq`) hands it over again. Seq gaps (lines
+ * the hub never shows) are fine: only held lines stop the cursor.
+ *
+ * The catch-up barrier: while a recovery is pending (bar), the cursor never
+ * moves past where it stood when the recovery began, however far live lines
+ * go, because the lines in between are not yet known to be covered. Only a
+ * recovery that read through its snapshot of the hub's head lifts it.
+ */
+export function makeSeqCursor(start: number) {
+  let max = start;
+  let floor: number | null = null;
+  const held = new Set<number>();
+  const bump = (s: number) => {
+    if (s > max) max = s;
+  };
+  return {
+    pass(seq: number | undefined) {
+      if (validSeq(seq)) bump(seq);
+    },
+    hold(seq: number | undefined) {
+      if (!validSeq(seq) || seq <= start) return;
+      held.add(seq);
+      bump(seq);
+    },
+    /** Handed over: no longer holds the cursor. */
+    release(seqs: readonly (number | undefined)[]) {
+      for (const s of seqs) if (validSeq(s)) held.delete(s);
+    },
+    /** A recovery starts: hold the cursor where it is (or lower, if one is already pending). */
+    bar(): number {
+      const v = this.value();
+      floor = floor === null ? v : Math.min(floor, v);
+      return floor;
+    },
+    /** The recovery covered everything up to the hub's head as it was: the cursor may move again. */
+    lift() {
+      floor = null;
+    },
+    barred: () => floor !== null,
+    value(): number {
+      let v = max;
+      for (const s of held) if (s - 1 < v) v = s - 1;
+      return floor === null ? v : Math.min(v, floor);
+    },
+  };
+}
+export type SeqCursor = ReturnType<typeof makeSeqCursor>;
+
+/**
+ * The read receipt to post after a hand-over: through the newest line the
+ * agent was handed, never past a line still held (the cursor). Null: no
+ * receipt (nothing with a seq, or not past the last one posted).
+ */
+export function receiptAfter(
+  delivered: readonly (number | undefined)[],
+  cursor: number,
+  last: number,
+): number | null {
+  const top = Math.max(-1, ...delivered.filter(validSeq));
+  if (top < 0) return null;
+  const at = Math.min(top, cursor);
+  return at > last ? at : null;
+}
+
+/**
+ * The receipt when a recovery's barrier lifts: receipts held back while it was
+ * pending are owed, so one now through the newest line handed over (never past
+ * the cursor). Null when nothing is owed.
+ */
+export function liftReceipt(lastDelivered: number, cursor: number, last: number): number | null {
+  return receiptAfter(lastDelivered >= 0 ? [lastDelivered] : [], cursor, last);
+}
+
+/**
+ * When to start catching up on a connection: at the listener's "ready" event
+ * (the socket is subscribed, so nothing falls between the recovery's snapshot
+ * and the live stream), or at its first chat line if no ready came first.
+ * Once per connection.
+ */
+export function catchUpTrigger(start: () => void): (raw: string) => void {
+  let started = false;
+  return (raw) => {
+    if (started) return;
+    let v: { type?: unknown };
+    try {
+      v = JSON.parse(raw) as { type?: unknown };
+    } catch {
+      return;
+    }
+    if (v?.type !== "ready" && v?.type !== "chat") return;
+    started = true;
+    start();
+  };
+}
+
+/**
+ * One receipt in flight at a time; a newer one waits and replaces any older
+ * waiting one, so a burst of lines costs at most two posts.
+ */
+export function makeAcker(post: (seq: number) => Promise<boolean>) {
+  let last = 0;
+  let want = 0;
+  let running: Promise<void> | null = null;
+  const run = async () => {
+    while (want > last) {
+      const s = want;
+      if (await post(s).catch(() => false)) last = Math.max(last, s);
+      else break;
+    }
+    running = null;
+  };
+  return {
+    ack(seq: number) {
+      if (!validSeq(seq) || seq <= last) return running ?? Promise.resolve();
+      want = Math.max(want, seq);
+      running ??= run();
+      return running;
+    },
+    last: () => last,
+  };
+}
+
+/** Recovered lines older than this are passed, not handed over (a stale line answers nothing). */
+export function recoverMaxMs(env: Record<string, string | undefined> = process.env): number {
+  const n = Number(env.LANE_RECOVER_MAX_MIN);
+  return (Number.isFinite(n) && n >= 0 ? n : 120) * 60_000;
+}
+
+/** One page of `lianki chat read --after-seq … --json`: its lines and what it covers. */
+export type RecoveredPage = { lines: string[]; throughSeq: number; headSeq: number };
+
+/**
+ * A read answer as a page, or null when it is not one (a failure, an old hub
+ * with no coverage). Never an empty success: a page says what it covered.
+ */
+export function recoveredPage(stdout: string): RecoveredPage | null {
+  try {
+    const v = JSON.parse(stdout.trim().split("\n").at(-1) ?? "") as {
+      ok?: boolean;
+      data?: { messages?: unknown[]; throughSeq?: unknown; headSeq?: unknown };
+    };
+    const d = v?.data;
+    if (v?.ok !== true || !d || !Array.isArray(d.messages)) return null;
+    if (!validSeq(d.throughSeq) || !validSeq(d.headSeq)) return null;
+    return {
+      lines: d.messages.map((message) => JSON.stringify({ type: "chat", message })),
+      throughSeq: d.throughSeq,
+      headSeq: d.headSeq,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Read everything after `from` up to the hub's head as it was at the first
+ * page (a fixed snapshot: lines after it come live), page by page. Each page
+ * goes to `onPage` before the next is read. True once the snapshot is covered;
+ * false on any failure or a page that does not move forward (then nothing past
+ * `from` counts as covered and the caller retries).
+ */
+export async function recoverRange(
+  from: number,
+  read: (after: number, through?: number) => Promise<RecoveredPage | null>,
+  onPage: (lines: string[]) => Promise<void>,
+  maxPages = 1000,
+): Promise<boolean> {
+  const first = await read(from);
+  if (!first) return false;
+  const head = first.headSeq;
+  await onPage(first.lines);
+  let at = first.throughSeq;
+  for (let n = 1; at < head; n++) {
+    if (n >= maxPages) return false;
+    const page = await read(at, head);
+    if (!page || page.throughSeq <= at) return false;
+    await onPage(page.lines);
+    at = page.throughSeq;
+  }
+  return true;
+}
+
+/**
+ * The recovery loop around recoverRange: it bars the cursor, reads from the
+ * barred point, and lifts the barrier only after full coverage. A failure is
+ * logged and retried with backoff (2 s doubling to 60 s), never taken as done.
+ * A newer run (a reconnect) replaces an older one.
+ */
+export function makeRecovery(d: {
+  cursor: () => SeqCursor | null;
+  read: (after: number, through?: number) => Promise<RecoveredPage | null>;
+  handle: (raw: string) => Promise<void>;
+  covered: () => void;
+  log: (v: Record<string, unknown>) => void;
+  sleep: (ms: number) => Promise<void>;
+}) {
+  let gen = 0;
+  return async function run(): Promise<void> {
+    const c = d.cursor();
+    if (!c) return;
+    const me = ++gen;
+    const from = c.bar();
+    let wait = 2_000;
+    for (;;) {
+      if (me !== gen) return;
+      const ok = await recoverRange(from, d.read, async (lines) => {
+        for (const raw of lines) await d.handle(raw);
+      });
+      if (me !== gen) return;
+      if (ok) {
+        c.lift();
+        d.covered();
+        return;
+      }
+      d.log({ type: "recover-failed", from, retryInMs: wait });
+      await d.sleep(wait);
+      wait = Math.min(wait * 2, 60_000);
+    }
+  };
 }

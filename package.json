@@ -23,10 +23,10 @@
     "qa:partner": "bun scripts/qa/qa-partner-embed.ts",
     "build": "next build --turbopack",
     "start": "next start",
-    "lint": "oxlint --ignore-pattern 'packages/**' && oxfmt --check '**/*.{ts,tsx,js,jsx,mjs,cjs}' '!packages/**' '!.claude/**'",
-    "fix": "oxlint --fix --ignore-pattern 'packages/**' && oxfmt '**/*.{ts,tsx,js,jsx,mjs,cjs}' '!packages/**' '!.claude/**'",
-    "typecheck": "tsgo --noEmit",
-    "prepare": "bunx --bun husky",
+    "lint": "oxlint --ignore-pattern 'packages/**' --ignore-pattern 'vendor/**' && oxfmt --check '**/*.{ts,tsx,js,jsx,mjs,cjs}' '!packages/**' '!vendor/**' '!.claude/**'",
+    "fix": "oxlint --fix --ignore-pattern 'packages/**' --ignore-pattern 'vendor/**' && oxfmt '**/*.{ts,tsx,js,jsx,mjs,cjs}' '!packages/**' '!vendor/**' '!.claude/**'",
+    "typecheck": "bun scripts/typecheck.ts --noEmit",
+    "prepare": "git submodule update --init --depth 1 -- vendor/otoji && bunx --bun husky",
     "test": "playwright test",
     "test:prod": "LIANKI_URL=https://lianki.com playwright test",
     "test:e2e": "bun tests/e2e-offline-sync.spec.mjs",
@@ -34,7 +34,7 @@
     "test:unit": "bun test",
     "test:ext": "(cd packages/ext && bun run build) && bunx playwright test tests/extension.spec.ts",
     "test:sync": "playwright test tests/db-sync-matrix.spec.ts",
-    "build:userscript": "bunx --bun userbuild src/lianki.user.ts --outdir=public --format=iife",
+    "build:userscript": "bun scripts/build-userscript.ts",
     "ship": "bun scripts/ship.ts",
     "scan:secrets": "gitleaks git . --no-banner --redact",
     "dev:userscript": "bunx --bun vite --config vite.config.userscript.ts",
@@ -77,6 +77,7 @@
     "next": "16.4.6",
     "next-intlayer": "^8.2.3",
     "octokit": "^5.0.5",
+    "onnxruntime-web": "1.27.0",
     "openai": "^6.27.0",
     "phpdie": "^1.7.0",
     "rambda": "^11.1.0",
@@ -106,7 +107,6 @@
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
     "@types/sql.js": "^1.4.11",
-    "@typescript/native-preview": "^7.0.0-dev.20260308.1",
     "cloudflared": "^0.7.1",
     "dotenv": "^16.6.1",
     "happy-dom": "^21.0.4",
@@ -123,7 +123,9 @@
     "secretlint": "^11.3.1",
     "storybook": "^10.3.5",
     "tailwindcss": "^4.2.1",
+    "tsrs": "0.25.0-ts7.1.0-beta",
     "typescript": "^5.9.3",
+    "typescript-7": "npm:typescript@7.0.2",
     "vite": "^8.0.0",
     "vite-plugin-monkey": "^8.1.0",
     "wrangler": "4.151.0"
@@ -132,6 +134,7 @@
     "kysely": "0.28.17"
   },
   "patchedDependencies": {
-    "miniflare@5.20261012.0-beta": "patches/miniflare@5.20261012.0-beta.patch"
+    "miniflare@5.20261012.0-beta": "patches/miniflare@5.20261012.0-beta.patch",
+    "mongodb-memory-server-core@11.1.0": "patches/mongodb-memory-server-core@11.1.0.patch"
   }
 }

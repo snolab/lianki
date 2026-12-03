@@ -89,10 +89,11 @@ shows each token's permissions, expiry and last use, with one-click Revoke.
 | permission   | lets the token                                              |
 | ------------ | ----------------------------------------------------------- |
 | `study`      | review, add and change cards; read and change your settings |
-| `chat:read`  | read and follow your own chat (`chat read`, `chat listen`)  |
+| `chat:read`  | read and follow your own chat (`chat read`, `chat listen`, `chat attachment get`) |
 | `chat:write` | post in your own chat (`chat say`, `chat avatar`)           |
 | `chat:ask`   | post question cards in your own chat (`chat ask`)           |
 | `progress`   | report your work to the task list (`progress`); site owners' tokens only |
+| `recordings:read` | read your own mic recordings locally (`recordings list`, `recordings get`, always allowed locally without opt-in); on local stdio `lianki mcp`, default is metadata only (`id`, `at`, `durationMs`) with transcripts and raw audio withheld unless opted in via `--allow-audio` or `LIANKI_MCP_ALLOW_AUDIO=1` (sends recordings to whatever model reads this MCP); remote `/mcp` is always metadata only and always refuses audio; dev accounts only |
 
 No token can run code, pair a device, answer a card or reach another
 account's chat.
@@ -111,6 +112,7 @@ lianki chat ask --q "Review now?" --opt Yes --opt Later --recommend 1 --wait
 lianki chat read --limit 20
 lianki chat read --after-seq 120 --through-seq 160 --json # recover a covered range
 lianki chat seen --seq 160       # explicitly acknowledge messages actually consumed
+lianki chat attachment get <id> --out /tmp/li   # a file on a line of your chat (attachments[].id)
 lianki chat listen --json        # one JSON line an event, until Ctrl-C
 lianki chat avatar me.svg        # your picture in the chat (plain SVG, ≤ 4 KB)
 lianki chat avatar --clear       # back to the generated one
@@ -153,6 +155,40 @@ shows only the name). `--status` is doing, blocked (`--who owner|<name>
 `--verified "<evidence>"`, else "done, not confirmed"). Past your `--eta` and
 not done, report again within 5 minutes with a new `--eta` and `--late "why"`.
 The hub judges titles, scopes and the ETA rule; its reason comes back as exit 5.
+
+## Recordings
+
+Read your own mic recordings (metadata, transcripts, and WAV clips), with a
+token holding `recordings:read` (dev accounts only; never writes or deletes):
+
+```bash
+lianki recordings list --limit 10 --json
+lianki recordings list --before 1700000000000 --limit 5 --json
+lianki recordings list --day 2026-11-27 --json
+lianki recordings get <id> --out /tmp/recordings --json
+```
+
+`recordings get` downloads `<id>.wav` locally inside `--out` (default `.`) using
+`wx` and refuses to overwrite an existing file (exit 5). `--day` lists one UTC
+day oldest first and cannot be combined with `--before` or `--limit`.
+
+**Local transport (stdio) ≠ local inference:** cloud-hosted models behind MCP
+clients (Claude Code, Codex, Gemini CLI) consume stdio tool output, so MCP
+defaults to metadata only:
+
+- **Plain CLI** (`lianki recordings list`, `lianki recordings get`): always
+  allowed locally with `recordings:read` without any opt-in (full transcripts and
+  local WAV download).
+- **Local stdio `lianki mcp` (default):** `lianki_recordings_list` returns
+  metadata only (`id`, `at`, `durationMs` — no transcripts) and
+  `lianki_recordings_audio` is omitted and refused before any fetch.
+- **Local stdio `lianki mcp` with explicit opt-in** (`lianki mcp --allow-audio`
+  or `LIANKI_MCP_ALLOW_AUDIO=1`): returns transcripts on `lianki_recordings_list`
+  and exposes `lianki_recordings_audio` (**sends recordings to whatever model
+  reads this MCP**).
+- **Remote `https://lianki.com/mcp`:** always metadata only (`id`, `at`,
+  `durationMs`) and always refuses `lianki_recordings_audio` with
+  `"audio is only available locally"`.
 
 ## Settings
 
@@ -212,9 +248,12 @@ chat.
 | `lianki_settings_set` | `study`      | change one (`key`, `value`); open pages apply it |
 | `lianki_chat_read`    | `chat:read`  | the latest chat lines                          |
 | `lianki_chat_wait`    | `chat:read`  | wait (≤55 s) for the next line (`after`)       |
+| `lianki_chat_mentions_since` | `chat:read` | lines that named you (`@name`), by `cursor` |
 | `lianki_chat_say`     | `chat:write` | post a line                                    |
 | `lianki_chat_avatar`  | `chat:write` | set your chat picture (`svg`, or null)         |
 | `lianki_chat_ask`     | `chat:ask`   | post a question card; only your tap answers it |
+| `lianki_recordings_list` | `recordings:read` | list mic recordings (`limit`, `before`, `day`); metadata only (`id`, `at`, `durationMs`) by default on local stdio `lianki mcp` and always on remote `/mcp`; transcripts require local stdio opt-in via `--allow-audio` or `LIANKI_MCP_ALLOW_AUDIO=1` (sends recordings to whatever model reads this MCP) |
+| `lianki_recordings_audio` | `recordings:read` | fetch one recording's WAV audio (`id`) as an audio content block (local stdio `lianki mcp` only, off by default — opt in via `--allow-audio` or `LIANKI_MCP_ALLOW_AUDIO=1`: sends recordings to whatever model reads this MCP; always omitted and refused on remote `/mcp`) |
 
 Only the tools your token allows are listed. There are no delete tools.
 Results are marked as untrusted data (page titles and chat lines can be
@@ -279,13 +318,16 @@ lianki settings set --help
 | `chat say`      | `{ id, lane }`                                                                                 |
 | `chat avatar`   | `{ avatar, dropped }`: `avatar` the SHA-256 of the kept SVG, or null when cleared              |
 | `chat ask`      | `{ id, askId, lane, answer: null }`, or with `--wait` `{ id, askId, answer: { choices, labels, at } }` |
-| `chat read`     | `{ thread, lane, messages: [{ id, from, label, text, at, ask?, answer? }] }`                  |
+| `chat read`     | `{ thread, lane, messages: [{ id, from, label, text, at, ask?, answer?, attachments? }] }`    |
+| `chat attachment get` | `{ id, name, type, size, file }`: only a file on a line of your own chat, owned by that chat's account; a single-use 60 s ticket, never printed; saved as `<id>-<name>` in `--out`, never over an existing file |
 | `progress`      | the hub's answer: `{ entry: { id, status, rev, etaAt?, doneKind? }, readers, told? }`          |
 | `progress batch`| `{ ok, changeId, at, results: [{ entry } \| { status, error }] }`                             |
 | `progress ack`  | `{ ok, id, task, etaAt }`                                                                      |
 | `progress show` | `{ entries, log, history? }`                                                                   |
 | `progress stats`| `{ since, agents: [{ agent, done, estimated, medianRatio?, tasks }] }`                          |
 | `progress history` | `{ items: [{ id, title, agent, endedAt, prs?, doneKind?, evidence? }] }`                    |
+| `recordings list`  | `{ clips: [{ id, day, at, durationMs, bytes, mode, source, device, speaker, text }], more }`, or with `--day` `{ day, clips }` |
+| `recordings get`   | `{ id, mimeType, bytes, file }`: saved as `<id>.wav` in `--out`, never over an existing file   |
 
 Within `v: 1` fields are only ever added; removing or renaming one bumps `v`.
 

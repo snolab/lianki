@@ -26,6 +26,7 @@ import {
   parseScopes,
   revokeAllTokens,
   revokeToken,
+  renameToken,
   cleanTokenName,
   type ScopeId,
 } from "@/lib/api-tokens";
@@ -164,6 +165,55 @@ function hubSetup(extraRpc: Record<string, any> = {}) {
 }
 
 describe("tokens: permissions as data, expiry required, one account", () => {
+  it("a read strips old advisory metadata when the shared switch is off, keeping the raw messages", async () => {
+    let standard = true;
+    const h = hubSetup({
+      flag: async (key: string) =>
+        key === "partner.standard-flow" ? standard : key === "partner.ai-reply",
+      partnerReply: async () => ({ ok: false, error: "off" }),
+    });
+    const token = await mint(OWNER, "reader", ["chat:read"]);
+    await h.hub["post"]({
+      id: "raw",
+      thread: "owner",
+      from: "owner",
+      text: "check this",
+      at: t,
+      label: "test",
+    });
+    await h.hub["post"]({
+      id: "reply",
+      thread: "owner",
+      from: "agent",
+      text: "context",
+      at: t + 1,
+      label: "Learning Partner AI",
+      coordination: {
+        v: 1,
+        state: "answered",
+        from: "owner",
+        sources: [{ id: "raw", text: "check this" }],
+        summary: "check this",
+        targets: [],
+      },
+    });
+    const on = await h.http(token.token, { op: "read" });
+    expect(on.body.partnerStandardFlow).toBe(true);
+    expect((on.body.messages as any[]).find((m) => m.id === "reply").coordination).toBeDefined();
+    standard = false;
+    const off = await h.http(token.token, { op: "read" });
+    expect(off.body.partnerStandardFlow).toBe(false);
+    expect((off.body.messages as any[]).map((m) => m.text)).toEqual(["check this", "context"]);
+    expect((off.body.messages as any[]).find((m) => m.id === "reply").coordination).toBeUndefined();
+    // Storage is unchanged; turning the switch back on is an actual fresh read.
+    standard = true;
+    expect(
+      ((await h.http(token.token, { op: "read" })).body.messages as any[]).find(
+        (m) => m.id === "reply",
+      ).coordination,
+    ).toBeDefined();
+  });
+
   it("prepare requires read and write, and binds payer to the authenticated account", async () => {
     const calls: any[] = [];
     const h = hubSetup({
@@ -349,6 +399,27 @@ describe("the hub: a named MCP client reaches the audit log", () => {
 });
 
 describe("the hub: own thread only", () => {
+  it("uses a renamed token for future HTTP and existing socket lines without rewriting history", async () => {
+    const h = hubSetup();
+    const made = await mint(ALICE, "Fixture before");
+    const view = await h.page({ userId: ALICE.userId, email: ALICE.email, owner: false });
+    const socket = await h.listen(made.token);
+    expect((await h.http(made.token, { op: "say", text: "first" })).status).toBe(200);
+    const original = structuredClone(view.of("chat").at(-1)!.message);
+    await renameToken(db(), ALICE, made.id, "Fixture after");
+    expect((await h.http(made.token, { op: "say", text: "second" })).status).toBe(200);
+    expect(view.of("chat").at(-1)!.message).toMatchObject({
+      label: "Fixture after",
+      text: "【Fixture after】second",
+    });
+    await h.msg(socket, { type: "say", text: "third" });
+    expect(view.of("chat").at(-1)!.message).toMatchObject({
+      label: "Fixture after",
+      text: "【Fixture after】third",
+    });
+    expect(view.of("chat")[0]!.message).toEqual(original);
+  });
+
   it("friend voice source comes only from the authenticated page's validated chat message", async () => {
     const h = hubSetup();
     const token = await mint(ALICE, "reader");

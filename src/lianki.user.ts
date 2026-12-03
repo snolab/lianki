@@ -8,11 +8,13 @@
 // @grant       GM_xmlhttpRequest
 // @grant       GM_setValue
 // @grant       GM_getValue
+// @grant       GM_addValueChangeListener
+// @grant       GM_removeValueChangeListener
 // @grant       GM_deleteValue
 // @grant       GM_info
 // @grant       unsafeWindow
 // @grant       GM_registerMenuCommand
-// @version     2.24.34
+// @version     2.24.89
 // @author      lianki.com
 // @description LiCards by Lianki: turn any web page into a spaced-repetition card and review it right on the page (Alt+F). Offline-first with IndexedDB sync. Press , or . (or media keys) to control video speed with difficulty markers.
 // @description:zh    链卡（Lianki）：把任意网页变成间隔重复卡片，直接在网页上复习（Alt+F）。离线优先，IndexedDB 同步。按 , 或 .（或媒体键）调节视频速度，并标记难度。
@@ -53,8 +55,14 @@ import { heatmapBuckets, rateColor, videoDifficulty } from "@lianki/core/difficu
 import { dueWindow, isProvablyDeleted } from "@lianki/core/duePrune";
 import { activeTitleRules, cleanTitle } from "@lianki/core/titleClean";
 import { startGdocStream } from "./gdoc-stream";
+import { publishUserscriptVersion } from "../lib/userscript-install";
+import { startPortableLi } from "./portable-li";
+import { pageChatHttpClient } from "./page-chat-http-client";
+import { pageChatFetch } from "./page-chat-fetch";
+import { portableUiBundled } from "./portable-ui-loader";
+import portableWindow, { portableChatStrings } from "./portable-window";
 import { mirrorPartnerSwitch, startPartner } from "./partner";
-import { mirrorPillChatFlag, pillChat } from "./pill-chat";
+import { pillChat, watchPillChatFlag } from "./pill-chat";
 import { fillUs, friendlyError, userscriptStrings } from "./userscript-strings";
 
 /** The userscript's own strings in the browser's language (userscript-strings.ts). */
@@ -67,6 +75,19 @@ import {
 } from "../lib/review-filters";
 
 declare const GM_xmlhttpRequest: Function;
+declare const GM_addValueChangeListener:
+  | undefined
+  | ((key: string, fn: (...args: unknown[]) => void) => number);
+declare const GM_removeValueChangeListener: undefined | ((id: number) => void);
+const portableWatch = (key: string, changed: () => void) => {
+  if (
+    typeof GM_addValueChangeListener !== "function" ||
+    typeof GM_removeValueChangeListener !== "function"
+  )
+    return () => {};
+  const id = GM_addValueChangeListener(key, changed);
+  return () => GM_removeValueChangeListener?.(id);
+};
 declare const GM_setValue: (key: string, value: any) => void;
 declare const GM_getValue: (key: string, defaultValue?: any) => any;
 declare const GM_deleteValue: (key: string) => void;
@@ -892,6 +913,11 @@ class LocalFSRS {
 function main() {
   // Set global marker so web UI knows userscript is installed
   window.LIANKI_USERSCRIPT_INSTALLED = true;
+  const clearPresence = publishUserscriptVersion(
+    document.documentElement,
+    location.origin,
+    GM_info?.script?.version,
+  );
 
   // ── Origin ─────────────────────────────────────────────────────────────────
   // Auto-detected from @downloadURL.
@@ -969,19 +995,33 @@ function main() {
   ) {
     // This browser's debug-mode switch is the partner's opt-in on other sites.
     mirrorPartnerSwitch(localStorage, GM_setValue);
-    // Li chat from the pill (docs/userscript-li-chat.md): this account's flag, kept for other sites.
-    void mirrorPillChatFlag({
+    // Li chat from the pill (docs/userscript-li-chat.md): this account's flag, kept for
+    // other sites; read again when the tab is back in view or /dev/flags changes it.
+    const unwatchPillChat = watchPillChatFlag({
       origin: ORIGIN,
       gmFetch,
       getValue: GM_getValue,
       setValue: GM_setValue,
-    }).catch(() => {});
+    });
     // This device's review filters, read on other sites (lib/review-filters.ts).
     const mirrorFilters = () => mirrorReviewFilters(localStorage, GM_setValue);
     mirrorFilters();
     window.addEventListener(REVIEW_FILTERS_EVENT, mirrorFilters);
     setTimeout(() => syncToSiteDB(), 500);
-    return () => {};
+    const portable = startPortableLi({
+      gm: { getValue: GM_getValue, setValue: GM_setValue },
+      doc: document,
+      win: window,
+      origin: ORIGIN,
+      hostOrigin: location.origin,
+      top: window.self === window.top,
+      call: pageChatHttpClient(ORIGIN, location.origin, GM_xmlhttpRequest as never),
+      watch: portableWatch,
+    });
+    return () => {
+      unwatchPillChat();
+      portable.destroy();
+    };
   }
 
   const ac = new AbortController();
@@ -1077,7 +1117,22 @@ function main() {
   // Li chat from the pill (docs/userscript-li-chat.md): flag-gated, asks per site first.
   const liChat = pillChat({
     origin: ORIGIN,
+    chatRequest: GM_xmlhttpRequest as never,
+    // 随身Li's chat window where the lianki.com frame is refused: the main site's
+    // DebugChat bundled into this script (no fetch, no eval), run only when it opens.
+    portableUi: portableUiBundled({
+      factory: portableWindow,
+      chatStrings: portableChatStrings,
+      site: location.origin,
+      getValue: GM_getValue,
+      setValue: GM_setValue,
+      deleteValue: GM_deleteValue,
+      report: (what, detail) => console.debug(`[Lianki] ${what}: ${detail}`),
+    }),
+    watch: portableWatch,
+    signal,
     gmFetch,
+    pageFetch: pageChatFetch(ORIGIN, location.origin, GM_xmlhttpRequest as never),
     getValue: GM_getValue,
     setValue: GM_setValue,
     info: GM_info,
@@ -1382,6 +1437,7 @@ function main() {
 
   // ── UI: combined FAB + speed controls ─────────────────────────────────────
   function createUI() {
+    const uiRoot = document.body ?? document.documentElement;
     const container = document.createElement("div");
     Object.assign(container.style, {
       position: "fixed",
@@ -1567,7 +1623,7 @@ function main() {
 
     // Watch for video elements being added/removed
     videoObserver = new MutationObserver(updateVideoButtonVisibility);
-    videoObserver.observe(document.body, {
+    videoObserver.observe(uiRoot, {
       childList: true,
       subtree: true,
     });
@@ -1718,7 +1774,7 @@ function main() {
       document.addEventListener("mouseup", onUp);
     });
 
-    document.body.appendChild(container);
+    uiRoot.appendChild(container);
     // Load saved position after mount so getBoundingClientRect gives real width
     try {
       const saved = JSON.parse(GM_getValue("lianki_pos", "null"));
@@ -2947,6 +3003,14 @@ function main() {
   // Set once the server proves it has no /api/fsrs/watch route; stops a 30 s
   // retry loop against a deployment that predates the feature.
   let watchSyncUnavailable = false;
+  // Set on a 401/403: signed out (or the token lost its scope). Each retry is a
+  // request the Worker has to authenticate and refuse, and a signed-out tab
+  // repeated it every 30 s forever. Stand down until the next page load — there
+  // is no in-page sign-in signal to listen for. Nothing is dropped: the time is
+  // already persisted as dirty, and the next page load drains it once the user
+  // has signed in (a single transient 401 costs one page load of delay, no data).
+  let watchSyncSignedOut = false;
+  const isWatchAuthRefusal = (err) => err?.status === 401 || err?.status === 403;
   let watchAcc = null;
   let watchSavedAt = 0;
 
@@ -2989,7 +3053,7 @@ function main() {
   }
 
   async function flushWatch(acc = watchAcc) {
-    if (watchSyncUnavailable || !acc?.dirty) return;
+    if (watchSyncUnavailable || watchSyncSignedOut || !acc?.dirty) return;
     persistWatch(acc, true);
     if (acc.wall < WATCH_MIN_SYNC_S) return; // too incidental to be worth a row
     const stats = watchSnapshot(acc);
@@ -3017,14 +3081,15 @@ function main() {
         );
         return;
       }
-      // Stay dirty; the 30 s loop and the next page load both retry.
+      if (isWatchAuthRefusal(err)) watchSyncSignedOut = true;
+      // Stay dirty; the 30 s loop (unless signed out) and the next page load retry.
       logFail("watch", `watch-time sync for ${acc.url}`, err);
     }
   }
 
   /** Retry URLs whose tab closed before they synced. A few per tick, oldest first. */
   async function flushPendingWatch(max = 3) {
-    if (watchSyncUnavailable) return;
+    if (watchSyncUnavailable || watchSyncSignedOut) return;
     for (const url of watchDirtyList()
       .filter((u) => u !== watchAcc?.url)
       .slice(0, max)) {
@@ -3041,8 +3106,9 @@ function main() {
         });
         saveLocalWatch(url, stats, false);
         watchDirtyDrop(url);
-      } catch {
-        return; // offline — leave the rest queued
+      } catch (err) {
+        if (isWatchAuthRefusal(err)) watchSyncSignedOut = true;
+        return; // offline or signed out — leave the rest queued
       }
     }
   }
@@ -3428,6 +3494,7 @@ function main() {
 
   // Detect and track all video/audio elements
   function observeVideos() {
+    if (signal.aborted) return;
     const tracked = new WeakSet();
 
     const trackVideo = (v) => {
@@ -3445,7 +3512,8 @@ function main() {
     const observer = new MutationObserver(() => {
       $$("video,audio").forEach(trackVideo);
     });
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.body ?? document.documentElement, { childList: true, subtree: true });
+    signal.addEventListener("abort", () => observer.disconnect(), { once: true });
   }
 
   observeVideos();
@@ -4016,26 +4084,30 @@ function main() {
     startGdocStream({ origin: ORIGIN, gmFetch, getValue: GM_getValue, setValue: GM_setValue });
   }
 
-  startPartner({
-    origin: ORIGIN,
-    src: typeof __LK_PARTNER_SRC__ === "string" ? __LK_PARTNER_SRC__ : `${ORIGIN}/partner-embed.js`,
-    gmFetch,
-    getValue: GM_getValue,
-    setValue: GM_setValue,
-    deleteValue: GM_deleteValue,
-    info: GM_info,
-    report: (what, detail) =>
-      what === "partner-mode" && detail.startsWith("isolated")
-        ? console.debug(`[Lianki] ${what}: ${detail}`)
-        : console.error(`[Lianki] ${what}: ${detail}`),
-  })
-    .then((stop) => {
-      if (signal.aborted) stop();
-      else stopPartner = stop;
+  if (!liChat.ownsPortable())
+    startPartner({
+      origin: ORIGIN,
+      src:
+        typeof __LK_PARTNER_SRC__ === "string" ? __LK_PARTNER_SRC__ : `${ORIGIN}/partner-embed.js`,
+      gmFetch,
+      getValue: GM_getValue,
+      setValue: GM_setValue,
+      deleteValue: GM_deleteValue,
+      info: GM_info,
+      report: (what, detail) =>
+        what === "partner-mode" && detail.startsWith("isolated")
+          ? console.debug(`[Lianki] ${what}: ${detail}`)
+          : console.error(`[Lianki] ${what}: ${detail}`),
     })
-    .catch((err) => console.error("[Lianki] partner failed:", err));
+      .then((stop) => {
+        if (signal.aborted) stop();
+        else stopPartner = stop;
+      })
+      .catch((err) => console.error("[Lianki] partner failed:", err));
 
   return () => {
+    clearPresence();
+    window.LIANKI_USERSCRIPT_INSTALLED = false;
     stopPartner();
     liChat.close();
     ac.abort();

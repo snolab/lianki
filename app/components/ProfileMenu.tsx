@@ -17,8 +17,9 @@ import { Icon } from "./icons";
 import { UserAvatar } from "./UserAvatar";
 import { LanguageSwitcher } from "./LanguageSwitcher";
 import { useDebugToggle } from "./useDebugToggle";
-import { DevServerDot, DevSwitchItem, type DevSwitch } from "./DevSwitchItem";
-import { LiveViewChip, type LiveViewShell } from "./LiveView";
+import { DevServerBadge, type DevSwitch } from "./DevSwitchItem";
+import type { LiveViewShell } from "./LiveView";
+import { PreviewMenuItem } from "./PreviewMenuItem";
 import type { ShellLabels } from "./AppShell";
 
 export type ProfileUser = { name: string; email: string; image?: string | null };
@@ -95,20 +96,17 @@ export function ProfileMenu({
         className={
           foot
             ? `flex w-full min-h-11 items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium hover:bg-gray-100 dark:hover:bg-gray-800 ${compact ? "justify-center px-0" : ""}`
-            : "flex items-center gap-2 text-sm font-medium hover:opacity-80 transition-opacity"
+            : "relative flex items-center gap-2 text-sm font-medium hover:opacity-80 transition-opacity"
         }
       >
-        <span
-          className="relative inline-flex shrink-0"
-          title={devSwitch?.mode === "back" ? devSwitch.labels.name : undefined}
-        >
+        <span data-profile-avatar className="relative inline-flex shrink-0">
           <UserAvatar
             name={user.name}
             image={user.image}
             size={32}
             className="w-8 h-8 shrink-0 ring-2 ring-gray-200 dark:ring-gray-700"
           />
-          {devSwitch?.mode === "back" && <DevServerDot label={devSwitch.labels.name} />}
+          {devSwitch?.mode === "back" && <DevServerBadge label={devSwitch.labels.name} />}
         </span>
         <span className={`${showName} min-w-0 max-w-[120px] truncate`}>{user.name}</span>
         {!compact && <ChevronIcon open={open} up={foot} />}
@@ -154,16 +152,8 @@ export function ProfileMenu({
             {labels.creditsUsage}
           </MenuLink>
           <LanguageSwitcher variant="menu" />
-          {/* One preview control: the whole-page switch, with Live view (dev
-              parts on lianki.com) as a chip in the same row, only on
-              lianki.com: the preview build is all dev code already. */}
-          {devSwitch && (
-            <DevSwitchItem sw={devSwitch}>
-              {liveView && devSwitch.mode === "go" && (liveView.wanted || liveView.ready) && (
-                <LiveViewChip lv={liveView} />
-              )}
-            </DevSwitchItem>
-          )}
+          {/* One preview control (PreviewMenuItem.tsx), shared with Header. */}
+          <PreviewMenuItem devSwitch={devSwitch} liveView={liveView} />
           <div className="border-t border-gray-200 dark:border-gray-700 mt-2 pt-2">
             <button
               type="button"

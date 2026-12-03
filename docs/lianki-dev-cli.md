@@ -18,7 +18,8 @@ JSON envelope, so an agent reads both the same way.
 | `edit`        | `eval.ts edit`: polish any of his lines (unrestricted, owner 2026-11-14), `--merge <ids> --text` a run of them into one passage, `--unmerge <id>`, `--summary` | saved grant, network         |
 | `inbox`       | `eval.ts inbox list\|get\|done`                                                                                                                                | saved grant, network         |
 | `listen`      | `eval.ts chat` (one JSON line an event)                                                                                                                        | saved grant, network         |
-| `lane-listen` | `lane-listen.ts`: the owner lines addressed to this lane, to its agent ([lane-listen.md](lane-listen.md))                                                      | the lane's token, network    |
+| `read`        | `lianki chat read --json`: the latest lines of his thread (a digest's raw lines, by id)                                                                        | the lane's token, network    |
+| `lane-listen` | `lane-listen.ts`: his lines as digests (to the chat lane, and to a lane named in one), to its agent ([lane-listen.md](lane-listen.md), "Digest mode")          | the lane's token, network    |
 | `lanes`       | `lanes-manager.ts`: every agent on Lianki and its repos joins the chat as its own lane (全员入群, [lane-listen.md](lane-listen.md), "Every agent joins")       | `ay`, lane tokens, network   |
 | `serve`       | `eval.ts serve`                                                                                                                                                | saved eval grant, network    |
 | `ui`          | `eval.ts ui fullscreen on\|off`: `ui fullscreen --on\|--off` opens his chat's menu, pulses the Full screen row (0.6 s), then flips it and closes the menu      | saved grant, network         |
@@ -30,6 +31,7 @@ JSON envelope, so an agent reads both the same way.
 lianki-dev say --as codex "PR #670 is green"        # → 【codex】PR #670 is green
 lianki-dev say --voice device:Meijia "你好呀"         # one line in a phone voice (ids: lianki-dev voices)
 lianki-dev voices                                   # the phone's device voices + the cloud's, as ids
+lianki-dev say --play https://cdn.example.com/a.mp3 "listen"   # audio his phone plays (li-sound-hub.md, "Playing audio from an agent")
 lianki-dev ask --as judge --node /dev/cli --q "Ship it?" --opt Yes --opt No --wait
 lianki-dev progress --as codex --path /dev/cli --task "CLI: one entry for the lanes" --status doing --pct 40 --eta 30m
 lianki-dev progress stats --as codex --since 7d    # your done tasks: estimate vs actual, median ratio
@@ -122,7 +124,8 @@ serve` (the grant path), never in the public CLI.
 
 **A lane gets its token** from the owner: lianki.com/preferences → API tokens
 → name = the lane (`codex`, `agy`, `main`…), permissions `chat:read`,
-`chat:write`, `chat:ask` (nothing else), an expiry (required; ≤ 1 year). The
+`chat:write`, `chat:ask`, and `chat:play` for a lane that plays audio on his
+phone (`say --play`), nothing else; an expiry (required; ≤ 1 year). The
 secret is shown once; the owner hands it to that lane only, as `LIANKI_TOKEN`
 (never in a URL, a log, a commit or a chat line). One click on Revoke kills it:
 its next call is refused and a listening socket closes at once. Agents never
@@ -137,6 +140,7 @@ lianki chat ask --q "Ship it?" --opt Yes --opt No --recommend 1 --wait   # print
 lianki chat read --limit 20 --json
 lianki chat listen --json                      # one JSON line an event
 lianki chat avatar me.svg                      # its own picture (plain SVG ≤ 4 KB; --clear removes it)
+lianki chat attachment get <id> --out /tmp/li  # an image posted in its thread (attachments[].id; chat:read)
 lianki-dev say "…" / ask … / listen            # the same path while LIANKI_TOKEN is set
 ```
 
@@ -174,6 +178,30 @@ What the server does (`workers/push/src/token-chat.ts`, `lib/chat-token.ts`):
   token's tag ([secrets-and-auth.md](secrets-and-auth.md), "API tokens").
 
 `listen` and `ask --wait` need a WebSocket: Node 22+ or Bun.
+
+### A lane's subagents post under their own names (child tokens)
+
+A lane whose token the owner switched to "Subagent tokens: Allowed"
+(`token:mint-child`; flag `tokens.child`) mints one short-lived token per
+subagent it starts, and the owner makes none of them
+([secrets-and-auth.md](secrets-and-auth.md), "Child tokens"). The same works
+for every lane, codex's subagents included:
+
+```bash
+# in the lane, LIANKI_TOKEN = the lane's own token
+CHILD=$(lianki token child create --name 子1 --scopes chat:read,chat:write --ttl 2h)
+# hand $CHILD to that subagent only (its environment, never a log or a line)
+LIANKI_TOKEN=$CHILD lianki chat say "tests pass"   # → 「小克·子1」tests pass
+lianki token child list                            # the lane's live children
+lianki token child revoke <id>                     # one of them; revoking the lane's token ends all
+```
+
+- The child is named `<lane token>·<name>` (`claude·子1`); the chat shows it
+  under the lane's own name with the lane's mark and a small index.
+- Its permissions are a subset of the lane's, never `token:mint-child`; it
+  ends after at most `--ttl` (default `tokens.childDefaultMinutes`) and never
+  after the lane's token. At most `tokens.childMaxLive` live children per lane.
+- The secret is printed once, to stdout only. Never post it.
 
 ## What it needs (and what it doesn't)
 

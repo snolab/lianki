@@ -67,13 +67,28 @@ describe("registry", () => {
       "stt.polish",
       "voice.auto-polish",
       "voice.fold-others",
+      // One avatar per voice in the room, asked 2026-11-19 ~15:0x JST, audience owner.
+      "voice.speaker-avatars",
       "voice.echo-dedupe",
+      // Pages report what they read aloud; echoes shown collapsed, owner "go" 2026-11-20 ~16:00 JST, audience owner.
+      "voice.echo-reports",
+      // Spoken while his devices read aloud is an echo whatever the words, asked 2026-11-26 ~01:00 JST, audience owner.
+      "voice.echo-window",
+      // The Mac tags our own TTS voices "self" (echo M4), approved 2026-11-21 ~01:10 JST, audience owner.
+      "stt.self-voice",
       // His Mac's Whisper re-reads each run before its polish, asked 2026-11-15 03:17 JST, audience owner.
       "stt.whisper-recheck",
       "stt.two-mic-merge",
       "chat.lane-events",
+      // Message widgets (data only), asked 2026-11-14 23:2x JST, audience owner.
+      "chat.message-widgets",
+      // His spoken line's recording from its details, asked 2026-11-21 01:1x JST, audience owner.
+      "chat.line-replay",
       "library.catalogue",
       "books.mine",
+      // Pull wake for any agent (docs/chat-wake.md), default on as briefed 2026-11-27, audience owner;
+      // it reads nothing unless mcp.events (off) is on too.
+      "chat.wake.pull",
       "voice.sync-speak",
       "voice.polish-readback",
       "words.pinch-card-height",
@@ -81,6 +96,8 @@ describe("registry", () => {
       "credits.login-streak",
       "credits.signup-bonus",
       "mini-apps",
+      // Li's prompt in cache order, owner 2026-11-25 ("ensure the history stable"); for everyone.
+      "partner.stable-prompt",
       // Li in his own thread, asked 2026-11-15 13:4x JST, audience owner.
       "partner.owner-thread",
       // The spend alert, asked 2026-11-15 15:0x JST, audience owner.

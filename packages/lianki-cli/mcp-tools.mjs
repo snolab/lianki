@@ -13,13 +13,37 @@ import {
   ackBody,
   reportBody,
 } from "./progress.mjs";
+import {
+  RECORDINGS_PATH,
+  RECORDING_DAY_RE,
+  RECORDING_ID_RE,
+  RECORDING_LIST_DEFAULT,
+  RECORDING_LIST_MAX,
+  RECORDING_MAX_BYTES,
+  bytesToBase64,
+  clipSummary,
+  recordingsListQuery,
+  remoteClipMetadata,
+  validateRecordingId,
+} from "./recordings.mjs";
 
 export const CLIENT_HEADER = "x-lianki-client";
 /** Most pages one lianki_import call sends (the server's own cap is higher). */
 export const IMPORT_MAX = 100;
 export const CHAT_PATH = "/api/version/chat";
+/** lianki_chat_mentions_since: the main Worker's events route (docs/chat-wake.md, "Pull"). */
+export const MENTIONS_PATH = "/api/mcp-events";
 /** Known tool permissions; introspection must explicitly grant each permission. */
-const ALL_SCOPES = ["study", "chat:read", "chat:write", "chat:ask", "progress", "apps:publish"];
+const ALL_SCOPES = [
+  "identity:self",
+  "study",
+  "chat:read",
+  "chat:write",
+  "chat:ask",
+  "progress",
+  "apps:publish",
+  "recordings:read",
+];
 /** lianki_chat_wait: how long it waits by default, and at most (under a client's usual 60 s request timeout). */
 export const WAIT_DEFAULT_SEC = 50;
 export const WAIT_MAX_SEC = 55;
@@ -50,6 +74,27 @@ const WRITE = { readOnlyHint: false, destructiveHint: false, openWorldHint: fals
  * is cli.mjs `call` with the token and the client header already in place.
  */
 export const TOOLS = [
+  {
+    name: "lianki_whoami",
+    scope: "identity:self",
+    title: "Current agent identity",
+    description:
+      "Show this token's current agent identity (id, name, untitled status, scopes, account). Works even before the agent has been named.",
+    annotations: READ,
+    run: async (api) => api({ path: "/api/my/identity" }),
+  },
+  {
+    name: "lianki_set_name",
+    scope: "identity:self",
+    title: "Set agent identity name",
+    description:
+      "Set this agent identity's display name (1-40 characters). Required before an untitled token can use any other permission.",
+    input: {
+      name: z.string().min(1).max(40).describe("Display name for this agent identity"),
+    },
+    annotations: WRITE,
+    run: async (api, a) => api({ method: "POST", path: "/api/my/identity", body: { name: a.name } }),
+  },
   {
     name: "lianki_app_publish",
     scope: "apps:publish",
@@ -298,7 +343,7 @@ export const TOOLS = [
     description:
       "Wait for the next message in the user's chat and return as soon as there is one, so you can take part in the conversation as it happens. " +
       "Pass `after` (a message id, e.g. the last one you saw, or the `after` this tool returned) to get every message newer than it, at once if some already are; " +
-      `without it, waits for the next one. Returns {lines, answered, after} — lines oldest first, answered = answers to your own question cards — or empty lists at the timeout (default ${WAIT_DEFAULT_SEC} s, at most ${WAIT_MAX_SEC} s); then call it again with the returned \`after\`.`,
+      `without it, waits for the next one. Returns {lines, answered, after, waitedMs, empty} — lines oldest first, answered = answers to your own question cards — or empty lists at the timeout (default ${WAIT_DEFAULT_SEC} s, at most ${WAIT_MAX_SEC} s); then call it again with the returned \`after\`.`,
     input: {
       after: z
         .string()
@@ -316,6 +361,52 @@ export const TOOLS = [
     },
     annotations: READ,
     run: async (_api, a, io) => waitChat(io, a),
+  },
+  {
+    name: "lianki_chat_mentions_since",
+    scope: "chat:read",
+    title: "Lines that named you",
+    description:
+      "The lines in this token's own chat thread where a person named you (@<your token name>), oldest first: {mentions: [{id, lineId, text, author, at}], cursor, hasMore, truncated}. " +
+      "Only your own mentions, never other lines or history. Without `cursor`, the recent ones (about the last day); pass the returned `cursor` next time to get only newer ones, and call again at once while `hasMore`. " +
+      "Use it on a schedule (\"check Lianki mentions\") or when the user asks whether anyone called you; answer in the chat with lianki_chat_say.",
+    input: {
+      cursor: z
+        .string()
+        .min(1)
+        .max(64)
+        .optional()
+        .describe("The cursor a previous call returned: only mentions after it"),
+      limit: z.number().int().min(1).max(100).optional().describe("How many at most (default 20)"),
+    },
+    annotations: READ,
+    run: async (api, a) => {
+      const d = await api({
+        method: "POST",
+        path: MENTIONS_PATH,
+        body: {
+          method: "chat/mentions",
+          params: { cursor: a.cursor ?? null, ...(a.limit ? { limit: a.limit } : {}) },
+        },
+      });
+      if (d?.error) {
+        const off = d.error.code === -32601;
+        throw new CliError(
+          off ? "unavailable" : "server",
+          EXIT.server,
+          off
+            ? "Mentions are not switched on for this token's account"
+            : String(d.error.message ?? "mentions failed").slice(0, 200),
+        );
+      }
+      const r = d?.result ?? {};
+      return {
+        mentions: Array.isArray(r.mentions) ? r.mentions : [],
+        cursor: typeof r.cursor === "string" ? r.cursor : null,
+        hasMore: r.hasMore === true,
+        truncated: r.truncated === true,
+      };
+    },
   },
   {
     name: "lianki_chat_say",
@@ -493,6 +584,117 @@ export const TOOLS = [
       return { id: d.id ?? null, task: d.task ?? null, etaAt: d.etaAt ?? null };
     },
   },
+  {
+    name: "lianki_recordings_list",
+    scope: "recordings:read",
+    title: "List mic recordings",
+    description:
+      "List metadata and transcripts of the user's own mic recordings, newest first (or one UTC day via `day`). " +
+      "To match a spoken chat line's recording, pass `before = timing.t_uploadStart + 1` and `limit = 5`, then pick the clip whose `at` lies in `[t_speechEnd, t_uploadStart]`.",
+    metadataOnlyDescription:
+      "List metadata only (`id`, `at`, `durationMs`) of the user's own mic recordings, newest first (or one UTC day via `day`). " +
+      "To match a spoken chat line's recording, pass `before = timing.t_uploadStart + 1` and `limit = 5`, then pick the clip whose `at` lies in `[t_speechEnd, t_uploadStart]`. " +
+      "Transcripts and raw audio are withheld by default because local stdio transport does not guarantee local inference; opt in explicitly via `--allow-audio` or `LIANKI_MCP_ALLOW_AUDIO=1` (sends recordings to whatever model reads this MCP), or use `lianki recordings list` / `lianki recordings get` locally.",
+    remoteDescription:
+      "List metadata only (id, timestamp, durationMs) of the user's own mic recordings, newest first (or one UTC day via `day`). " +
+      "Transcripts and audio are only available locally via the CLI (or local stdio `lianki mcp` with explicit opt-in via `--allow-audio` or `LIANKI_MCP_ALLOW_AUDIO=1`).",
+    input: {
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(RECORDING_LIST_MAX)
+        .optional()
+        .describe(
+          `How many clips to return (1–${RECORDING_LIST_MAX}, default ${RECORDING_LIST_DEFAULT}; cannot be combined with day)`,
+        ),
+      before: z
+        .number()
+        .int()
+        .min(0)
+        .max(Number.MAX_SAFE_INTEGER)
+        .optional()
+        .describe("Clips recorded before this epoch timestamp in ms (cannot be combined with day)"),
+      day: z
+        .string()
+        .regex(RECORDING_DAY_RE)
+        .optional()
+        .describe("One UTC calendar day YYYY-MM-DD (oldest first; cannot be combined with before or limit)"),
+    },
+    annotations: READ,
+    run: async (api, a, io) => {
+      const query = recordingsListQuery(a);
+      const d = await api({ path: RECORDINGS_PATH, query });
+      const shape = !io?.remote && io?.allowAudio ? clipSummary : remoteClipMetadata;
+      const clips = (Array.isArray(d.clips) ? d.clips : []).map(shape);
+      return query.day ? { day: d.day ?? query.day, clips } : { clips, more: Boolean(d.more) };
+    },
+  },
+  {
+    name: "lianki_recordings_audio",
+    scope: "recordings:read",
+    localOnly: true,
+    title: "Fetch mic recording audio",
+    description:
+      "Fetch one mic recording's WAV audio by its clip id (from lianki_recordings_list). Opt-in only (LIANKI_MCP_ALLOW_AUDIO=1 or --allow-audio): sends recordings to whatever model reads this MCP. Returns metadata as untrusted data plus an audio content block.",
+    input: {
+      id: z
+        .string()
+        .regex(RECORDING_ID_RE)
+        .describe("The clip id from lianki_recordings_list (16–32 characters)"),
+    },
+    annotations: READ,
+    run: async (_api, a, io) => {
+      if (io?.remote)
+        throw new CliError(
+          "local_only",
+          EXIT.refused,
+          "Recording audio is only available locally (use `lianki recordings get` to save a WAV locally; remote /mcp never sends recording audio to cloud clients).",
+        );
+      if (!io?.allowAudio)
+        throw new CliError(
+          "audio_opt_in_required",
+          EXIT.refused,
+          "Raw recording audio over MCP is off by default because it sends recordings to whatever model reads this MCP. Opt in with `lianki mcp --allow-audio` or LIANKI_MCP_ALLOW_AUDIO=1, or download locally with `lianki recordings get <id>`.",
+        );
+      validateRecordingId(a.id);
+      if (!io?.fetchBytes)
+        throw new CliError(
+          "unavailable",
+          EXIT.server,
+          "fetching recording audio is not available here",
+        );
+      const { bytes, contentType } = await io.fetchBytes({
+        path: RECORDINGS_PATH,
+        query: { clip: a.id },
+        accept: "audio/wav",
+        maxBytes: RECORDING_MAX_BYTES,
+      });
+      if (!bytes.length)
+        throw new CliError("server", EXIT.server, "lianki.com returned empty audio");
+      const ct = String(contentType ?? "").trim();
+      const mimeType = ct.toLowerCase().startsWith("audio/")
+        ? ct.split(";")[0].trim().toLowerCase()
+        : "audio/wav";
+      return {
+        __mcpContent: [
+          {
+            type: "text",
+            text: untrusted("lianki_recordings_audio", {
+              id: a.id,
+              mimeType,
+              bytes: bytes.length,
+            }),
+          },
+          {
+            type: "audio",
+            data: bytesToBase64(bytes),
+            mimeType,
+          },
+        ],
+      };
+    },
+  },
 ];
 
 /**
@@ -514,32 +716,53 @@ export function waitChat(io, { after, timeoutSec } = {}) {
     return Promise.reject(
       new CliError("unavailable", EXIT.server, "waiting for the chat is not available here"),
     );
+  const started = Date.now();
+  let socketOpened = false;
+  const observe = (err, value, outcome) => {
+    const lines = value?.lines ?? [];
+    const answers = value?.answered ?? [];
+    const waitedMs = Math.max(0, Math.min(3600000, Date.now() - started));
+    const posted = outcome === "message"
+      ? lines.map((line) => line?.at).filter((at) => typeof at === "number" && Number.isFinite(at) && at > 0 && at <= Date.now())
+      : [];
+    const metric = {
+      waitedMs, empty: lines.length === 0 && answers.length === 0,
+      lines: lines.length, answered: answers.length,
+      outcome: err ? (err.code === "auth_refused" ? "auth" : err.code === "rate_limited" ? "rate" : err.code === "network" ? "network" : "error") : outcome,
+      deliveryMs: posted.length ? Math.min(86400000, Math.max(0, Date.now() - Math.min(...posted))) : null,
+      socketOpened, resumed: Boolean(after),
+    };
+    try { io.observeWait?.(metric); } catch { /* Monitoring cannot break a chat call. */ }
+    return { waitedMs, empty: metric.empty };
+  };
   const ms = Math.min(WAIT_MAX_SEC, Math.max(1, timeoutSec ?? WAIT_DEFAULT_SEC)) * 1000;
   return io.openChat().then(
-    (ws) =>
-      new Promise((resolve, reject) => {
+    (ws) => {
+      socketOpened = true;
+      return new Promise((resolve, reject) => {
         let done = false;
         let cursor = after ?? null;
         let history = null;
         const early = [];
         const answered = [];
-        const finish = (err, value) => {
+        const finish = (err, value, outcome = "timeout") => {
           if (done) return;
           done = true;
           clearTimeout(timer);
           try {
             ws.close(1000, "done");
           } catch {}
+          const timing = observe(err, value, outcome);
           if (err) reject(err);
-          else resolve(value);
+          else resolve({ ...value, ...timing });
         };
-        const deliver = (lines, extra = {}) =>
+        const deliver = (lines, extra = {}, outcome = "timeout") =>
           finish(null, {
             lines,
             answered: answered.slice(),
             after: lines.length ? (lines[lines.length - 1].id ?? cursor) : cursor,
             ...extra,
-          });
+          }, outcome);
         const timer = setTimeout(() => deliver([]), ms);
         const refused = (why) =>
           new CliError(
@@ -579,7 +802,7 @@ export function waitChat(io, { after, timeoutSec } = {}) {
               at: m.answer?.at ?? null,
             });
             // An answer on its own counts when nothing newer is pending behind the history.
-            if (!after || history) return deliver([]);
+            if (!after || history) return deliver([], {}, "answered");
             return;
           }
           if (m.type === "history") {
@@ -587,20 +810,20 @@ export function waitChat(io, { after, timeoutSec } = {}) {
             history = list;
             if (!after) {
               cursor = list.length ? (list[list.length - 1].id ?? null) : null;
-              return early.length || answered.length ? deliver(early) : undefined;
+              return early.length || answered.length ? deliver(early, {}, early.length ? "message" : "answered") : undefined;
             }
             const i = list.findIndex((x) => x?.id === after);
             const newer = i < 0 ? list : list.slice(i + 1);
             const ids = new Set(newer.map((x) => x?.id));
             const all = [...newer, ...early.filter((x) => !ids.has(x?.id))];
             if (all.length || answered.length)
-              return deliver(all, i < 0 && list.length ? { gap: true } : {});
+              return deliver(all, i < 0 && list.length ? { gap: true } : {}, newer.length ? "history" : early.length ? "message" : "answered");
             return;
           }
           if (m.type === "chat" && m.message) {
             // Before the history: kept, and merged with it when it comes.
             if (!history) return void early.push(m.message);
-            return deliver([m.message]);
+            return deliver([m.message], {}, "message");
           }
         });
         ws.addEventListener("close", (ev) =>
@@ -625,14 +848,17 @@ export function waitChat(io, { after, timeoutSec } = {}) {
             new CliError("network", EXIT.server, `cannot reach lianki.com: ${e?.message ?? e}`),
           );
         }
-      }),
+      });
+    },
+    (err) => { observe(err, null, "error"); throw err; },
   );
 }
 
-/** The tools a token holding `scopes` may use. */
+/** The tools a token holding `scopes` may use (`localOnly` tools are omitted unless local and `allowAudio: true`). */
 export const missingToolScope = (tool, scopes) =>
   (tool.requires ?? [tool.scope]).find((scope) => !scopes.includes(scope));
-export const toolsFor = (scopes) => TOOLS.filter((t) => !missingToolScope(t, scopes));
+export const toolsFor = (scopes, { remote = false, allowAudio = false } = {}) =>
+  TOOLS.filter((t) => (!t.localOnly || (!remote && allowAudio)) && !missingToolScope(t, scopes));
 
 /**
  * A tool's result as text: the data between tags, with every `<` escaped so
@@ -739,6 +965,7 @@ export function parseArgs(t, raw) {
 export async function runTool(t, api, args, io) {
   try {
     const data = await t.run(api, args ?? {}, io);
+    if (data && Array.isArray(data.__mcpContent)) return { content: data.__mcpContent };
     return { content: [{ type: "text", text: untrusted(t.name, data) }] };
   } catch (e) {
     return toolError(e);

@@ -57,13 +57,14 @@ export const GANTT_STATUS_KEYS: readonly GanttStatusKey[] = [
   "done",
 ] as const;
 
+/** English defaults for standalone callers; the UI always passes localized labels. */
 export const GANTT_STATUS_FALLBACK_LABELS: Record<GanttStatusKey, string> = {
-  doing: "doing",
-  review: "等 CI / 测试",
-  waiting: "等外部 / 队列",
-  "waiting-owner": "等主人",
-  blocked: "阻塞",
-  done: "已完成",
+  doing: "In progress",
+  review: "Awaiting checks",
+  waiting: "Waiting",
+  "waiting-owner": "Waiting for you",
+  blocked: "Blocked",
+  done: "Done",
 };
 
 export function normalizeGanttStatus(raw?: string): GanttStatusKey {
@@ -113,21 +114,27 @@ export function computeStateSegments(
 
   const rawTicks = (task.ticks ?? []).filter(
     (k: EtaTick): k is EtaTick & { status: string } =>
-      k.kind === "status" && typeof k.status === "string",
+      k.kind === "status" && typeof k.status === "string" && k.at <= end,
   );
   // Sort ticks chronologically
   const statusTicks = [...rawTicks].sort((a, b) => a.at - b.at);
+  // The base bar already paints completed work. Without recorded phases an
+  // extra done overlay would only darken it and invent a duration for "done".
+  if (task.done && !statusTicks.length) return [];
 
   type RawInterval = { status: GanttStatusKey; from: number; to: number };
   const intervals: RawInterval[] = [];
 
   let curFrom = start;
-  // If task has statusTicks, initial status before the first tick
-  // If first tick is at start, we use first tick's status; otherwise default initial status
+  // Before the first recorded transition, retain the original doing fallback.
+  // Current queue/park flags describe now, not the task's entire history. With
+  // no history those flags remain the best available description of the bar.
   let curStatus: GanttStatusKey = "doing";
-  if (task.queued) curStatus = "waiting";
-  else if (task.parked === "owner") curStatus = "waiting-owner";
-  else if (task.parked === "blocked") curStatus = "blocked";
+  if (!statusTicks.length) {
+    if (task.queued) curStatus = "waiting";
+    else if (task.parked === "owner") curStatus = "waiting-owner";
+    else if (task.parked === "blocked") curStatus = "blocked";
+  }
 
   for (const tick of statusTicks) {
     const t = Math.max(start, Math.min(tick.at, end));
@@ -139,12 +146,9 @@ export function computeStateSegments(
   }
 
   if (curFrom < end) {
-    // If task is completed, ensure final segment is marked done if task.done
-    const finalStatus = task.done ? "done" : curStatus;
-    intervals.push({ status: finalStatus, from: curFrom, to: end });
-  } else if (intervals.length === 0) {
-    const finalStatus = task.done ? "done" : curStatus;
-    intervals.push({ status: finalStatus, from: start, to: end });
+    // Completion ends the last phase; it does not turn time spent reviewing
+    // or waiting before doneAt into a newly invented done phase.
+    intervals.push({ status: curStatus, from: curFrom, to: end });
   }
 
   // Merge contiguous intervals with the same status

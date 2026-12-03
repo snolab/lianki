@@ -4,10 +4,12 @@ import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { FLAG_KEYS, FLAG_OLD_KEYS, FLAGS, type FlagDef, type FlagKey } from "@/lib/flags";
 import type { FlagRow } from "@/lib/flags-store";
-import { FlagCard, MONEY_NOTE } from "@/app/(app)/dev/flags/FlagCard";
+import { FlagCard, MONEY_NOTE, When } from "@/app/(app)/dev/flags/FlagCard";
+import { flagTime } from "@/app/(app)/dev/flags/flag-time";
 import {
   assignGroups,
   buildFlagView,
+  doneSaving,
   filtersActive,
   groupDomId,
   groupOfRow,
@@ -21,12 +23,37 @@ import {
   RECENT_DAYS,
   resolveFlagAnchor,
   SHIPPED_GROUP,
+  startSaving,
   type FlagViewInput,
 } from "@/app/(app)/dev/flags/flag-view";
 import { cleanFlagViewPrefs } from "@/app/(app)/dev/flags/flag-view-store";
 import { mockIntlayer } from "./intlayer-mock";
 
 mockIntlayer();
+
+test("legacy epoch strings render like ISO dates and participate in the recent filter", () => {
+  const epoch = 1794387558000;
+  const iso = new Date(epoch).toISOString();
+  expect(flagTime(String(epoch))).toBe(epoch);
+  expect(flagTime(` ${epoch} `)).toBe(epoch);
+  expect(flagTime(epoch)).toBe(epoch);
+  expect(flagTime(iso)).toBe(epoch);
+  expect(renderToString(createElement(When, { at: String(epoch) }))).toBe(
+    renderToString(createElement(When, { at: iso })),
+  );
+  expect(isRecent({ updatedAt: String(epoch) }, epoch + 1000)).toBe(true);
+  expect(isRecent({ updatedAt: String(epoch) }, epoch + (RECENT_DAYS + 1) * 86_400_000)).toBe(
+    false,
+  );
+});
+
+test("unusable flag dates display a placeholder instead of crashing the entire page", () => {
+  for (const at of ["", "  ", "not a date", "9999999999999999", NaN, Infinity]) {
+    expect(flagTime(at)).toBeNull();
+    expect(renderToString(createElement(When, { at }))).toBe("—");
+    expect(isRecent({ updatedAt: String(at) }, Date.now())).toBe(false);
+  }
+});
 
 const NOW = Date.parse("2026-11-06T09:00:00Z");
 const FAILED = [{ check: "stripe.live-key", reason: "stripe.no-live-key", text: "x" }] as never[];
@@ -75,7 +102,8 @@ describe("grouping", () => {
     const g = assignGroups();
     expect(g.get("my-box")).toBe(g.get("box.oauth")!);
     // 8 since 2026-11-15: the login-streak and sign-up bonus share a 积分 section.
-    expect(new Set(g.values()).size).toBeLessThan(9);
+    // 9 since 2026-11-27: mcp.oauth and mcp.events share an MCP section.
+    expect(new Set(g.values()).size).toBeLessThan(10);
   });
 
   test("其他, then shipped, come last", () => {
@@ -278,5 +306,46 @@ describe("the row", () => {
   test("the payment confirmation is still there, on the toggle", () => {
     const src = readFileSync("app/(app)/dev/flags/FlagsAdmin.tsx", "utf8");
     expect(src).toContain('f.key.startsWith("payments.") && !window.confirm(');
+  });
+});
+
+describe("saving one flag leaves the others alone", () => {
+  const card = (key: FlagKey, saving: ReadonlySet<FlagKey>, enabled = false) =>
+    renderToString(
+      createElement(FlagCard, {
+        flag: row(key, { enabled }),
+        busy: saving.has(key),
+        onToggle() {},
+      }),
+    );
+
+  test("only the switch being saved is pending and disabled", () => {
+    const saving = startSaving(new Set(), "ext.pill-chat");
+    const mine = card("ext.pill-chat", saving);
+    expect(mine).toContain("data-pending");
+    expect(mine).toMatch(/role="switch"[^>]*disabled|disabled[^>]*role="switch"/);
+    for (const other of ["ext.pill-chat-users", "levels"] as FlagKey[]) {
+      const out = card(other, saving, other === "levels");
+      expect(out).not.toContain("data-pending");
+      expect(out).not.toMatch(/role="switch"[^>]*disabled=""|disabled=""[^>]*role="switch"/);
+      expect(out).toContain(`data-flag-state="${other === "levels" ? "on" : "off"}"`);
+    }
+  });
+
+  test("saves overlap and finish one by one", () => {
+    let s: ReadonlySet<FlagKey> = new Set();
+    s = startSaving(s, "ext.pill-chat");
+    s = startSaving(s, "levels");
+    s = doneSaving(s, "ext.pill-chat");
+    expect([...s]).toEqual(["levels"]);
+    expect(startSaving(s, "levels")).toBe(s);
+    expect(doneSaving(s, "ext.pill-chat")).toBe(s);
+    expect(doneSaving(s, "levels").size).toBe(0);
+  });
+
+  test("the page passes each row its own saving state, not a page-wide busy", () => {
+    const src = readFileSync("app/(app)/dev/flags/FlagsAdmin.tsx", "utf8");
+    expect(src).toContain("busy={saving.has(f.key)}");
+    expect(src).not.toContain("busy !== null");
   });
 });

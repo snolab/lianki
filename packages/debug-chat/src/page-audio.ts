@@ -11,6 +11,8 @@
  * hot-loaded widget share it. Tiny on purpose: /words imports it statically.
  */
 
+import { reportPlayed, reportPlaying } from "./play-report";
+
 /** Capture resumes this long after the last sound ends (voice.ts RESUME_TAIL_MS). */
 export const PAGE_AUDIO_TAIL_MS = 400;
 /** A sound whose end never came (a lost event) stops holding the mic after this. */
@@ -28,6 +30,12 @@ export type StartOpts = {
    * book read aloud leaks past the canceller often enough to post garbage.
    */
   always?: boolean;
+  /**
+   * Which voice reads it, for the hub's cross-device echo match
+   * (play-report.ts): "words", "reader"… A sound with `text` is reported with
+   * its words; one with only `voice`, by time alone (the hub's play window).
+   */
+  voice?: string;
 };
 
 export type PageAudio = {
@@ -112,6 +120,13 @@ export function createPageAudio(
         said.push(rec);
         if (said.length > 50) said.shift();
       }
+      // His other devices' mics may hear it: the hub is told (flag voice.echo-reports).
+      // A named sound with no words still tells the hub when (a time-only report); an
+      // unnamed one (his own mic monitored back, live-monitor.ts) never does.
+      const ref =
+        rec || o.voice
+          ? reportPlaying({ text: rec?.text ?? "", voice: o.voice ?? "page", at: rec?.start ?? now() })
+          : null;
       all.begin();
       if (o.always) forced.begin();
       let done = false;
@@ -120,7 +135,9 @@ export function createPageAudio(
         if (done) return;
         done = true;
         clearTimer(cap);
-        if (rec) rec.end = now();
+        const ended = now();
+        if (rec) rec.end = ended;
+        if (ref) reportPlayed(ref, ended);
         if (o.always) forced.finish();
         all.finish();
       };

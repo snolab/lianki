@@ -36,6 +36,7 @@ describe("sayParts", () => {
         "en",
         false,
         "zh",
+        false,
       ),
     ).toEqual([
       { kind: "word", text: "islog", lang: "en" },
@@ -50,6 +51,7 @@ describe("sayParts", () => {
         "en",
         false,
         "zh",
+        false,
       ).filter((p) => p.kind === "example"),
     ).toEqual([
       { kind: "example", text: "Use", lang: "en" },
@@ -67,9 +69,13 @@ describe("sayParts", () => {
     ]);
 
     expect(
-      sayParts({ term: "t", back: "", ex: "Say (hello 世界) now." }, "en", false, "zh").filter(
-        (p) => p.kind === "example",
-      ),
+      sayParts(
+        { term: "t", back: "", ex: "Say (hello 世界) now." },
+        "en",
+        false,
+        "zh",
+        false,
+      ).filter((p) => p.kind === "example"),
     ).toEqual([
       { kind: "example", text: "Say (hello", lang: "en" },
       { kind: "example", text: "世界)", lang: "zh" },
@@ -77,9 +83,13 @@ describe("sayParts", () => {
     ]);
 
     expect(
-      sayParts({ term: "t", back: "", ex: "I don't drink l'eau." }, "en", false, "zh").filter(
-        (p) => p.kind === "example",
-      ),
+      sayParts(
+        { term: "t", back: "", ex: "I don't drink l'eau." },
+        "en",
+        false,
+        "zh",
+        false,
+      ).filter((p) => p.kind === "example"),
     ).toEqual([{ kind: "example", text: "I don't drink l'eau.", lang: "en" }]);
 
     expect(

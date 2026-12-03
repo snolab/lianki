@@ -111,7 +111,7 @@ describe("computeStateSegments", () => {
     expect(segments[1]!.from).toBe(10_000);
     expect(segments[1]!.to).toBe(25_000);
 
-    expect(segments[2]!.status).toBe("done"); // finished
+    expect(segments[2]!.status).toBe("waiting-owner");
     expect(segments[2]!.from).toBe(25_000);
     expect(segments[2]!.to).toBe(40_000);
   });
@@ -132,5 +132,132 @@ describe("computeStateSegments", () => {
     expect(segments[0]!.status).toBe("doing");
     expect(segments[0]!.from).toBe(0);
     expect(segments[0]!.to).toBe(30_000);
+  });
+
+  it("leaves no-tick completed history to the base done bar", () => {
+    const task: EtaTask = {
+      id: "done",
+      title: "test: no recorded phases",
+      start: 10_000,
+      at: 90_000,
+      done: true,
+      doneAt: 30_000,
+    };
+    expect(computeStateSegments(task, axis, now)).toEqual([]);
+    expect(
+      computeStateSegments(
+        { ...task, ticks: [{ at: 20_000, kind: "confirm", changeId: "c", by: "test" }] },
+        axis,
+        now,
+      ),
+    ).toEqual([]);
+    expect(
+      computeStateSegments(
+        {
+          ...task,
+          ticks: [{ at: 50_000, kind: "status", changeId: "late", by: "test", status: "done" }],
+        },
+        axis,
+        now,
+      ),
+    ).toEqual([]);
+  });
+
+  it("keeps the review tail up to actual completion without inventing a done interval", () => {
+    const task: EtaTask = {
+      id: "review-tail",
+      title: "test: review before completion",
+      start: 10_000,
+      at: 90_000,
+      done: true,
+      doneAt: 40_000,
+      ticks: [
+        { at: 20_000, kind: "status", changeId: "review", by: "test", status: "review" },
+        { at: 40_000, kind: "status", changeId: "done", by: "test", status: "done" },
+      ],
+    };
+    const segments = computeStateSegments(task, axis, now);
+    expect(
+      segments.map(({ status, from, to, duration }) => ({ status, from, to, duration })),
+    ).toEqual([
+      { status: "doing", from: 10_000, to: 20_000, duration: 10_000 },
+      { status: "review", from: 20_000, to: 40_000, duration: 20_000 },
+    ]);
+    expect(
+      computeStateSegments({ ...task, ticks: task.ticks!.slice(0, 1) }, axis, now).map(
+        ({ status, from, to }) => ({ status, from, to }),
+      ),
+    ).toEqual([
+      { status: "doing", from: 10_000, to: 20_000 },
+      { status: "review", from: 20_000, to: 40_000 },
+    ]);
+  });
+
+  it("does not retroactively paint a parked task's earlier work as waiting or blocked", () => {
+    for (const parked of ["owner", "blocked"] as const) {
+      const current = parked === "owner" ? "waiting-owner" : "blocked";
+      const segments = computeStateSegments(
+        {
+          id: "parked",
+          title: "test: recorded parked phases",
+          start: 10_000,
+          at: 50_000,
+          parked,
+          ticks: [
+            { at: 30_000, kind: "status", changeId: "park", by: "test", status: current },
+            { at: 20_000, kind: "status", changeId: "review", by: "test", status: "review" },
+          ],
+        },
+        axis,
+        now,
+      );
+      expect(segments.map(({ status, from, to }) => ({ status, from, to }))).toEqual([
+        { status: "doing", from: 10_000, to: 20_000 },
+        { status: "review", from: 20_000, to: 30_000 },
+        { status: current, from: 30_000, to: 50_000 },
+      ]);
+    }
+  });
+
+  it("retains the current queue or parked fallback when no phase history exists", () => {
+    const task: EtaTask = {
+      id: "fallback",
+      title: "test: no phase history",
+      start: 10_000,
+      at: 30_000,
+    };
+    for (const [flags, status] of [
+      [{ queued: true }, "waiting"],
+      [{ parked: "owner" }, "waiting-owner"],
+      [{ parked: "blocked" }, "blocked"],
+    ] as const) {
+      const segments = computeStateSegments({ ...task, ...flags }, axis, now);
+      expect(segments.map(({ status, from, to }) => ({ status, from, to }))).toEqual([
+        { status, from: 10_000, to: 30_000 },
+      ]);
+    }
+  });
+
+  it("uses the latest pre-start transition and ignores transitions after completion", () => {
+    const segments = computeStateSegments(
+      {
+        id: "bounds",
+        title: "test: status interval bounds",
+        start: 10_000,
+        at: 90_000,
+        done: true,
+        doneAt: 30_000,
+        ticks: [
+          { at: 35_000, kind: "status", changeId: "late", by: "test", status: "blocked" },
+          { at: 8_000, kind: "status", changeId: "before", by: "test", status: "review" },
+          { at: 5_000, kind: "status", changeId: "older", by: "test", status: "waiting" },
+        ],
+      },
+      axis,
+      now,
+    );
+    expect(segments.map(({ status, from, to }) => ({ status, from, to }))).toEqual([
+      { status: "review", from: 10_000, to: 30_000 },
+    ]);
   });
 });
