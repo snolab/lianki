@@ -8,10 +8,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Window } from "happy-dom";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { stubGlobals } from "./support/globals";
+import type { Root } from "react-dom/client";
+import { importReactDomClient, stubGlobals } from "./support/globals";
 import { ChatLinkMenu, openChatLink } from "@lianki/debug-chat/ChatLinkMenu";
 import { ChatLink } from "@lianki/debug-chat/RichText";
+
+// Not a static import: react-dom must first load with a DOM (unit/support/globals.ts).
+const { createRoot } = await importReactDomClient();
 
 let win: Window;
 let restore: () => void;
@@ -67,9 +70,17 @@ afterEach(async () => {
 });
 
 describe("chat link menu", () => {
-  it("a tap opens it; open goes through the router on this origin; close refocuses the link", async () => {
+  it("a tap opens it; open routes a same-site link in this tab; close refocuses the link", async () => {
     setup("https://lianki.com/en");
     const opened: string[] = [];
+    const navigations: { href: string; target: string; rel: string }[] = [];
+    win.addEventListener("click", (e) => {
+      const a = e.target;
+      if (a instanceof win.HTMLAnchorElement && !host.contains(a as never)) {
+        navigations.push({ href: a.href, target: a.target, rel: a.rel });
+        e.preventDefault();
+      }
+    });
     await act(async () =>
       root.render(
         createElement(ChatLink, {
@@ -84,6 +95,7 @@ describe("chat link menu", () => {
     expect(q('[data-testid="chat-link-prod"]')).toBeNull();
     await click(q('[data-testid="chat-link-open"]'));
     expect(opened).toEqual(["/dev/flags#a"]);
+    expect(navigations).toEqual([]);
     expect(q('[data-testid="chat-link-menu"]')).toBeNull();
 
     // Right-click opens it too; the close button shuts it.
@@ -96,6 +108,77 @@ describe("chat link menu", () => {
     await click(q("button[aria-label]:not([role])"));
     expect(q('[data-testid="chat-link-menu"]')).toBeNull();
     expect(win.document.activeElement?.getAttribute("data-testid")).toBe("debug-chat-link");
+  });
+
+  it("Cmd/Ctrl and middle clicks keep native navigation and reach the host guard without a menu", async () => {
+    setup("https://lianki.com/en");
+    const routed: string[] = [];
+    const received: boolean[] = [];
+    const guard = (e: { defaultPrevented: boolean; preventDefault(): void }) => {
+      received.push(e.defaultPrevented);
+      // Stand in for the host guard and avoid actual navigation in this DOM.
+      e.preventDefault();
+    };
+    win.addEventListener("click", guard);
+    win.addEventListener("auxclick", guard);
+    for (const href of ["https://lianki.com/words", "https://other.example/path"]) {
+      await act(async () =>
+        root.render(
+          createElement(ChatLink, {
+            href,
+            children: "link",
+            onOpenPage: (path: string) => routed.push(path),
+          }),
+        ),
+      );
+      for (const init of [
+        { metaKey: true },
+        { ctrlKey: true },
+        { metaKey: true, shiftKey: true },
+        { button: 1 },
+      ]) {
+        const type = "button" in init ? "auxclick" : "click";
+        await act(async () => {
+          q('[data-testid="debug-chat-link"]')!.dispatchEvent(
+            new win.MouseEvent(type, { bubbles: true, cancelable: true, ...init }) as never,
+          );
+        });
+        expect(q('[data-testid="chat-link-menu"]')).toBeNull();
+      }
+    }
+    expect(received).toEqual(Array(8).fill(false));
+    expect(routed).toEqual([]);
+  });
+
+  it("Shift/Alt clicks and modifier drags keep their existing menu/selection behavior", async () => {
+    setup("https://lianki.com/en");
+    await act(async () =>
+      root.render(createElement(ChatLink, { href: "https://lianki.com/words", children: "words" })),
+    );
+    for (const modifier of [{ shiftKey: true }, { altKey: true }]) {
+      await act(async () =>
+        q('[data-testid="debug-chat-link"]')!.dispatchEvent(
+          new win.MouseEvent("click", { bubbles: true, cancelable: true, ...modifier }) as never,
+        ),
+      );
+      expect(q('[data-testid="chat-link-menu"]')).not.toBeNull();
+      await click(q("button[aria-label]:not([role])"));
+    }
+    const down = new win.MouseEvent("pointerdown", { bubbles: true, clientX: 0, clientY: 0 });
+    const drag = new win.MouseEvent("click", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 50,
+      clientY: 0,
+      ctrlKey: true,
+    });
+    await act(async () => {
+      const link = q('[data-testid="debug-chat-link"]')!;
+      link.dispatchEvent(down as never);
+      link.dispatchEvent(drag as never);
+    });
+    expect(drag.defaultPrevented).toBe(true);
+    expect(q('[data-testid="chat-link-menu"]')).toBeNull();
   });
 
   it("on preview: a production action; copy reports success and failure; arrows move focus", async () => {
@@ -140,20 +223,27 @@ describe("chat link menu", () => {
         menu.dispatchEvent(new win.MouseEvent(t, { bubbles: true, cancelable: true }) as never);
     });
 
-    // No navigator.share here: the system item is a plain link that opens elsewhere.
+    // No navigator.share here: the system item is a plain link; this same
+    // origin opens in this tab, not through a new-tab anchor.
     const native = q('[data-testid="chat-link-system-native"]')!;
     let anchors = 0;
+    const assigned: string[] = [];
     const orig = win.HTMLAnchorElement.prototype.click;
     win.HTMLAnchorElement.prototype.click = function () {
       anchors++;
     };
+    const unstub = stubGlobals({
+      location: { href: win.location.href, assign: (u: string) => assigned.push(u) },
+    });
     await act(async () => {
       native.dispatchEvent(
         new win.MouseEvent("click", { bubbles: true, cancelable: true }) as never,
       );
     });
+    unstub();
     win.HTMLAnchorElement.prototype.click = orig;
-    expect(anchors).toBe(1);
+    expect(anchors).toBe(0);
+    expect(assigned).toEqual(["https://preview.lianki.com/my"]);
     expect(closed).toBe(1);
 
     await act(async () => {

@@ -93,6 +93,27 @@ function beforeUpdate(change: () => void) {
 }
 
 describe("one explicit token scope approval", () => {
+  test("identity approvals require the live flag and dev grant, including at write time", async () => {
+    const req = { id, scope: "identity:self" };
+    const approve = () => tokenScopeApi(post(req), deps);
+    expect((await tokenScopeApi(get(id, req.scope), deps)).status).toBe(400);
+    db.raw().exec(
+      "INSERT INTO feature_flags(key,enabled,updated_at,updated_by) VALUES('chat.agent-identities',1,'test','test')",
+    );
+    expect((await approve()).status).toBe(400);
+    dev();
+    expect((await tokenScopeApi(get(id, req.scope), deps)).status).toBe(200);
+    beforeUpdate(() =>
+      db.raw().exec("UPDATE feature_flags SET enabled=0 WHERE key='chat.agent-identities'"),
+    );
+    expect((await approve()).ok).toBe(false);
+    expect(await scopes()).not.toContain(req.scope);
+    deps.db = () => db as unknown as ReturnType<TokenApiDeps["db"]>;
+    db.raw().exec("UPDATE feature_flags SET enabled=1 WHERE key='chat.agent-identities'");
+    expect((await approve()).status).toBe(200);
+    expect(await scopes()).toContain(req.scope);
+  });
+
   test("defaults are chat-only and missing-scope errors contain only the public token id", async () => {
     expect(DEFAULT_TOKEN_SCOPES).toEqual(["chat:read", "chat:write", "chat:ask"]);
     const missing = await checkToken(db as unknown as D1Like, token, "study", now);
@@ -204,7 +225,9 @@ describe("one explicit token scope approval", () => {
       body: JSON.stringify({ id, scope: "study" }),
     });
     expect((await tokenScopeApi(bearer, deps)).status).toBe(403);
-    expect((await tokenScopeApi(new Request(get(), { method: "DELETE" }), deps)).status).toBe(405);
+    expect((await tokenScopeApi(new Request(get(), { method: "PUT" }), deps)).status).toBe(405);
+    // DELETE exists (taking token:mint-child back) but is CSRF-guarded like POST.
+    expect((await tokenScopeApi(new Request(get(), { method: "DELETE" }), deps)).status).toBe(403);
     expect((await tokenScopeApi(new Request(`${get().url}&scope=eval`), deps)).status).toBe(400);
     expect((await tokenScopeApi(get(id, "admin"), deps)).status).toBe(400);
     expect(await scopes()).toEqual(DEFAULT_TOKEN_SCOPES);

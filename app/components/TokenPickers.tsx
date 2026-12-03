@@ -6,10 +6,11 @@ import {
   MAX_EXPIRY_DAYS,
   OWNER_SCOPES,
   SCOPES,
-  SCOPE_IDS,
+  cliTokenScopes,
   type ScopeId,
 } from "@/lib/api-tokens";
 import { isoDay } from "@/lib/dates";
+import { SCOPE_TEXT } from "./token-scope-text";
 
 /**
  * The permission and expiry pickers of a new API token (lib/api-tokens.ts):
@@ -19,16 +20,7 @@ import { isoDay } from "@/lib/dates";
  */
 export type Expiry = { days: number } | { date: string } | null;
 
-export const SCOPE_TEXT: Record<ScopeId, { label: string; hint: string }> = {
-  "apps:publish": { label: "scopeAppsPublish", hint: "scopeAppsPublishHint" },
-  study: { label: "scopeStudy", hint: "scopeStudyHint" },
-  "chat:read": { label: "scopeChatRead", hint: "scopeChatReadHint" },
-  "chat:write": { label: "scopeChatWrite", hint: "scopeChatWriteHint" },
-  "chat:ask": { label: "scopeChatAsk", hint: "scopeChatAskHint" },
-  eval: { label: "scopeEval", hint: "scopeEvalHint" },
-  progress: { label: "scopeProgress", hint: "scopeProgressHint" },
-  "recordings:read": { label: "scopeRecordingsRead", hint: "scopeRecordingsReadHint" },
-};
+export { SCOPE_TEXT };
 
 export function PermissionPicker(p: {
   value: ScopeId[];
@@ -36,13 +28,13 @@ export function PermissionPicker(p: {
   disabled?: boolean;
   /**
    * What the server offers this account (GET /api/token `scopes`): `eval` only
-   * to a site owner. Absent (the CLI login page): everything but OWNER_SCOPES.
+   * to a site owner. Absent: public permissions only, including while Settings is loading.
    */
   offered?: readonly ScopeId[];
 }) {
   const c = useIntlayer("api-tokens") as unknown as Record<string, unknown>;
   const s = (k: string) => textOf(c[k]);
-  const offered = p.offered ?? SCOPE_IDS.filter((id) => !OWNER_SCOPES.includes(id));
+  const offered = p.offered ?? cliTokenScopes();
   const owner = offered.some((id) => OWNER_SCOPES.includes(id));
   return (
     <fieldset data-token-picker="permissions" className="space-y-2" disabled={p.disabled}>

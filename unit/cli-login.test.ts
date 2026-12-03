@@ -203,6 +203,47 @@ describe("the code exchange", () => {
   }
   const codeOf = (redirect: string) => new URL(redirect).searchParams.get("code")!;
 
+  test("identity eligibility is checked at consent and again at code exchange", async () => {
+    const { verifier, params, requestId } = await flow();
+    const pick = {
+      requestId,
+      userId: "u1",
+      state: params.state,
+      expiry: PICK.expiry,
+      scopes: ["identity:self"],
+    };
+    const approve = () => approveRequest(db(), pick, T0 + 1);
+    expect((await approve()).ok).toBe(false);
+    d1.raw().exec(
+      "INSERT INTO feature_flags(key, enabled, updated_at, updated_by) VALUES ('chat.agent-identities', 1, 'test', 'test')",
+    );
+    expect((await approve()).ok).toBe(false);
+    d1.raw().exec(
+      "INSERT INTO account_permission(email,permission,granted_by,granted_at) SELECT email,'dev','test',1 FROM user WHERE id='u1'",
+    );
+    const accepted = await approve();
+    if (!accepted.ok) throw new Error("eligible consent failed");
+    d1.raw().exec("UPDATE feature_flags SET enabled=0 WHERE key='chat.agent-identities'");
+    expect(
+      await exchangeCode(
+        db(),
+        { code: codeOf(accepted.redirect), verifier, redirectUri: params.redirectUri },
+        T0 + 2,
+      ),
+    ).toMatchObject({ ok: false, error: "invalid_grant" });
+  });
+
+  test("an unreadable rollout table refuses identity consent and leaves ordinary consent available", async () => {
+    const { params, requestId } = await flow();
+    const pending = { requestId, userId: "u1", state: params.state, expiry: PICK.expiry };
+    d1.raw().exec("ALTER TABLE feature_flags RENAME TO unavailable_flags");
+    expect(await approveRequest(db(), { ...pending, scopes: ["identity:self"] }, T0 + 1)).toEqual({
+      ok: false,
+      status: 400,
+    });
+    expect((await approveRequest(db(), { ...pending, scopes: ["study"] }, T0 + 2)).ok).toBe(true);
+  });
+
   test("approve → code on the loopback URL → token in the body, once", async () => {
     const { verifier, params, requestId } = await flow();
     const a = await approveRequest(
@@ -486,13 +527,32 @@ describe("apiTokenUser", () => {
 describe("/api/prefs with a Bearer token", async () => {
   const { GET, PATCH } = await import("@/app/api/prefs/route");
   const { NextRequest } = await import("next/server");
-  const at = (init: { method?: string; auth?: string; body?: string; query?: string } = {}) =>
+  const at = (
+    init: { method?: string; auth?: string; body?: string; query?: string; expected?: string } = {},
+  ) =>
     new NextRequest(`https://lianki.com/api/prefs${init.query ?? ""}`, {
       method: init.method ?? "GET",
-      headers: init.auth ? { Authorization: init.auth } : {},
+      headers: {
+        ...(init.auth ? { Authorization: init.auth } : {}),
+        ...(init.expected !== undefined ? { "x-lk-prefs-user": init.expected } : {}),
+      },
       body: init.body,
     });
   const hlc = { timestamp: T0, counter: 0, deviceId: "cli0000001" };
+
+  test("stale account glossary PATCH is refused before any preference write", async () => {
+    await seedToken();
+    const auth = `Bearer ${TOKEN}`;
+    const body = JSON.stringify({ ops: [{ key: "stt.hotwords", value: ["Aurora"], hlc }] });
+    const denied = await PATCH(at({ method: "PATCH", auth, body, expected: "previous-account" }));
+    expect(denied.status).toBe(409);
+    expect(await denied.json()).toEqual({ error: "account-changed" });
+    expect((await (await GET(at({ auth }))).json()).prefs["stt.hotwords"]).toBeUndefined();
+    expect((await PATCH(at({ method: "PATCH", auth, body, expected: "u1" }))).status).toBe(200);
+    expect((await (await GET(at({ auth }))).json()).prefs["stt.hotwords"].value).toEqual([
+      "Aurora",
+    ]);
+  });
 
   test("reads and writes the token's own settings", async () => {
     await seedToken();
@@ -599,6 +659,48 @@ describe("/api/cli-login/token", async () => {
     expect((await del(`Bearer ${j.token}`)).status).toBe(200);
     expect((await del(`Bearer ${j.token}`)).status).toBe(404);
     expect((await self(`Bearer ${j.token}`)).status).toBe(401);
+  });
+
+  test("logout revokes the token's child tokens with it, each in the audit log", async () => {
+    const { createToken } = await import("@/lib/api-tokens");
+    const p = await createToken(
+      db(),
+      { userId: "u1", email: "u1@example.com" },
+      { name: "claude", scopes: ["chat:read"], expiresAt: new Date(Date.now() + 86_400_000) },
+    );
+    const childHash = "c".repeat(64); // fixture row, no real secret
+    await db()
+      .prepare(
+        "INSERT INTO api_tokens (token_hash, email, name, created_at, user_id, scopes, expires_at, parent_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .bind(
+        childHash,
+        "u1@example.com",
+        "claude·子1",
+        new Date().toISOString(),
+        "u1",
+        '["chat:read"]',
+        new Date(Date.now() + 3_600_000).toISOString(),
+        p.id,
+      )
+      .run();
+    const r = await DELETE(
+      new Request("https://lianki.com/api/cli-login/token", {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${p.token}` },
+      }),
+    );
+    expect(r.status).toBe(200);
+    expect(
+      await db()
+        .prepare("SELECT token_hash FROM api_tokens WHERE token_hash = ?")
+        .bind(childHash)
+        .first(),
+    ).toBeNull();
+    const audit = await db()
+      .prepare("SELECT detail FROM security_audit WHERE kind = 'api-token.child-revoke'")
+      .first<{ detail: string }>();
+    expect(audit?.detail).toContain("claude·子1");
   });
 
   test("is rate-limited per IP", async () => {

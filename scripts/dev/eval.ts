@@ -103,7 +103,7 @@
  *       Deleting needs the owner's own session (the chat's + → Inbox →
  *       Delete): `inbox rm` only says so.
  *
- *   bun scripts/dev/eval.ts say [--to <thread|email>] [--quiet] [--supersede|--interject] [--lane <lane>] [--voice <id>] "text"   (or - for stdin)
+ *   bun scripts/dev/eval.ts say [--to <thread|email>] [--quiet] [--supersede|--interject] [--lane <lane>] [--voice <id>] [--play <src> [--title <t>] [--kind file|stream]] "text"   (or - for stdin)
  *       Reply with the saved grant (the chat grant, else the eval grant:
  *       eval implies chat; never pairs), and exit: to the owner by default, or to
  *       a friend's thread by user id or email.
@@ -138,6 +138,12 @@
  *       from credits; without the provider's key the lane's voice reads it;
  *       docs/li-sound-hub.md, "Provider voices"). local:<name> is reserved. An unknown id is refused; a device voice
  *       the page lacks falls back to the lane's voice, never silence.
+ *
+ *       Audio (docs/li-sound-hub.md, "Playing audio from an agent"): --play
+ *       <https URL | file:<id>> puts a ▶ on the line that his phone plays (by
+ *       itself only on a visible, unlocked phone page with the mic off; else
+ *       on a tap). --title names it, --kind file|stream overrides the guess.
+ *       Flag chat.play-audio; the hub refuses it otherwise.
  *
  *   bun scripts/dev/eval.ts voices [--no-pair] [--target <text>] [--cloud]
  *       The ids --voice takes: each open debug page's device voices (read
@@ -253,17 +259,17 @@
  */
 import {
   appendFileSync,
-  chmodSync,
   existsSync,
   fstatSync,
   mkdirSync,
   readFileSync,
   rmSync,
   watch,
-  writeFileSync,
 } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { writePrivateFile } from "./private-file";
+import { terminalText } from "./terminal-text";
 import { randomBytes } from "node:crypto";
 import {
   LOUD_DEPRECATED,
@@ -273,6 +279,8 @@ import {
   chatLine,
   nodeOpts,
   sayLane,
+  sayPlay,
+  type SayPlay,
   sayVolume,
 } from "./node-args";
 import { type ChatMessage, routeTo } from "@/lib/dev-eval";
@@ -280,7 +288,14 @@ import { askState } from "@lianki/debug-chat/ask";
 import { isRouteLane, laneTakes } from "@/lib/lane-route";
 import { VOICES_PROBE, voicesReport } from "./voices-list";
 import { type BusyArgs, beatMessage, endsBeat, idleFor, parseBusyArgs } from "./busy";
-import { ENDED, GRANT_INVALID, chatClose, chatStep, serveClose } from "./eval-grant";
+import {
+  ENDED,
+  GRANT_INVALID,
+  chatClose,
+  chatStep,
+  readLocalSession,
+  serveClose,
+} from "./eval-grant";
 import { DEAD, PONG, keepalive } from "./keepalive";
 import { tailnetHost } from "./tailnet";
 import { clipsOrigins, sinkKeys } from "./clip-sink";
@@ -392,6 +407,13 @@ const interjectFlag = boolFlag("--interject");
  */
 const laneFlag = flag("--lane") ?? (process.env.LIANKI_LANE || undefined);
 const voiceFlag = flag("--voice");
+/**
+ * say --play <src> [--title …] [--kind file|stream]: audio his phone plays on
+ * the line (docs/li-sound-hub.md, "Playing audio from an agent").
+ */
+const playFlag = flag("--play");
+const titleFlag = flag("--title");
+const kindFlag = flag("--kind");
 /** say: deprecated, a no-op (a plain say); accepted so old commands still work. */
 const loudFlag = boolFlag("--loud");
 const labelFlag = flag("--label");
@@ -462,8 +484,7 @@ async function serve() {
     },
   });
   mkdirSync(join(homedir(), ".config", "lianki"), { recursive: true });
-  writeFileSync(SESSION, JSON.stringify({ port: server.port, token, pid: process.pid }));
-  chmodSync(SESSION, 0o600);
+  writePrivateFile(SESSION, JSON.stringify({ port: server.port, token, pid: process.pid }));
   console.error(`Session held on 127.0.0.1:${server.port} — run commands in another shell.`);
   const end = (why: string) => {
     console.error(`Session ended: ${why}`);
@@ -489,13 +510,14 @@ async function serve() {
 /** A running `serve`, if there is one. */
 async function viaSession(code: string): Promise<Msg[] | null> {
   if (!existsSync(SESSION)) return null;
-  const { port, token } = JSON.parse(readFileSync(SESSION, "utf8")) as {
-    port: number;
-    token: string;
-  };
+  const saved = readLocalSession(readFileSync(SESSION, "utf8"));
+  if (!saved) throw new Error("invalid local session metadata");
+  const { port, token } = saved;
   let res: Response;
   try {
     res = await fetch(`http://127.0.0.1:${port}/`, {
+      // The local serve endpoint never redirects; keep its credential on loopback.
+      redirect: "error",
       method: "POST",
       headers: { "x-token": token, "content-type": "application/json" },
       body: JSON.stringify({ code, target }),
@@ -611,13 +633,17 @@ function chat(out?: string, errorsOnly = false) {
       if (m.type === "pending") {
         console.log(JSON.stringify({ type: "pending", code: m.code, label }));
         console.error(
-          `Pairing as "${label}" (chat, 30 days). On the page, tap Allow if it shows code  ${m.code}`,
+          logSafe(
+            `Pairing as "${label}" (chat, 30 days). On the page, tap Allow if it shows code  ${m.code}`,
+          ),
         );
       } else if (m.type === "approved") {
         backoff = 1_000;
         if (typeof m.token === "string") saveTo(TOKEN_FILE, m.token, Number(m.until));
         const until = new Date(Number(m.until)).toISOString();
-        console.error(`${m.resumed ? "Resumed" : "Approved"} (${m.scope}) until ${until}.`);
+        console.error(
+          logSafe(`${m.resumed ? "Resumed" : "Approved"} (${m.scope}) until ${until}.`),
+        );
       } else if (m.type === "history" && Array.isArray(m.messages)) {
         // What was said before this listener started is not new; what was
         // said while it was reconnecting is.
@@ -696,7 +722,7 @@ function chat(out?: string, errorsOnly = false) {
           at: new Date(Number(m.at)).toISOString(),
         });
         if (m.type === "pages-idle" && exitOnIdle) {
-          console.error(`Pages idle (${String(m.thread)}); exiting (--exit-on-idle).`);
+          console.error(`Pages idle (${logSafe(m.thread)}); exiting (--exit-on-idle).`);
           process.exit(0);
         }
       } else if (m.type === "page-changed")
@@ -769,7 +795,7 @@ function chat(out?: string, errorsOnly = false) {
 }
 
 /** Reply with the saved grant (to the owner, or `to` a friend); resolves once the hub has it. */
-function say(text: string, to?: string, volume: SayVolume & SayLane = {}): Promise<Msg> {
+function say(text: string, to?: string, volume: SayVolume & SayLane & SayPlay = {}): Promise<Msg> {
   return sendOnce(
     {
       type: "say",
@@ -869,7 +895,7 @@ async function inbox(op: string, id: string | undefined) {
   // The name is the user's text: only its last part, nothing that climbs out of the dir.
   const name = basename(String(t.item?.name ?? "file")).replace(/^\.+/, "_") || "file";
   const path = join(dir, name);
-  writeFileSync(path, buf);
+  writePrivateFile(path, buf);
   console.log(
     JSON.stringify({
       type: "inbox-file",
@@ -927,7 +953,7 @@ function ask(
       else if (m.type === "asked") {
         askId = String(m.askId);
         if (!wait) done(() => resolve(m));
-        else console.error(`asked (${askId}); waiting for the tap…`);
+        else console.error(logSafe(`asked (${askId}); waiting for the tap…`));
       } else if (m.type === "answered" && askId && m.askId === askId) done(() => resolve(m));
       else if (m.type === "withdrawn" && askId && m.askId === askId)
         done(() => reject(new Error(`ask ${askId} was withdrawn`)));
@@ -1388,7 +1414,12 @@ async function main() {
       console.error(lane.error);
       process.exit(2);
     }
-    console.log(JSON.stringify(await say(text, to, { ...volume, ...lane })));
+    const play = sayPlay(playFlag, titleFlag, kindFlag);
+    if ("error" in play) {
+      console.error(play.error);
+      process.exit(2);
+    }
+    console.log(JSON.stringify(await say(text, to, { ...volume, ...lane, ...play })));
     return;
   }
   if (args[0] === "voices") {
@@ -1424,9 +1455,7 @@ async function main() {
 
 /** A value for the terminal log: control characters (newlines, escapes) become spaces. */
 function logSafe(v: unknown): string {
-  return String(v)
-    .replace(/\n|\r/g, " ")
-    .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ");
+  return terminalText(v);
 }
 
 main().catch((e) => {

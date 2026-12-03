@@ -10,10 +10,13 @@ import {
   type ProgressEntry,
   type ProgressReport,
   displayWidth,
+  agentLabel,
+  parseWho,
   progressHistory,
   waitsOnOwner,
 } from "@/lib/progress";
 import { ETA_HEARD_PATH, compactSpan, etaLineText, parseEtaPing } from "@/lib/eta-ping";
+import { whoShown } from "@/lib/eta-reply";
 import { NUDGE_DEFAULTS, backoffDelayMs, nudgeRules } from "@/lib/eta-nudge";
 import { parseProgressArgs, settleDoneKind } from "@/scripts/dev/progress-args";
 import { roadmapSections } from "@/lib/roadmap-tree";
@@ -58,19 +61,21 @@ type Ping = Record<string, any>;
 
 /** A progress hub; `answer` is the chat hub's reply to each ping. */
 function setup(
-  answer: (p: Ping) => Response = () => Response.json({ ok: true }),
+  answer: (p: Ping) => Response | Promise<Response> = () => Response.json({ ok: true }),
   config?: Record<string, unknown>,
 ) {
   let t = 1_000_000;
   const sockets: FakeSocket[] = [];
   const storage = fakeStorage();
   const pings: Ping[] = [];
+  /** The agents' replies (kind "reply", lib/eta-reply.ts), kept apart from the reminders. */
+  const replies: Ping[] = [];
   const DEBUG = {
     idFromName: (n: string) => n,
     get: () => ({
       fetch: async (req: Request) => {
         const p = (await req.json()) as Ping;
-        pings.push(p);
+        (p.kind === "reply" ? replies : pings).push(p);
         return answer(p);
       },
     }),
@@ -105,6 +110,7 @@ function setup(
     hub,
     storage,
     pings,
+    replies,
     call,
     write,
     heard,
@@ -241,7 +247,7 @@ describe("backoff: after 未说明原因, again at 10, 20, 40… min (at most ev
       ["silent", 4],
     ]);
     expect(etaLineText(h.pings.at(-1) as never, h.now())).toMatch(
-      /^Swipe 仍超时，未说明原因（已超 \d/,
+      /^Swipe: drag it 仍超时，未说明原因（已超 \d/,
     );
     // Explained: no more.
     await h.write({ id: "/w/s", eta: "30m", late: "等 CI" });
@@ -258,6 +264,28 @@ describe("backoff: after 未说明原因, again at 10, 20, 40… min (at most ev
     expect(compactSpan(40 * MIN)).toBe("40M");
   });
 
+  it("a failed silent delivery cannot restore doing over a concurrent completion", async () => {
+    const h = setup(async (p) => {
+      if (p.kind === "silent") {
+        await h.write({ id: "/w/s", status: "done", verified: "delivery completed" });
+        return new Response("unavailable", { status: 503 });
+      }
+      return Response.json({ ok: true });
+    });
+    await h.write({ id: "/w/s", eta: "5m" });
+    for (let i = 0; i < 3; i++) {
+      h.tick(5 * MIN);
+      await h.hub.alarm();
+    }
+    expect(h.entry("/w/s")!.status).toBe("done");
+    expect(h.entry("/w/s")!.evidence).toBe("delivery completed");
+    const count = h.pings.length;
+    h.tick(60 * MIN);
+    await h.hub.alarm();
+    expect(h.pings).toHaveLength(count);
+    expect(h.entry("/w/s")!.silentN).toBeUndefined();
+  });
+
   it("done stops the repeats", async () => {
     const h = setup();
     await h.write({ id: "/w/s", eta: "5m" });
@@ -266,9 +294,26 @@ describe("backoff: after 未说明原因, again at 10, 20, 40… min (at most ev
       await h.hub.alarm();
     }
     await h.write({ id: "/w/s", status: "done", verified: "PR #9 merged" });
+    const done = h.entry("/w/s")!;
+    expect(done.doneKind).toBe("verified");
+    expect(done.evidence).toBe("PR #9 merged");
+    expect(done.etaAt).toBeDefined();
+    for (const key of ["etaSent", "etaSilent", "silentN", "silentAt", "etaCode", "etaMain"])
+      expect((done as unknown as Record<string, unknown>)[key]).toBeUndefined();
+    // Old persisted completed records also get cleaned without losing verification.
+    h.storage.store.set("e:/w/s", {
+      ...done,
+      etaSilent: done.etaAt,
+      silentN: 4,
+      silentAt: h.now(),
+    });
     h.tick(60 * MIN);
     await h.hub.alarm();
     expect(h.kinds("/w/s")).toEqual(["due", "main", "silent"]);
+    expect(h.entry("/w/s")!.silentN).toBeUndefined();
+    expect(h.entry("/w/s")!.silentAt).toBeUndefined();
+    expect(h.entry("/w/s")!.etaSilent).toBeUndefined();
+    expect(h.entry("/w/s")!.doneKind).toBe("verified");
   });
 });
 
@@ -286,7 +331,7 @@ describe("blocked (someone can act now) vs paused (an outside event)", () => {
       reason: "批准 DNS",
       n: 1,
     });
-    expect(etaLineText(h.pings.at(-1) as never)).toBe("Swipe 卡住了，等你——批准 DNS");
+    expect(etaLineText(h.pings.at(-1) as never)).toBe("Swipe: drag it 卡住了，等你——批准 DNS");
     h.tick(10 * MIN);
     await h.hub.alarm();
     h.tick(20 * MIN);
@@ -327,6 +372,104 @@ describe("blocked (someone can act now) vs paused (an outside event)", () => {
     await h.write({ id: "/w/r", status: "blocked", who: "main", needs: "rebase" });
     await h.hub.alarm();
     expect(h.pings.at(-1)).toMatchObject({ lane: "main", n: 1, reason: "rebase" });
+  });
+
+  it("blocked on a specific agent: routed to its lane, the line names the agent and the owner", async () => {
+    const h = setup();
+    await h.write({
+      id: "/w/r",
+      agent: "agy",
+      status: "blocked",
+      who: "@coco (codex)",
+      needs: "中文 TTS 修复",
+    });
+    expect(h.entry("/w/r")!.who).toBe("coco@codex");
+    expect(waitsOnOwner(h.entry("/w/r")!)).toBe(false);
+    await h.hub.alarm();
+    const ping = h.pings.at(-1)!;
+    // The lane still routes it (lane-listen reads eta.lane); the agent rides along.
+    expect(ping).toMatchObject({ kind: "blocked", lane: "codex", agent: "coco", n: 1 });
+    expect(parseEtaPing(ping)).toMatchObject({ lane: "codex", agent: "coco" });
+    expect(etaLineText(ping as never)).toBe(
+      "@coco: Swipe: drag it (/w/r) is blocked on you: 中文 TTS 修复. 哈基米 cannot go on until you act; then tell 哈基米.",
+    );
+    // A non-ASCII agent name, and an owning sub-agent shown the same way.
+    await h.write({ id: "/w/q", agent: "coco@codex", status: "blocked", who: "哈基米@claude" });
+    await h.hub.alarm();
+    const q = h.pings.at(-1)!;
+    expect(q).toMatchObject({ lane: "claude", agent: "哈基米" });
+    expect(etaLineText(q as never)).toBe(
+      "@哈基米 (小克): Swipe: drag it (/w/q) is blocked on you. coco cannot go on until you act; then tell coco.",
+    );
+  });
+
+  it("the reminded agent's ack or report answers the reminder once, in its name", async () => {
+    const h = setup();
+    // An "ETA reached" line went out; the ack answers it: "got it" (no new time yet).
+    await h.write({ id: "/w/e", agent: "coco@codex", eta: "5m" });
+    h.tick(5 * MIN);
+    await h.hub.alarm();
+    const code = h.entry("/w/e")!.etaCode!;
+    expect((await h.call("/ack", { code })).status).toBe(200);
+    expect(h.replies).toHaveLength(1);
+    expect(h.replies[0]).toMatchObject({ id: "/w/e", state: "ack", assignee: "coco@codex" });
+    expect(parseEtaPing(h.replies[0])).toMatchObject({ kind: "reply", state: "ack" });
+    expect(etaLineText(h.replies[0] as never)).toBe("coco：收到「Swipe」，处理中");
+    // Already answered: the later report (with its reason and new time) adds no second reply.
+    await h.write({ id: "/w/e", agent: "coco@codex", eta: "20m", late: "CI 慢" });
+    expect(h.replies).toHaveLength(1);
+    expect(h.kinds("/w/e").at(-1)).toBe("late");
+
+    // A blocked nudge: re-reporting it unchanged answers nothing; unblocking answers it with the new time.
+    await h.write({ id: "/w/n", agent: "agy", status: "blocked", who: "coco@codex", needs: "TTS" });
+    await h.hub.alarm();
+    await h.write({ id: "/w/n", agent: "agy", status: "blocked", who: "coco@codex", needs: "TTS" });
+    expect(h.replies).toHaveLength(1);
+    await h.write({ id: "/w/n", agent: "agy", status: "doing", eta: "20m" });
+    expect(h.replies.at(-1)).toMatchObject({ state: "doing", min: 20, assignee: "agy" });
+    expect(etaLineText(h.replies.at(-1) as never)).toBe(
+      "哈基米：收到「Swipe」，处理中（ETA 20 分钟）",
+    );
+    // A renamed lane (config chat.lanes) reads by its live name; an unknown id stays the id.
+    const rows = [{ id: "agy", name: "咪宝" }];
+    expect(etaLineText(h.replies.at(-1) as never, Date.now(), {}, rows)).toBe(
+      "咪宝：收到「Swipe」，处理中（ETA 20 分钟）",
+    );
+    expect(whoShown("otoji-main", rows)).toBe("otoji-main");
+    expect(whoShown("main")).toBe("main");
+    expect(whoShown("coco@agy", rows)).toBe("coco (咪宝)");
+    // Prototype keys are plain ids, never Object's properties.
+    for (const id of ["constructor", "toString", "__proto__", "hasOwnProperty"])
+      expect(whoShown(id)).toBe(id);
+    // Done after a fresh reminder: "已处理".
+    await h.write({ id: "/w/d", agent: "agy", eta: "5m" });
+    h.tick(5 * MIN);
+    await h.hub.alarm();
+    await h.write({ id: "/w/d", agent: "agy", status: "done", verified: "test" });
+    expect(etaLineText(h.replies.at(-1) as never)).toBe("哈基米：「Swipe」已处理");
+    // No reminder out: a plain report answers nothing.
+    await h.write({ id: "/w/z", agent: "agy", pct: 10 });
+    expect(h.replies).toHaveLength(3);
+  });
+
+  it("--who: owner, a lane, or an agent in a lane; anything else is refused", async () => {
+    expect(parseWho("owner")).toEqual({ lane: "owner" });
+    expect(parseWho("@codex")).toEqual({ lane: "codex" });
+    expect(parseWho("coco@codex")).toEqual({ lane: "codex", agent: "coco" });
+    expect(parseWho("coco (codex)")).toEqual({ lane: "codex", agent: "coco" });
+    expect(parseWho("哈基米@claude")).toEqual({ lane: "claude", agent: "哈基米" });
+    expect(parseWho("codex@codex")).toEqual({ lane: "codex" });
+    for (const bad of ["coco@owner", "co co@codex", "coco@", "@", "coco@co dex", "a:b@codex"])
+      expect(parseWho(bad)).toBeUndefined();
+    expect(agentLabel("coco@codex")).toBe("coco (codex)");
+    expect(agentLabel("agy")).toBe("agy");
+    const h = setup();
+    expect((await h.write({ id: "/w/x", status: "blocked", who: "co co@codex" })).status).toBe(400);
+    // The CLI takes the same forms.
+    const base = ["--agent", "a", "--task", "R: x", "--status", "blocked"];
+    expect(parseProgressArgs([...base, "--who", "coco@codex"])).toMatchObject({
+      cmd: "report",
+    });
   });
 
   it("paused (waiting): no ETA line, no 未说明原因, no nudges, no --late needed", async () => {

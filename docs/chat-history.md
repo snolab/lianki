@@ -27,9 +27,18 @@ text (`scene`) — page text, and on a private screen
 (`[data-lk-private-screen]`: /vibe, a transcript in /reader) private speech,
 which is not chat (docs/vibe.md); STT before polish (`raw`, `parts`); the page
 label (path, user agent); avatars, emails; attachment ids (files stay in the
-inbox); timings, speaker tags, wake modes. No audio and no clip ids are ever on
+inbox); timings, speaker tags, wake modes. **Echoes** (his voice lines the hub
+judged our own read-aloud heard back, [echo-suppression.md](echo-suppression.md))
+are never lines at all, so never kept, until he taps "This was me". No audio and no clip ids are ever on
 a line. Tested in `unit/chat-log.test.ts` and `unit/debug-hub.test.ts`
 ("chat history").
+
+**How long.** Chat lines are kept until he deletes them (below); nothing
+expires them. The speech itself (audio + its transcript, every utterance
+while the mic is on) is not here but in /my/recordings
+([recordings.md](recordings.md)), and is likewise **kept permanently**
+since 2026-11-25: `recordings.retentionDays` defaults to 0, no automatic
+deletion, only his own delete. The page's notice says so.
 
 **On the device.** The last `chat.cacheLines` (default 40) lines of the
 signed-in account's thread are also kept in the browser (`lk:chat-cache`,

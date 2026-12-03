@@ -323,6 +323,7 @@ test("permission picker toggles only offered scopes and preserves other selectio
     const onChange = (value: import("../lib/api-tokens").ScopeId[]) => changes.push(value);
     await render(<PermissionPicker value={["chat:read"]} onChange={onChange} />);
     expect(host.querySelector('[data-scope="eval"]')).toBeNull();
+    expect(host.querySelector('[data-scope="identity:self"]')).toBeNull();
     expect(host.textContent).toContain("never");
     await click('[data-scope="study"]');
     expect(changes.at(-1)).toEqual(["chat:read", "study"]);

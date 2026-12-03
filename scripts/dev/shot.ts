@@ -25,6 +25,7 @@ import { hostname } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { RESULT_MS, controller, run } from "./eval-socket";
 import { pageShot } from "./shot-page";
+import { terminalText } from "./terminal-text";
 import {
   MAX_DPR,
   Reassembler,
@@ -39,7 +40,7 @@ import {
 
 const parsed = parseShotArgs(process.argv.slice(2));
 if ("error" in parsed) {
-  console.error(`${parsed.error}\n(bun scripts/dev/shot.ts --help)`);
+  console.error(`${terminalText(parsed.error)}\n(bun scripts/dev/shot.ts --help)`);
   process.exit(2);
 }
 const args: ShotArgs = parsed;
@@ -102,7 +103,9 @@ async function main() {
       written++;
       console.log(path);
       console.error(
-        `shot ${shot.i + 1}/${args.burst}: ${shot.w}×${shot.h} ${size(png.length)} · render ${shot.ms} ms on the page (at +${shot.at} ms) · here after ${Math.round(performance.now() - t0)} ms · ${relative(process.cwd(), path)} · ${piece.page.slice(0, 60)}`,
+        terminalText(
+          `shot ${shot.i + 1}/${args.burst}: ${shot.w}×${shot.h} ${size(png.length)} · render ${shot.ms} ms on the page (at +${shot.at} ms) · here after ${Math.round(performance.now() - t0)} ms · ${relative(process.cwd(), path)} · ${piece.page.slice(0, 60)}`,
+        ),
       );
     },
   });
@@ -111,26 +114,28 @@ async function main() {
   for (const r of results) {
     if (r.ok !== true) {
       failed = true;
-      console.error(`${String(r.page ?? "page").slice(0, 60)}: ${String(r.error)}`);
+      console.error(
+        `${terminalText(String(r.page ?? "page").slice(0, 60))}: ${terminalText(r.error)}`,
+      );
       continue;
     }
     let v: { errors?: string[]; importMs?: number; scale?: number } = {};
     try {
       v = JSON.parse(String(r.value));
     } catch {}
-    for (const e of v.errors ?? []) console.error(`shot ${e}`);
+    for (const e of v.errors ?? []) console.error(`shot ${terminalText(e)}`);
     if (v.errors?.length) failed = true;
     console.error(
-      `done in ${Math.round(performance.now() - t0)} ms after connecting (${Math.round(t0 - c0)} ms; import ${v.importMs} ms, scale ${v.scale}×) · ${String(r.page ?? "").slice(0, 60)}`,
+      `done in ${Math.round(performance.now() - t0)} ms after connecting (${Math.round(t0 - c0)} ms; import ${terminalText(v.importMs)} ms, scale ${terminalText(v.scale)}×) · ${terminalText(String(r.page ?? "").slice(0, 60))}`,
     );
   }
   if (!results.length) console.error("no page answered (is a debug page open and in front?)");
   const missing = parts.pending();
-  if (missing.length) console.error(`incomplete: ${missing.join(", ")}`);
+  if (missing.length) console.error(`incomplete: ${missing.map(terminalText).join(", ")}`);
   process.exit(failed ? 1 : 0);
 }
 
 main().catch((e) => {
-  console.error((e as Error).message);
+  console.error(terminalText((e as Error).message));
   process.exit(1);
 });

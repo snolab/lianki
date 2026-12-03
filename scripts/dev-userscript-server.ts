@@ -20,11 +20,13 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { readFileSync, watch } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { buildPartner } from "./build-partner-embed";
+import { portableWindowPlugin } from "./portable-window-plugin";
 import {
   type DevClient,
   cleanClientId,
   cleanErrorReport,
   isPublicRequest,
+  isQuickTunnelOrigin,
   readCapped,
   renderLoader,
   touchClient,
@@ -104,6 +106,8 @@ async function build(): Promise<boolean> {
       define: {
         __LK_PARTNER_SRC__: JSON.stringify(`${origin}/partner-embed.js?rev=${partnerRev}`),
       },
+      // 随身Li's bundled chat window: this same partner build (portable-window-plugin.ts).
+      plugins: [portableWindowPlugin(p)],
     });
     if (!out.success) throw new Error(out.logs.map(String).join("\n"));
     const code = await out.outputs[0].text();
@@ -360,7 +364,7 @@ function startTunnel() {
     if (/Registered tunnel connection|Connection [0-9a-f-]+ registered/i.test(s)) routable = true;
     // A named tunnel prints no URL — its hostname came from --origin, so a
     // registered connection is the only signal there is.
-    if (!announced && routable && (TUNNEL_NAME || origin.includes("trycloudflare.com"))) {
+    if (!announced && routable && (TUNNEL_NAME || isQuickTunnelOrigin(origin))) {
       announced = true;
       void announceWhenReachable();
     }
@@ -404,7 +408,7 @@ function banner(reachable = true) {
   bundle → API:  ${APP_ORIGIN}
   rev ${rev} · v${version}
 ${
-  origin.includes("trycloudflare.com")
+  isQuickTunnelOrigin(origin)
     ? "  NOTE quick tunnel: this hostname dies with this process, and the\n" +
       "       installed loader has it baked in. For an install that survives\n" +
       "       restarts use a named tunnel + --origin (see docs).\n"

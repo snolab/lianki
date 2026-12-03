@@ -6,6 +6,7 @@
  *
  *   GET                                  → {account, scopes, expiryDays, maxExpiryDays, tokens}
  *   POST   {name, scopes, expiry}        → {token, id, …}  the secret, this once
+ *   PATCH  {id, name}                   → {ok, id, name}  same secret and permissions
  *   DELETE {id}                          → {ok}            one click on the page
  *
  * `expiry` is {days} (EXPIRY_DAYS) or {date}; there is no default. Writes are
@@ -23,18 +24,22 @@ import {
   EXPIRY_DAYS,
   FORBIDDEN_SCOPES,
   MAX_EXPIRY_DAYS,
+  MINT_CHILD,
   OWNER_SCOPES,
   SCOPES,
   type TokenOwner,
   cleanTokenName,
   createToken,
   listTokens,
+  ownTokenName,
   parseExpiry,
   parseScopes,
   revokeToken,
+  renameToken,
   tagOf,
 } from "@/lib/api-tokens";
 import { type AuditDb, audit } from "@/lib/security/audit-log";
+import { auditChildRevoke } from "@/lib/api-token-child";
 
 export type TokenApiDeps = {
   /** The session's account, or null for a guest. */
@@ -42,8 +47,12 @@ export type TokenApiDeps = {
   db: () => D1Like & AuditDb;
   /** Does this account hold `dev` now (lib/permissions.ts)? Only then is `eval` offered or accepted. Absent: no. */
   siteOwner?: (userId: string) => Promise<boolean>;
+  /** Allow creating/renaming untitled identity tokens and `identity:self` (`chat.agent-identities` + owner). */
+  allowUntitled?: (userId: string) => Promise<boolean>;
   /** Revoked tokens' listening sockets close (lib/push-chat-tokens.ts). */
   revoked: (ids: string[]) => Promise<void>;
+  /** The flag `tokens.child`, read now: the page then offers the "may mint child tokens" switch. Absent: off. */
+  childTokens?: () => Promise<boolean>;
   /** At most this many live tokens per account. */
   maxTokens?: number;
   now?: () => number;
@@ -69,41 +78,83 @@ export async function tokenApi(req: Request, deps: TokenApiDeps): Promise<Respon
   const db = deps.db();
 
   const isOwner = async () => (deps.siteOwner ? deps.siteOwner(owner.userId) : false);
+  const untitledAllowed = async () =>
+    deps.allowUntitled ? deps.allowUntitled(owner.userId) : false;
   if (req.method === "GET") {
-    const site = await isOwner();
+    const [site, untitledOk] = await Promise.all([isOwner(), untitledAllowed()]);
+    // `token:mint-child` is never on the create form: it is switched on a token's row.
+    const offered = SCOPES.filter(
+      (s) =>
+        s.id !== MINT_CHILD &&
+        (site || !OWNER_SCOPES.includes(s.id)) &&
+        (untitledOk || s.id !== "identity:self"),
+    );
+    const child = site && deps.childTokens ? await deps.childTokens().catch(() => false) : false;
     return json({
       account: owner.email,
-      scopes: site ? SCOPES : SCOPES.filter((s) => !OWNER_SCOPES.includes(s.id)),
+      scopes: offered,
       expiryDays: EXPIRY_DAYS,
       maxExpiryDays: MAX_EXPIRY_DAYS,
       ...(site ? { evalMaxDays: EVAL_MAX_DAYS } : {}),
+      ...(child ? { childTokens: true } : {}),
       tokens: await listTokens(db, owner, now),
     });
   }
 
-  if (req.method !== "POST" && req.method !== "DELETE") return json({ error: "Method" }, 405);
+  if (req.method !== "POST" && req.method !== "DELETE" && req.method !== "PATCH")
+    return json({ error: "Method" }, 405);
   if (!jsonWrite(req)) return json({ error: "Forbidden" }, 403);
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   if (!body) return json({ error: "Expected JSON" }, 400);
 
+  if (req.method === "PATCH") {
+    if (Array.isArray(body) || Object.keys(body).some((key) => key !== "id" && key !== "name"))
+      return json({ error: "Only id and name may be changed" }, 400);
+    const name = cleanTokenName(body.name);
+    if (!name) return json({ error: "name: 1–40 characters" }, 400);
+    const current = await ownTokenName(db, owner, body.id);
+    if (!current) return json({ error: "Not found" }, 404);
+    if (!current.name && !(await untitledAllowed())) return json({ error: "Not available" }, 403);
+    const renamed = await renameToken(db, owner, body.id, name, now);
+    if (!renamed) return json({ error: "Not found" }, 404);
+    await audit(
+      db,
+      { kind: "api-token.rename", actor: owner.userId, subject: tagOf(renamed.id), detail: name },
+      now,
+    );
+    return json({ ok: true, id: renamed.id, name: renamed.name });
+  }
+
   if (req.method === "DELETE") {
     const gone = await revokeToken(db, owner, body.id);
     if (!gone) return json({ error: "Not found" }, 404);
-    await audit(db, {
-      kind: "api-token.revoke",
-      actor: owner.userId,
-      subject: tagOf(gone.id),
-      detail: `${gone.name} [${gone.scopes.join(" ")}]`,
-    });
-    await deps.revoked([gone.id]);
-    return json({ ok: true });
+    if (gone.parentId) await auditChildRevoke(db, owner.userId, gone, "by owner", now);
+    else
+      await audit(db, {
+        kind: "api-token.revoke",
+        actor: owner.userId,
+        subject: tagOf(gone.id),
+        detail: `${gone.name} [${gone.scopes.join(" ")}]`,
+      });
+    // Its children went with it (revokeToken): each one in the log, each socket closed.
+    for (const c of gone.children)
+      await auditChildRevoke(db, owner.userId, c, `with parent ${tagOf(gone.id)}`, now);
+    await deps.revoked([gone.id, ...gone.children.map((c) => c.id)]);
+    return json({ ok: true, children: gone.children.length });
   }
 
-  const name = cleanTokenName(body.name);
-  if (!name) return json({ error: "name: 1–40 characters" }, 400);
+  const wantsIdentity =
+    body.untitled === true || (Array.isArray(body.scopes) && body.scopes.includes("identity:self"));
+  const untitledOk = wantsIdentity ? await untitledAllowed() : false;
+  if (wantsIdentity && !untitledOk) return json({ error: "Not available" }, 403);
+  const untitled = body.untitled === true && untitledOk;
+  const name = untitled ? "" : cleanTokenName(body.name);
+  if (name === null) return json({ error: "name: 1–40 characters" }, 400);
   if (
     Array.isArray(body.scopes) &&
-    body.scopes.some((s) => (FORBIDDEN_SCOPES as readonly unknown[]).includes(s))
+    body.scopes.some(
+      (s) => (FORBIDDEN_SCOPES as readonly unknown[]).includes(s) || s === MINT_CHILD,
+    )
   )
     return json({ error: "scopes: that permission does not exist for tokens" }, 400);
   // An owner-only permission asks for the `dev` grant first; for anyone else it does not exist.

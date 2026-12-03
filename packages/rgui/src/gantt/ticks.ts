@@ -125,15 +125,16 @@ export function axisTicks(
   w: number,
   now: number,
   charPx = CHAR_PX,
+  nowLabel = "Now",
 ): Tick[] {
   const width = Math.max(1, w);
-  const step = tickStep(a.pxPerMs, tickMinPx(charPx));
+  const step = tickStep(a.pxPerMs, Math.max(tickMinPx(charPx), labelPx(nowLabel, charPx) + TICK_GAP_PX));
   const from = Math.max(a.lo, timeAt(a, scrollLeft - width));
   const to = Math.min(a.hi, timeAt(a, scrollLeft + 2 * width));
   const out: Tick[] = [];
   for (let k = Math.ceil((from - now) / step); now + k * step <= to; k++) {
     const t = now + k * step;
-    out.push({ t, x: xOf(a, t), label: axisLabel(t - now), now: k === 0 });
+    out.push({ t, x: xOf(a, t), label: k === 0 ? nowLabel : axisLabel(t - now), now: k === 0 });
   }
   return out;
 }
@@ -162,13 +163,14 @@ export function logTicks(
   w: number,
   now: number,
   charPx = CHAR_PX,
+  nowLabel = "Now",
 ): Tick[] {
   const width = Math.max(1, w);
   const x0 = logX(a, now, now);
-  const all: Tick[] = [{ t: now, x: x0, label: "Now", now: true }];
+  const all: Tick[] = [{ t: now, x: x0, label: nowLabel, now: true }];
   for (const side of [-1, 1]) {
     let lastX = x0;
-    let lastW = labelPx("Now", charPx);
+    let lastW = labelPx(nowLabel, charPx);
     for (const d of LOG_TICKS) {
       const t = now + side * d;
       const x = logX(a, t, now);
@@ -192,5 +194,6 @@ export const scaleTicks = (
   w: number,
   now: number,
   charPx = CHAR_PX,
+  nowLabel = "Now",
 ) =>
-  isLog(a) ? logTicks(a, scrollLeft, w, now, charPx) : axisTicks(a, scrollLeft, w, now, charPx);
+  isLog(a) ? logTicks(a, scrollLeft, w, now, charPx, nowLabel) : axisTicks(a, scrollLeft, w, now, charPx, nowLabel);

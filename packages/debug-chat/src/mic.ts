@@ -14,10 +14,12 @@
  * the rolling chunks, and its final is handed to `upload` as `info.local`,
  * which falls back to /api/debug/stt when it fails.
  */
+import { liveMic } from "./live-mic";
 import { chatExtra } from "./chat-ui-locales";
 import type { UttMarks } from "./latency";
 import type { BeginOpts, LocalFinal, LocalPart, LocalUtt } from "./local-stt";
-import { STT_PROMPTS } from "./stt-hint";
+import { STT_PROMPTS, STT_CONTEXT_WIRE_TEXT_CHARS } from "./stt-hint";
+import { pageScene, PRIVATE_SCREEN } from "./scene";
 import { levelOf, publishLevel } from "./voice-level";
 import {
   GAP,
@@ -38,9 +40,22 @@ import type { FilterVerdict } from "./local-stt";
 import type { SpeakerTag } from "./wire";
 import type { SpotResult, WakeSpot } from "./wake";
 import { wakeMention } from "./polish";
+import {
+  type ShortAnswerLimits,
+  awaitingAnswer,
+  keepShortAnswer,
+  shortAnswerLimits,
+} from "./short-answer";
 
+/** Someone else's voice, or our own TTS voice heard back ("self", docs/echo-suppression.md): never a wake. */
+const notHim = (d: string | undefined) => d === "other" || d === "self";
 /** Longest utterance: past this it is cut and sent, and listening goes on. */
 export const MAX_UTTERANCE_MS = 30_000;
+/**
+ * Audio kept from before the VAD's start, for a misfire kept as a short answer
+ * (short-answer.ts): vad-web's own pre-speech pad comes only with a speech end.
+ */
+export const MISFIRE_PRE_ROLL_MS = 320;
 /**
  * The longest a passive utterance waits for the wake gate's verdict (the
  * spotter's load timeout plus one check, with room to spare). Past it the
@@ -252,7 +267,6 @@ const QUESTION_CJK =
   /(?:吗|嗎|呢|么|麼|吧|か|かな|かしら|の|でしょう|ですか|ますか|니까|나요|까요)$/u;
 const QUESTION_LATIN =
   /^(?:what|why|how|when|where|who|whom|whose|which|can|could|do|does|did|is|are|was|were|will|would|should|shall|may|might|have|has|had)\b/i;
-const TRAILING_PUNCT = /[\p{P}\s]+$/u;
 
 /**
  * Spoken text always ends a sentence ("auto-punctuate, then commit"): Whisper
@@ -263,9 +277,8 @@ const TRAILING_PUNCT = /[\p{P}\s]+$/u;
 export function punctuate(text: string): string {
   const t = text.trim();
   if (!t || /[\p{P}～]$/u.test(t)) return t;
-  const bare = t.replace(TRAILING_PUNCT, "");
-  if (CJK.test(t)) return t + (QUESTION_CJK.test(bare) ? "？" : "。");
-  return t + (QUESTION_LATIN.test(bare) ? "?" : ".");
+  if (CJK.test(t)) return t + (QUESTION_CJK.test(t) ? "？" : "。");
+  return t + (QUESTION_LATIN.test(t) ? "?" : ".");
 }
 
 /** Letters or digits in any script: something was actually said. */
@@ -891,6 +904,11 @@ export function createMic(d: {
   guard?: Partial<SttGuardLimits>;
   /** The repetition guard's limits (stt-repeat.ts); default: the live config ones. */
   repeat?: () => RepeatLimits;
+  /**
+   * Short answers (short-answer.ts): their limits and whether a question waits
+   * for one now; default: the live config and the page's thread.
+   */
+  answer?: { limits?: () => ShortAnswerLimits; awaiting?: () => boolean };
   /** Rolling partial chunks for long utterances (on unless false). */
   partials?: boolean;
   /** The local streaming STT, if one is configured now (asked at each utterance). */
@@ -941,6 +959,28 @@ export function createMic(d: {
   /** The utterance being captured: its frames, and its seq once a partial reserved one. */
   let live: Float32Array[] = [];
   let liveLen = 0;
+  /**
+   * The last frames heard before the capture began (MISFIRE_PRE_ROLL_MS), each
+   * with its session and time. Only frames of plain listening: never held,
+   * cue, shadow or enrolment audio. Cleared on every boundary (on, off, hold,
+   * enrolment, a cue, each utterance consumed), so audio of an earlier session
+   * or moment never leaves the device with a later one.
+   */
+  let preRoll: { frame: Float32Array; g: number; at: number }[] = [];
+  let preRollLen = 0;
+  const clearPreRoll = () => {
+    preRoll = [];
+    preRollLen = 0;
+  };
+  /** The pre-roll an utterance of session `g`, begun at `from`, may carry. */
+  const preRollFor = (g: number, from: number | undefined) =>
+    from === undefined
+      ? []
+      : preRoll
+          .filter((p) => p.g === g && p.at >= from - MISFIRE_PRE_ROLL_MS && p.at <= from)
+          .map((p) => p.frame);
+  const answerLimits = () => d.answer?.limits?.() ?? shortAnswerLimits();
+  const awaiting = () => d.answer?.awaiting?.() ?? awaitingAnswer();
   let sincePartial = 0;
   let cur: number | null = null;
   let partialBusy = false;
@@ -1124,6 +1164,8 @@ export function createMic(d: {
       ep.quiet = 0;
       ep.partial = "";
       enrolling = d.enrol?.active() ?? false;
+      if (enrolling || shadow) liveMic().publish(null);
+      if (enrolling || shadow) clearPreRoll();
       if (enrolling) {
         // An enrolment sentence: streamed (for the end of speech and its text), nothing else.
         gated = false;
@@ -1152,10 +1194,28 @@ export function createMic(d: {
       // within 0.2 s even while the transcript has not changed yet.
       publishLevel(held || guarded ? 0 : levelOf(frame, prob));
       if (!held && !guarded && !shadow) d.adapt?.frame(frame, prob, state === "capturing");
+      // Opt-in Live routes see only public capture, never held/cue/shadow/enrolment audio.
+      liveMic().publish(
+        !held && !guarded && !shadow && !enrolling && !d.enrol?.active() ? frame : null,
+      );
       // The noise floor: Silero's probability on what is heard between utterances.
       if (prob !== undefined && state === "listening" && !guarded)
         ep.floor += (prob - ep.floor) * FLOOR_ALPHA;
-      if (state !== "capturing") return;
+      if (state !== "capturing") {
+        // Plain listening only; anything else ends the pre-roll (a cue starting, a hold, enrolment).
+        if (state !== "listening" || held || guarded || shadow || enrolling || d.enrol?.active())
+          clearPreRoll();
+        else {
+          preRoll.push({ frame, g, at: now() });
+          preRollLen += frame.length;
+          while (
+            preRoll.length > 1 &&
+            preRollLen - preRoll[0].frame.length >= toSamples(MISFIRE_PRE_ROLL_MS)
+          )
+            preRollLen -= preRoll.shift()!.frame.length;
+        }
+        return;
+      }
       if (
         d.cue &&
         !guarded &&
@@ -1225,6 +1285,23 @@ export function createMic(d: {
     onMisfire() {
       d.adapt?.end(false);
       if (g !== gen || held) return;
+      // Too little speech for the VAD, but maybe one syllable ("要"): transcribed, and
+      // kept only as a short answer (short-answer.ts; the guard's "short-speech").
+      // Never for silent audio: the guard would drop it anyway ("silent-audio").
+      const heardMs = toMs(speechLen);
+      const rescue =
+        !tainted &&
+        !shadow &&
+        !enrolling &&
+        !gated &&
+        probN > 0 &&
+        liveLen > 0 &&
+        heardMs >= answerLimits().minSpeechMs &&
+        loudestFrameRms(concat(live)) >= { ...guardLimits(), ...d.guard }.minFrameRms;
+      d.log?.({ ev: "vad-misfire", speechMs: heardMs, rescued: rescue });
+      const pre = rescue ? preRollFor(g, speechStart) : [];
+      clearPreRoll();
+      if (rescue) return void endedIn(g, concat([...pre, ...live]), true);
       shadow = false;
       clearTimer(cap);
       dropUtt();
@@ -1235,6 +1312,16 @@ export function createMic(d: {
     onSpeechEnd(audio) {
       // Only speech that is kept teaches the speech level (never the agent's echo).
       d.adapt?.end(g === gen && !held && !tainted && !shadow);
+      endedIn(g, audio, false);
+    },
+  });
+  /**
+   * One utterance ended: to the wake gate, the enrolment or the upload.
+   * `short`: a misfire kept for the short-answer check (no end cue: it may be dropped).
+   */
+  function endedIn(g: number, audio: Float32Array, short: boolean) {
+    clearPreRoll();
+    {
       const u = utt;
       utt = null;
       // Heard while the agent spoke (or begun before it did): the reply's echo, dropped.
@@ -1259,7 +1346,7 @@ export function createMic(d: {
         return;
       }
       if (mine && state === "capturing") set("listening");
-      if (mine && !gated && !enrolling) d.cue?.edge("end");
+      if (mine && !gated && !enrolling && !short) d.cue?.edge("end");
       const seq = mine && cur !== null ? cur : q.add();
       if (mine) {
         cur = null;
@@ -1356,7 +1443,8 @@ export function createMic(d: {
             if (!local) return wake();
             local.then(
               (f) => {
-                if (f.speaker?.decision !== "other" && !f.filtered) return wake(f);
+                // Our own TTS voice saying the name (stt.self-voice) wakes nothing either.
+                if (!notHim(f.speaker?.decision) && !f.filtered) return wake(f);
                 keepPassive(audio, Promise.resolve(f));
                 if (f.filtered) d.filtered?.(f.filtered);
                 otherDrops++;
@@ -1380,9 +1468,9 @@ export function createMic(d: {
         );
         return;
       }
-      send(seq, audio, ms, prob, u?.end(audio));
-    },
-  });
+      send(seq, audio, ms, prob, u?.end(audio), undefined, short);
+    }
+  }
   /** Upload one final utterance and hand its transcript to the queue in order. */
   const send = (
     seq: number,
@@ -1392,6 +1480,8 @@ export function createMic(d: {
     local?: Promise<LocalFinal>,
     /** The @mention a wake name heard (polish.ts wakeMention); not for dropped lines. */
     lead?: string,
+    /** A VAD misfire kept for the short-answer check (the guard's "short-speech"). */
+    short = false,
   ) => {
     const wav = encodeWav(audio);
     let signals: SttSignals | undefined;
@@ -1450,17 +1540,28 @@ export function createMic(d: {
               dropped: c.drop,
               removedChars: c.removed.join("").length,
             });
+          // A short answer in its context ("要" to a question, "小克 苹果"): the
+          // minimum-speech gates step down for it (short-answer.ts).
+          const lim = answerLimits();
+          const answer = !c.drop && !!text.trim() && keepShortAnswer(text, awaiting(), lim);
           // The silence guard: before the queue, so the taps, the chat, the send
           // and its cue, and the polish never hear a dropped line.
+          const evidence = {
+            speechMs: ms,
+            prob,
+            frameRms: loudestFrameRms(audio),
+            signals,
+            short,
+            answerMinSpeechMs: lim.minSpeechMs,
+          };
+          const limits = { ...guardLimits(), ...d.guard };
           const reason = c.drop
             ? null
             : looped?.action === "drop"
               ? ("repetition" as const)
-              : judgeFinal(
-                text,
-                { speechMs: ms, prob, frameRms: loudestFrameRms(audio), signals },
-                { ...guardLimits(), ...d.guard },
-              );
+              : judgeFinal(text, { ...evidence, answer }, limits);
+          // Logged only when the exemption kept a line the gates would have dropped.
+          const rescued = answer && !c.drop && !reason && !!judgeFinal(text, evidence, limits);
           const drop = c.drop || !!reason;
           if (reason) {
             d.log?.({
@@ -1472,14 +1573,16 @@ export function createMic(d: {
               decoder: signals?.decoder,
               logprob: signals?.logprob,
               vadShare: signals?.vadShare,
+              ...(short ? { short } : {}),
             });
-          }
+          } else if (rescued)
+            d.log?.({ ev: "stt-short-answer", chars: text.length, ms, ...(short ? { short } : {}) });
           d.timing?.(seq, {
             t_sttDone: now(),
             dropped: drop || !text.trim(),
             ...(looped?.action === "trim" ? { repeat: "trimmed" as const } : {}),
           });
-          const other = spk?.decision === "other";
+          const other = notHim(spk?.decision);
           // Split by speaker on the Mac, and the text is the Mac's as it came: one line per
           // part, each noted as it lands (report). Anything changed it: one line, as before.
           // A wake name in front ("coco, …") makes it one line, addressed.
@@ -1536,6 +1639,7 @@ export function createMic(d: {
   };
   const on = async () => {
     const g = ++gen;
+    clearPreRoll();
     partialsOn = d.partials !== false;
     set("loading");
     let v: Vad;
@@ -1562,6 +1666,8 @@ export function createMic(d: {
     set("listening");
   };
   async function off() {
+    liveMic().publish(null);
+    clearPreRoll();
     if (state === "off") return;
     gen++;
     clearTimer(cap);
@@ -1591,7 +1697,9 @@ export function createMic(d: {
   function hold(on: boolean) {
     if (held === on) return;
     held = on;
+    clearPreRoll();
     if (on) {
+      liveMic().publish(null);
       tainted = true;
       clearTimer(cap);
       dropUtt();
@@ -1634,10 +1742,18 @@ export async function postStt(
   const query = new URLSearchParams();
   if (hint) query.set("hint", hint);
   if (options.model) query.set("model", options.model);
+  // Reuse the scene already allowed on spoken chat lines, never inspect another tab or form.
+  let encodedContext = "";
+  try {
+    if (!globalThis.document?.querySelector(PRIVATE_SCREEN)) {
+      const scene = pageScene();
+      encodedContext = encodeURIComponent([scene?.title, scene?.screen].filter(Boolean).join(" ").slice(0, STT_CONTEXT_WIRE_TEXT_CHARS));
+    }
+  } catch {}
   const res = await f(query.size ? `/api/debug/stt?${query}` : "/api/debug/stt", {
     method: "POST",
     body: wav as unknown as BodyInit,
-    headers: { "content-type": type },
+    headers: { "content-type": type, ...(encodedContext ? { "x-lk-stt-context": encodedContext } : {}) },
     ...(options.signal ? { signal: options.signal } : {}),
   });
   const out = (await res.json().catch(() => ({}))) as Partial<SttResult> & { error?: string };

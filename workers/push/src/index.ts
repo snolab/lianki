@@ -1,3 +1,4 @@
+import { PAGE_CHAT_HTTP_INTERNAL_PATH } from "../../../lib/page-chat-http-wire";
 /**
  * lianki-push — the new-version notice, event-driven end to end
  * (app/components/VersionNotice.tsx is the page's side), and the owner's
@@ -50,6 +51,10 @@
  *   GET/POST /internal/friends The main Worker's owner-only /api/dev/friends,
  *                              over its PUSH binding: list chat users, read
  *                              one's thread, Block or unblock (debug.ts).
+ *   GET  /internal/sub-threads?base=<owner|userId>
+ *                              The main Worker's /api/chat/sites: that
+ *                              account's per-site Li threads (origin, last
+ *                              line, time; lib/li-thread.ts, debug.ts).
  *   POST /api/version/chat     `lianki chat say|ask|read` with an API token
  *   GET  /api/version/chat     (Authorization: Bearer lk_…), or a WebSocket for
  *                              `lianki chat listen` (the token in its first
@@ -86,10 +91,16 @@ import {
   DEBUG_ORIGIN,
   DEV_BRIDGE_HEADER,
   EMBED_HEADER,
+  PAGE_CHAT_HEADER,
+  SUB_ORIGIN_HEADER,
+  SUB_THREAD_HEADER,
+  SUB_THREADS_PATH,
   boxChatTicket,
   debugIdentity,
+  liChatTicket,
   offersPartner,
   partnerTicket,
+  pageChatTicket,
 } from "./auth";
 import {
   FINGERPRINTS_HEADER,
@@ -299,6 +310,9 @@ export default {
       for (const h of Object.values(IDENTITY_HEADERS)) headers.delete(h);
       headers.delete(DEV_BRIDGE_HEADER);
       headers.delete(EMBED_HEADER);
+      headers.delete(PAGE_CHAT_HEADER);
+      headers.delete(SUB_THREAD_HEADER);
+      headers.delete(SUB_ORIGIN_HEADER);
       headers.delete(BOX_HEADER);
       headers.delete("cookie");
       headers.delete("authorization");
@@ -335,19 +349,53 @@ export default {
       // Any other socket: the cookie alone, and only from https://lianki.com.
       // The owner's box (docs/box-oauth.md) offers the same subprotocol with a box
       // chat ticket, good only from the box origin it names.
+      // A Li chat ticket (the pill's frame for any signed-in account,
+      // docs/userscript-li-chat.md M2) names its account: that account's own
+      // thread, never the owner's, chat only; from the lianki.com frame only.
       if (offersPartner(req) || req.headers.get("origin") !== DEBUG_ORIGIN) {
-        const t: { jti: string; exp: number; cid?: string } | null =
+        const t: {
+          jti: string;
+          exp: number;
+          cid?: string;
+          sub?: string;
+          owner?: boolean;
+          chatOnly?: true;
+          ho?: string;
+          th?: string;
+        } | null =
           (await partnerTicket(req, env.PARTNER_TICKET_PUB)) ??
-          (await boxChatTicket(req, env.PARTNER_TICKET_PUB));
+          (await boxChatTicket(req, env.PARTNER_TICKET_PUB)) ??
+          (await liChatTicket(req, env.PARTNER_TICKET_PUB)) ??
+          (await pageChatTicket(req, env.PARTNER_TICKET_PUB));
         if (!t) return new Response("forbidden", { status: 403 });
         const headers = new Headers(req.headers);
         for (const h of Object.values(IDENTITY_HEADERS)) headers.delete(h);
         headers.delete(DEV_BRIDGE_HEADER);
         headers.delete(BOX_HEADER);
+        headers.delete(SUB_THREAD_HEADER);
+        headers.delete(SUB_ORIGIN_HEADER);
         headers.delete("cookie");
-        headers.set(IDENTITY_HEADERS.user, "owner");
-        headers.set(IDENTITY_HEADERS.email, "");
-        headers.set(IDENTITY_HEADERS.owner, "1");
+        // A pill ticket bound to one site (lib/li-thread.ts, auth.ts ticketSite
+        // checked the frame names the same origin): that site's thread only.
+        if (t.th && t.ho) {
+          headers.set(SUB_THREAD_HEADER, t.th);
+          headers.set(SUB_ORIGIN_HEADER, t.ho);
+        }
+        headers.delete(PAGE_CHAT_HEADER);
+        if (t.chatOnly && t.sub) {
+          headers.set(IDENTITY_HEADERS.user, t.sub);
+          headers.set(IDENTITY_HEADERS.email, "");
+          headers.set(IDENTITY_HEADERS.owner, t.owner ? "1" : "0");
+          headers.set(PAGE_CHAT_HEADER, "1");
+        } else if (t.sub) {
+          headers.set(IDENTITY_HEADERS.user, t.sub);
+          headers.set(IDENTITY_HEADERS.email, "");
+          headers.set(IDENTITY_HEADERS.owner, "0");
+        } else {
+          headers.set(IDENTITY_HEADERS.user, "owner");
+          headers.set(IDENTITY_HEADERS.email, "");
+          headers.set(IDENTITY_HEADERS.owner, "1");
+        }
         headers.set(EMBED_HEADER, `${t.jti}.${t.exp}`);
         if (t.cid) headers.set(BOX_HEADER, t.cid);
         return env.DEBUG.get(env.DEBUG.idFromName("debug")).fetch(new Request(req, { headers }));
@@ -360,6 +408,9 @@ export default {
       headers.delete(DEV_BRIDGE_HEADER);
       // A lianki.com page is never an embedded one, nor a box, whatever it sends.
       headers.delete(EMBED_HEADER);
+      headers.delete(PAGE_CHAT_HEADER);
+      headers.delete(SUB_THREAD_HEADER);
+      headers.delete(SUB_ORIGIN_HEADER);
       headers.delete(BOX_HEADER);
       headers.set(IDENTITY_HEADERS.user, who.userId);
       headers.set(IDENTITY_HEADERS.email, who.email);
@@ -455,6 +506,9 @@ export default {
       for (const h of Object.values(IDENTITY_HEADERS)) headers.delete(h);
       headers.delete(DEV_BRIDGE_HEADER);
       headers.delete(EMBED_HEADER);
+      headers.delete(PAGE_CHAT_HEADER);
+      headers.delete(SUB_THREAD_HEADER);
+      headers.delete(SUB_ORIGIN_HEADER);
       headers.delete("cookie");
       return env.DEBUG.get(env.DEBUG.idFromName("debug")).fetch(new Request(req, { headers }));
     }
@@ -478,8 +532,10 @@ export default {
       return res;
     }
     if (
-      (url.pathname === "/internal/hub-diagnostics" ||
+      (url.pathname === PAGE_CHAT_HTTP_INTERNAL_PATH ||
+        url.pathname === "/internal/hub-diagnostics" ||
         url.pathname.startsWith("/internal/friends") ||
+        url.pathname === SUB_THREADS_PATH ||
         url.pathname === "/internal/signed-out" ||
         url.pathname === REVOKED_PATH ||
         url.pathname === CHAT_BACKFILL_PATH ||
@@ -488,6 +544,10 @@ export default {
       isInternal(url)
     )
       return env.DEBUG.get(env.DEBUG.idFromName("debug")).fetch(req);
+    if (url.pathname === "/internal/partner-state" && req.method === "GET" && isInternal(url)) {
+      if (!env.PROGRESS) return new Response("unavailable", { status: 503 });
+      return env.PROGRESS.get(env.PROGRESS.idFromName("progress")).fetch(req);
+    }
     if (url.pathname === "/internal/publish" && req.method === "POST" && isInternal(url))
       return env.HUB.get(env.HUB.idFromName("version")).fetch(req);
     // Pages from before the switch listen on the old Server-Sent Events

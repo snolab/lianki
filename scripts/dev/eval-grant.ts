@@ -14,6 +14,27 @@ export const GRANT_INVALID = 4498;
 export const ENDED = 4401;
 export const DENIED = 4403;
 
+/** Runtime validation keeps a saved local session pinned to a numeric loopback port. */
+export function readLocalSession(text: string): { port: number; token: string } | undefined {
+  try {
+    const value = JSON.parse(text) as { port?: unknown; token?: unknown } | null;
+    if (
+      !value ||
+      typeof value.port !== "number" ||
+      !Number.isSafeInteger(value.port) ||
+      value.port < 1 ||
+      value.port > 65535 ||
+      typeof value.token !== "string" ||
+      !value.token ||
+      /[\r\n]/.test(value.token)
+    )
+      return undefined;
+    return { port: Number(value.port), token: value.token };
+  } catch {
+    return undefined;
+  }
+}
+
 /** A token file's body: `{"token","until"}` (until as an ISO date). */
 export const grantFileBody = (token: string, until: number) =>
   JSON.stringify({ token, until: new Date(until).toISOString() });

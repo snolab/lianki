@@ -48,6 +48,9 @@ const CASES = [
   "https://m.example.com/page",
   "https://example.com/page?index=3",
   "not-a-url",
+  "https://notyoutube.com/watch?v=a&index=3",
+  "https://youtube.com.evil.test/watch?v=a&index=3",
+  "https://youtube.com/watch?v=a&index=3",
 ];
 
 describe("normalizeUrl userscript/lib drift guard", () => {

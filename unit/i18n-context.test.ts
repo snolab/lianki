@@ -7,6 +7,7 @@ import importSections from "@/app/(app)/import/import-sections.content";
 import wordsImportPanel from "@/app/(app)/words/import-panel.content";
 import myFiles from "@/app/(app)/my/files/my-files.content";
 import myRecordings from "@/app/(app)/my/recordings/my-recordings.content";
+import myMeetings from "@/app/(app)/my/meetings/my-meetings.content";
 import bottomNav from "@/app/components/bottom-nav.content";
 import learningPartner from "@/app/components/learning-partner.content";
 import devSwitch from "@/app/components/dev-switch.content";
@@ -73,6 +74,7 @@ import profileSession from "@/app/(app)/my/profile/session-basics.content";
 import preferencesPage from "@/app/(app)/my/preferences/page.content";
 import byokSettings from "@/app/components/byok-settings.content";
 import titleRules from "@/app/components/title-rules.content";
+import sttGlossary from "@/app/components/stt-glossary.content";
 import externalLink from "@/app/components/external-link.content";
 import virtualList from "@/app/components/virtual-list.content";
 import dontAsk from "@/app/components/dont-ask.content";
@@ -80,11 +82,16 @@ import appBadge from "@/app/components/app-badge.content";
 import languageSettings from "@/app/components/language-settings.content";
 import preferredLangs from "@/app/components/preferred-langs.content";
 import privacyPage from "@/app/(app)/privacy/privacy.content";
+import aiAppsGuide from "@/app/(app)/guides/ai-apps/ai-apps-guide.content";
 import myBoxes from "@/app/(app)/my/boxes/my-boxes.content";
 import apiTokens from "@/app/components/api-tokens.content";
+import connectedApps from "@/app/components/connected-apps.content";
 import agentGuide from "@/lib/agent-guide.content";
 import roadmapPage from "@/app/(app)/roadmap/page.content";
+import roadmapSteps from "@/app/(app)/roadmap/roadmap-steps.content";
 import chatHistoryPage from "@/app/(app)/chat/history/page.content";
+import chatSitesPage from "@/app/(app)/chat/sites/page.content";
+import pillInstall from "@/app/(app)/chat/sites/pill-install.content";
 import devDesign from "@/app/(app)/dev/design/page.content";
 import devRoadmap from "@/app/(app)/dev/roadmap/page.content";
 import devPages from "@/app/(app)/dev/dev-pages.content";
@@ -207,6 +214,7 @@ describe.each([
   ["profile-session", profileSession],
   ["byok-settings", byokSettings],
   ["title-rules", titleRules],
+  ["stt-glossary", sttGlossary],
   ["external-link", externalLink],
   ["virtual-list", virtualList],
   ["dont-ask", dontAsk],
@@ -215,11 +223,16 @@ describe.each([
   ["preferred-langs", preferredLangs],
   ["sign-in-errors", signInErrors],
   ["privacy-page", privacyPage],
+  ["ai-apps-guide", aiAppsGuide],
   ["api-tokens", apiTokens],
+  ["connected-apps", connectedApps],
   ["my-boxes", myBoxes],
   ["agent-guide", agentGuide],
   ["roadmap-page", roadmapPage],
+  ["roadmap-steps", roadmapSteps],
   ["chat-history-page", chatHistoryPage],
+  ["chat-sites-page", chatSitesPage],
+  ["pill-install", pillInstall],
   ["dev-design", devDesign],
   ["dev-roadmap", devRoadmap],
   ["dev-pages", devPages],
@@ -229,6 +242,7 @@ describe.each([
   ["chat-ui", chatUi],
   ["my-files", myFiles],
   ["my-recordings", myRecordings],
+  ["my-meetings", myMeetings],
   ["activity-tally", activityTally],
   ["dev-flag-toast", devFlagToast],
   ["dev-config", devConfig],
@@ -290,6 +304,12 @@ describe("preferences-page: keys that already carry context", () => {
     "watchTime.toggleHint",
     "mobileFilters.regexBadge",
     "toc",
+    "groups.appearance",
+    "groups.learning",
+    "groups.tools",
+    "groups.notifications",
+    "groups.access",
+    "groups.activity",
   ])("%s has a line of 5+ words", (k) => {
     expect((context[k] ?? "").split(/\s+/).length).toBeGreaterThanOrEqual(5);
   });

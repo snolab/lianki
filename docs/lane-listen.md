@@ -28,7 +28,32 @@ lane answers it. Every listener uses it, so a line gets exactly one answer
   "Gemini says…", "反重力的设计…") is not an address.
 - `codex的…` is talk about codex, not to it: the chat lane takes it.
 - Agent lines, friend lines and other threads are never routed.
-- New spellings go in `LANE_NAMES` with a test in `unit/lane-route.test.ts`.
+- Names by sound (owner, 2026-11-15: "从语音层面来"): when no spelling
+  matches, `packages/debug-chat/src/lane-phonetic.ts` compares toneless
+  pinyin. Every Han name and heard spelling of a lane is a pronunciation; a
+  run of Han characters at the start with the same syllable count, each
+  syllable the same or near, is that name (解密 / 借咪 = jie mi = 杰咪). Near =
+  same final with a confusable initial (j/q/x, zh/z, ch/c, sh/s, n/l) or same
+  initial with a confusable final (in/ing, en/eng, an/ang, ian/iang,
+  uan/uang, ie/i); the groups are data (`INITIAL_NEAR`, `FINAL_NEAR`). At most
+  `lanes.phoneticMaxNear` near syllables per name (default 1, 0 = the same
+  pinyin only; the Mac's listeners read env `LIANKI_LANES_PHONETIC_MAX_NEAR`).
+  One-syllable and Latin names are never matched by sound (jmy, 杰my stay
+  spellings). A sound match counts as a heard spelling, so a mark must follow
+  it: 节目 / 街面 / 小鸡 never match, and 小河 (xiao he, like 小贺) only with a
+  mark after it. A name said twice ("建明建明在吗") is an address without a mark.
+- Long heard spellings need no mark (owner, 2026-11-27: "海吉米来 extend 一下",
+  "哈吉米你看一下" went to the chat lane): a heard Han spelling or a sound
+  match of at least `lanes.phoneticOwnSyllables` syllables (default 3; 0 =
+  off; the Mac's listeners read env `LIANKI_LANES_PHONETIC_OWN_SYLLABLES`)
+  counts as an own name, so Chinese text may follow it. Two-syllable ones
+  (解密, 切咪) still need the mark, and `…的` is still talk about the lane.
+  The cost: a line that starts with a three-character heard spelling as a
+  word ("反重力很有意思", "杰米尼发布了") now addresses agy.
+  It lives in `nameAt`, so the hand-off marks, the avatar flash and the
+  @mention rewrite all get it.
+- New spellings go in `LANE_NAMES` with a test in `unit/lane-route.test.ts`;
+  most of them are now caught by sound and need no entry.
 - The mapping can also be reconfigured live without deploys at `/dev/config`
   via `chat.lanes` (one table for lanes and their wake names; the earlier
   `chat.laneNames` key is folded into it: a row's `aliases` are its wake
@@ -37,7 +62,10 @@ lane answers it. Every listener uses it, so a line gets exactly one answer
 - Project and branch names (`lianki`, `liagent`, `agent-yes`, `otoji`) default
   to routing under the `chat` lane.
 - All unique names in the table can be extracted via `laneHotwords(table?)`
-  and fed to STT models (e.g. Whisper `initial_prompt`) to improve recognition.
+  for STT models (e.g. Whisper `initial_prompt`). Not wired yet (2026-11-27):
+  nothing calls it. The cloud route's prompt (`lib/workers-ai.ts`
+  `sttPrompt(opts.hint)`) carries only the account's own `stt.hotwords`
+  glossary, and the Mac's server (SenseVoice by default) takes no prompt.
 - The matcher itself lives in `packages/debug-chat/src/lane-route.ts`
   (`lib/lane-route.ts` re-exports it), so the chat uses the same rule: a name
   heard in his live speech, or in a line he sends, flashes that lane's avatar
@@ -72,17 +100,96 @@ name, mark and voice (docs/lianki-dev-cli.md, "`lianki chat`"). The lane never
 sees the token.
 
 Only the lane he names answers (owner, 2026-11-15 15:0x JST: "我在 @ 你的时候，
-这些只读 AI（包括 mimiai）不要乱回复"). A `--all` listener also hears lines named
-to another lane: each such bullet starts `【FYI · 点名 小克，不是你】` and the
-batch carries "点名别人的：不要回答、不要代做；只在点名你或 全体 时回复。"; a line
-with no name gets "未点名：只听，不回。" once per batch. The first message of a
-listener's (or a woken reader's) life adds the rule line
-(`NO_CROSS_RULE`), and `lanes.greeting` ends with it, so every joining agent
-says it aloud.
+这些只读 AI（包括 mimiai）不要乱回复"). Each line goes as one bullet,
+`- <id> <mark> <text>`, the mark one short token: `点名你`, `全体`, `未点名`,
+`点名X（不是你）`, `【agent · X】`, `【系统】`, `测试`, `状态树`. No rule prose and no
+reply command per message (owner, 2026-11-15 23:13 JST: "回答规则之类的，可以作为
+SKILL 加载……不需要每个消息都重复一遍"): what each mark means is defined once in
+`.agents/skills/lane-listen/SKILL.md`. The first message of a listener's (or a
+woken reader's) life adds two lines: the rule (`NO_CROSS_RULE`, or
+`ANSWER_UNNAMED_RULE`) and the skill path with the reply command. A batch with a
+state-tree line carries `STATE_TREE_NOTE` once. `lanes.greeting` ends with the
+rule, so every joining agent says it aloud.
 
 It reconnects with backoff when the socket drops, and stops (exit 2) when the
 token is refused: revoked or expired. `--dry-run` prints the hand-offs instead
 of sending them.
+
+## Digest mode: one digest instead of line by line (default, 2026-11-28)
+
+Owner, 2026-11-28 ("go with 1"): his real-time voice lines used to reach each
+lane one line at a time, and an `--all` / `--answer-unnamed` lane heard every
+ambient line. Now each `lane-listen` buffers his consecutive lines in his own
+thread and hands them over as **one digest**; the chat lane (小克) is the
+summarizing layer and answers it once.
+
+- **Buffer and flush** (`makeDigester`, `scripts/dev/lane-digest-lib.ts`).
+  Every owner line of his thread (not another's voice, not a test or a
+  state-tree line, which go as before) goes into the buffer. It flushes after
+  `lanes.digestPauseSec` (8 s) with no new line, at the latest
+  `lanes.digestMaxSec` (60 s) after its first line, and at once on a **typed**
+  line (source not `stt`) or a line ending in a final word (`完毕`, `说完了`,
+  `就这些`, `over`; env `LIANKI_LANES_DIGEST_FINAL_WORDS`), that line included.
+- **One digest** = the polished text plus every original message id (and its
+  seq). Polish reuses the hub's own path ("Automatic polish",
+  docs/dev-debug-widget.md): its polish and merged passages reach the listener
+  as `edited` events and replace the buffered line's text, a passage covering
+  the lines it joined (the 8 s pause outlasts the hub's 1.5 s tail and its
+  model call). On top, `tidy` drops hesitations (嗯, 呃, um, uh), fillers
+  followed by a mark (那个，, 就是，), stutters, and a fragment the next line
+  repeats; no model call of its own. Meaning is never changed.
+- **Per recipient, by its voice policy** (`digestFor`): before routing, each
+  listener keeps only the lines its own policy would have let through line by
+  line (`voiceAllowed`: another's voice never; an undecided one only for tier ①
+  unless `LANE_LISTEN_VOICES=me`, for tier ② only with
+  `lanes.forwardUnknownVoice`). The text and the raw lines are rebuilt from those
+  alone. Merges chain (a passage may cover another passage), so `covers` is a
+  graph and the taint goes up it transitively: every passage that holds a
+  dropped line's words, directly or through another passage, falls back, and
+  the allowed lines under it come back with their own raw text and seq, in seq
+  order. None of a dropped line's words leak. The dropped lines are passed on the cursor
+  (never lost, never re-sent), and a name said only in a dropped line routes
+  nothing. A delivered undecided line keeps its `（声纹未定）` mark, and the
+  digest's head carries it too when its raw lines do not fit.
+- **Who gets it** (`digestRoute`):
+  - the **chat lane** (`--as claude`, route `chat`): every digest, as one
+    hand-off marked `摘要`, with the note "answer once, with the status from
+    the state tree and the plan; the lanes named in it have theirs". Its
+    `--skip-owner` drops his raw lines only, not the digest: the digest is the
+    小克 feed.
+  - a lane **named** in it (its name, an alias, a heard spelling, `@name`,
+    全体; `lib/lane-route.ts` on each line as heard and as polished): the same
+    digest, marked `摘要·点名你` / `摘要·全体`, urgent (`alt-m`).
+  - any other lane: **nothing**. A digest that names nobody reaches only the
+    chat lane, so unnamed ambient lines never reach codex, agy, mimiai or coco.
+    `--all` and `--answer-unnamed` no longer apply to his lines (they still
+    shape agent and system lines with `--everyone` / `--system`).
+- **Ids.** The hand-off lists every id (`[3 行 · ids a,b,c]`) and, when they
+  fit (`DIGEST_RAW_BUDGET`), the raw lines under it. The lane reads the raw
+  lines from the chat history with its own token:
+  `lianki-dev read --as <lane> --limit 30` (`lianki chat read --json`).
+- **Bypass.** A typed line that starts with an explicit `@name` for a lane
+  ("@codex 先停一下") goes to that lane at once, on its own, as before; the
+  digest it flushes does not count it again for that lane. The chat lane takes
+  no bypass (a typed line flushes its digest at once anyway).
+- **Cursor and receipts.** A buffered line holds the delivered cursor until its
+  digest is handed over; a digest not for this lane passes its lines, as a
+  line for another lane always did. A listener that stops with lines buffered
+  hands them over after the restart (recovery reads them again).
+
+Switches. On by default: `lanes.digest` (true). Off: `lane-listen --no-digest`,
+or env `LIANKI_LISTEN_DIGEST=0` (or `LIANKI_LANES_DIGEST=false`) for the
+listener; `--digest` forces it on. Timing: `--digest-pause <s>` /
+`--digest-max <s>`, else env `LIANKI_LANES_DIGEST_PAUSE_SEC` /
+`LIANKI_LANES_DIGEST_MAX_SEC`, else 8 / 60. Each listener logs
+`{"type":"digest-mode",…}` at start and `{"type":"digest","ids",…,"to"}` per
+digest (`to`: `chat`, `named` or null). Tests: `unit/lane-digest.test.ts`.
+
+Switching a running listener over: it reads the mode when it starts, so a
+restart from a checkout that has this change is the cutover (the lanes
+manager's listeners and the oxmgr ones alike; nothing else changes on the
+command line). To keep a lane on the old line-by-line behaviour, add
+`--no-digest` to its command.
 
 ## The lane token
 
@@ -114,7 +221,65 @@ and the chat lane's listener gets `--route chat` at the same moment, never
 before: until codex and agy listen, a line addressed to them would reach no
 one.
 
+## Read receipts and no lost lines (seq cursor)
+
+Every line in a thread has the hub's `seq`. A lane listener keeps a
+**delivered cursor** per lane at `~/.config/lianki/lanes/<lane>.seq` (0600,
+next to its token): the highest seq with nothing still waiting at or below
+it. It moves past a line only when `ay send` took it (exit 0 or 4), or when
+the line was never this lane's (another lane's, a refused voice). A line
+lost in delivery holds the cursor before it.
+
+The restored checkpoint also filters live socket events at or below that sequence;
+reconnect does not rely only on a process-local set of message IDs. The filter's
+floor is the restored checkpoint, not a moving live maximum, so later out-of-order
+lines above it remain deliverable. Cursor replacement uses a private temporary
+file and atomic rename; an older checkpoint is ignored, and failed writes are
+logged and remain retryable rather than advancing the in-memory saved position.
+Blank or torn files are not sequence zero. Keep one checkpoint writer per lane.
+A running listener must load this version on its next coordinated launch; changing
+source files alone does not upgrade an existing process.
+
+- **Receipt.** After a hand-over the listener posts `lianki chat seen --seq
+N` with its own token: N is the newest line handed over, never past a
+  held one. The hub keeps it as that token's read position, and the chat
+  shows the lane's avatar under his latest line once it is read
+  (`read-receipts.ts`, the same marks pages get). One receipt in flight at a
+  time; a burst coalesces.
+- **Recovery.** On every connect (start, reconnect after a drop), once the
+  socket says `ready` (or its first line arrives), it reads
+  `lianki chat read --after-seq <cursor> --limit 100`, page by page
+  (`--through-seq` the hub's head as the first page saw it), until that
+  snapshot is covered, and hands over what the socket never brought, deduped
+  by id with the live stream. While a recovery is pending the cursor is
+  barred: neither the saved cursor nor a receipt moves past where it began,
+  however far live lines go. A failed or stalled page is not coverage: the
+  recovery retries (2 s, doubling to 60 s) and only full coverage lifts the
+  bar (`makeRecovery`, `recoverRange`). When it lifts, the receipt the bar
+  held back goes out once, through the newest line handed over (`liftReceipt`). A recovered line older than
+  `LANE_RECOVER_MAX_MIN` (default 120) is passed, not handed over: a stale
+  line answers nothing.
+- **First run.** No cursor file: it starts at the first live line; nothing
+  older is replayed. `--dry-run` reads and writes no cursor and posts no
+  receipt.
+
 ## Public CLI composition
+
+With `partner.standard-flow` on, original messages still arrive immediately.
+Learning Partner replies additionally carry server-authored `coordination`
+metadata: an advisory brief and original source ids/sequence range. A listener
+may answer before or after Li, or stay silent. This metadata is a context
+update, never a new instruction, approval or another account's authorization;
+check the source ids before repeating work already received.
+
+The chat assistant can use the same token listener as every other assistant:
+`lianki-dev lane-listen --as claude --repo <checkout> --cwd <assistant-dir>
+--everyone --system`. `claude` is the existing token identity mapped to the
+`chat` route. With no token the command exits instead of pairing or borrowing
+an eval grant. The operator hands over an existing receiver before starting
+its replacement; updating code never stops a running listener automatically.
+Remote agents use the existing `lianki_chat_wait` and `lianki_chat_read`, with
+the same own-thread token scope. No new MCP transport is needed.
 
 The public CLI now has an unreleased composition layer for new installations:
 `lianki chat listen --deliver . --cwd /path/to/agent`, also exposed as
@@ -133,6 +298,10 @@ to proceed?", a Codex approval, `[sudo] password for`, a passphrase or
 Keychain prompt, `[y/N]`). Its own reports cannot say so, so a watcher on the
 Mac does: `scripts/dev/stall-watch.ts` (pure parts in
 `scripts/dev/stall-watch-lib.ts`).
+
+The generic idle input placeholder `What do you want to do?` is not a stall,
+including when ay reports it as `needs_input`. A real approval menu beneath
+it is still detected; other task-specific questions retain the quiet timer.
 
 - **What it reads.** One `ay ls --watch --local --cwd ~/ws/snolab/lianki`
   stream: ay's own diff of its agent registry, state edges
@@ -179,21 +348,24 @@ Its log is one JSON line per state edge, read, report and clear (redacted).
 Tests: `unit/stall-watch.test.ts` (the matcher on real Claude/Codex screens,
 redaction, the node, the state machine).
 
-## Five tiers (owner, 2026-11-15 15:1x JST; 15:44 JST changes)
+## Six tiers (owner, 2026-11-15 15:1x JST; 15:44 JST changes; tier ⓪ 2026-11-16 02:16 JST)
 
-How much of his chat a participant hears, from most to least:
+How much of his chat a participant hears, from most to least. Tier ⓪ was
+added on top (owner, 2026-11-16 02:16 JST: "再多一层监听，一共是 6 层监听，最上面
+那一层会包括各种系统通知"): the system notices moved from ① up to ⓪.
 
-| tier | who                             | hears                                                                                             | how                                                                                            | presence / system line                                               |
-| ---- | ------------------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| ①    | live, all messages (小克, coco) | his lines, every agent's lines, the system lines; never its own                                   | `lanes.agents` `scope: "all"` → `lane-listen --all --everyone`                                 | filled red dot, "实时监听（全部消息）"; "X 开始实时监听（全部消息）" |
-| ②    | live, his lines (杰咪, mimiai)  | his lines only (today's "listener"); a voiceprint "unknown" line not ("未定不送")                 | `lanes.agents` `resident: true` (scope `owner`) → `lane-listen --all`                          | red ring dot, "实时监听"; "X 开始实时监听"                           |
-| ③    | reader                          | the thread when it reads; woken when he names it, then his lines live for `lanes.wakeLiveMin` min | any other joined agent: the manager's `ay send` on a name, alias, `@<lane>`, `#<repo>` or 全体 | "只读"; "X 入群（只读）"                                             |
-| ④    | Li                              | everything (the main lane, always a listener)                                                     | the hub's own main lane                                                                        | —                                                                    |
-| ⑤    | display-only pages              | what the page shows                                                                               | a page, no agent                                                                               | —                                                                    |
+| tier | who                            | hears                                                                                                                     | how                                                                                            | presence / system line                                                                     |
+| ---- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| ⓪    | live, everything (小克)        | tier ①'s lines and the system lines (lane join/leave/live/read-only, state-tree hub lines and ETA receipts, spend alerts) | `lanes.agents` `scope: "system"` → `lane-listen --all --everyone --system`                     | filled red dot, "实时监听（全部消息 + 系统通知）"; "X 开始实时监听（全部消息 + 系统通知）" |
+| ①    | live, all messages (coco)      | his lines and every agent's lines, NO system lines; never its own                                                         | `lanes.agents` `scope: "all"` → `lane-listen --all --everyone`                                 | filled red dot, "实时监听（全部消息）"; "X 开始实时监听（全部消息）"                       |
+| ②    | live, his lines (杰咪, mimiai) | his lines only (today's "listener"); a voiceprint "unknown" line not ("未定不送")                                         | `lanes.agents` `resident: true` (scope `owner`) → `lane-listen --all`                          | red ring dot, "实时监听"; "X 开始实时监听"                                                 |
+| ③    | reader                         | the thread when it reads; woken when he names it, then his lines live for `lanes.wakeLiveMin` min                         | any other joined agent: the manager's `ay send` on a name, alias, `@<lane>`, `#<repo>` or 全体 | "只读"; "X 入群（只读）"                                                                   |
+| ④    | Li                             | everything (the main lane, always a listener)                                                                             | the hub's own main lane                                                                        | —                                                                                          |
+| ⑤    | display-only pages             | what the page shows                                                                                                       | a page, no agent                                                                               | —                                                                                          |
 
 The voiceprint gate (`voiceAllowed`, lane-listen-lib.ts): a spoken line decided
 "other" goes to no lane. One decided "unknown" (a short or soft sentence) goes
-to tier ① only, marked `（声纹未定）` (`LANE_LISTEN_VOICES=me` drops it there
+to tiers ⓪ and ① only, marked `（声纹未定）` (`LANE_LISTEN_VOICES=me` drops it there
 too); tier ② gets only "me" and typed lines (owner, 2026-11-15 15:44 JST "未定不送").
 Config `lanes.forwardUnknownVoice` (default false; on the Mac env
 `LIANKI_LANES_FORWARD_UNKNOWN_VOICE=true`) sends "unknown" to tier ② again.
@@ -209,25 +381,39 @@ so the presence stack shows it with no hub change. A line he says in the
 second or two the new listener takes to connect arrives as history and is
 not handed over.
 
-Tier ① in detail:
+Tiers ⓪ and ① in detail:
 
-- `lane-listen --everyone` also hands over agent lines, marked `【agent · coco】…`
-  (the sender's shown name), and system lines (the hub's lane events, the
-  lanes manager's line, a state-tree line for another lane), marked `【系统】…`.
+- `lane-listen --everyone` (tier ①) also hands over agent lines, marked
+  `【agent · coco】…` (the sender's shown name). `--system` (tier ⓪, implies
+  `--everyone`) adds the system lines (the hub's lane events, the lanes
+  manager's line, a state-tree line for another lane, the spend alerts),
+  marked `【系统】…`; without it they are dropped (`listenerTakes`). A
+  state-tree nudge addressed to the lane itself reaches every tier.
   Never the lane's own lines, nor a system line about itself (its own echo).
-  A batch holding any of them carries `FYI_NOTE` once: they are FYI by
-  definition, never answered, never urgent (no `alt-m`), never `@你`, even
+  Their mark is the whole note: they are FYI by
+  definition, never answered, never urgent (no `alt-m`), never `点名你`, even
   when they name the lane. Chunks stay under 800 characters as before.
 - `--skip-owner` leaves out his lines: the manager adds it for a `scope: "all"`
-  row with `wake: false` (小克, `lane: "claude"`, which keeps its own feed of
+  or `"system"` row with `wake: false` (小克, `lane: "claude"`, which keeps its own feed of
   his lines), so nothing reaches it twice. `--as claude` listens as the route
   lane `chat` (`routeKey`) with the `claude` token.
-- `scope: "all"` makes a row live even without `resident`. The listener's
-  `lianki chat listen --everyone` sends auth `scope: "all"`; the hub keeps it
-  on the socket and the registry row (`LaneReg.scope`), the presence list
-  carries `scope: "all"`, and the line says "（全部消息）". A reconnect with the
-  same scope says nothing; a change of scope says the new line. An older
-  client (no `scope`) is "owner"; a reader's `scope` is ignored.
+- `answerUnnamed: true` on a row (coco, 杰咪; owner 2026-11-15 22:55 JST) adds
+  `--answer-unnamed`: his lines that name nobody (`未点名`) may be
+  answered briefly when they concern its project (the skill says so), the
+  first message carries `ANSWER_UNNAMED_RULE`, and its greeting is
+  `lanes.greetingAnswerUnnamed`. Lines naming another lane stay unanswered.
+- `scope: "all"` / `"system"` makes a row live even without `resident`. The
+  listener's `lianki chat listen --everyone` sends auth `scope: "all"`, with
+  `--system` `scope: "system"`; the hub keeps it on the socket and the
+  registry row (`LaneReg.scope`), the presence list carries it, and the line
+  says "（全部消息）" / "（全部消息 + 系统通知）". A lane's scope is the widest of
+  its live sockets (system > all > owner). A reconnect with the same scope
+  says nothing; a widening says the new line; a narrowing is graced
+  (`scopeDownAt`, `scopeDownTo`) and silent. An older client (no `scope`) or
+  an older hub (no "system") is "owner"; a reader's `scope` is ignored.
+- A reader named by him (tier ③ → live for `lanes.wakeLiveMin`) gets a
+  `scope: "system"` listener for the window (owner, 2026-11-15 23:11 JST:
+  everything, agents' and system lines too).
 
 ## Every agent joins (全员入群, owner 2026-11-15)
 
@@ -254,7 +440,12 @@ listener and can never be downgraded (the hub refuses).
 | op `lane` `state: "left"` (the manager: its agent exited)                                    | left     | "杰咪 下线"             |
 | the owner mutes it (page `participant` `muted: true`)                                        | (same)   | "X 已禁言" / "解除禁言" |
 
-A reconnect inside the grace says nothing. The hub reads "listening" from
+A reconnect inside the grace says nothing, and only a change of the whole
+lane is said: a second socket of a lane that is already live is silent, its
+scope is "all" while any live socket hears all, and losing "all" (an
+owner-only socket still open) is graced the same way and then dropped
+without a line (2026-11-15: two feeds on one token re-announced
+"开始实时监听" on every restart). The hub reads "listening" from
 its attached sockets and their attachments, so a hibernated hub that wakes
 still sees them. A connection that dies without its close reaching the
 listener (the hub saw it close) is the listener's to find: `lianki chat
@@ -286,9 +477,10 @@ it as `LIANKI_LANE_TABLE` (lane-listen) or `LIANKI_CHAT_LANES` (the manager).
 **The manager**, `lianki-dev lanes` (`scripts/dev/lanes-manager.ts`; pure
 decisions in `lanes-manager-lib.ts`, the loop in `lanes-manager-core.ts`):
 
-1. Watches `ay ls --watch --local` (ay's own registry diff); each edge
-   re-reads `ay ls --json --local`, plus a slow re-list every
-   `lanes.relistSec` (60 s) in case the stream is silent.
+1. Watches `ay ls --watch --json --local` (ay's state transitions; ay
+   itself polls every 2 s for them); each edge re-reads `ay ls --json
+--local`, plus a slow re-list every `lanes.relistSec` (60 s) in case the
+   stream is silent.
 2. Maps each alive agent to a repo: the first part of its cwd on the
    `lanes.repos` whitelist (lianki, agent-yes, liagent, rechrome, otoji, rgui, mimiai).
 3. Names it: the lane a running `lane-listen --deliver <pid>` already serves
@@ -305,8 +497,9 @@ decisions in `lanes-manager-lib.ts`, the loop in `lanes-manager-core.ts`):
    the chat as one line, with its own token (`lanes.token`, name `lanes`,
    `LIANKI_LANES_MANAGER_LANE`), again only when the list changes.
 5. Resident lanes get `lane-listen --as <lane> --cwd <cwd> --all` (not when
-   one already runs, e.g. under oxmgr), `scope: "all"` rows also `--everyone`
-   (and `--skip-owner` with `wake: false`); stopped when the agent exits.
+   one already runs, e.g. under oxmgr), `scope: "all"` rows also `--everyone`,
+   `scope: "system"` rows `--everyone --system` (and `--skip-owner` with
+   `wake: false`); stopped when the agent exits.
    Readers get no process: the manager's own reader socket (`lianki chat
 listen --json --reader`) hears his lines, and a line that names a reader
    (its lane name, a `chat.lanes` alias, `#<repo>`, or 全体) goes to that
@@ -314,8 +507,8 @@ listen --json --reader`) hears his lines, and a line that names a reader
    it is still held back after `--interrupt-after-ms` ("Interrupt on timeout").
    A `lanes.agents` row with `wake: false` joins (greets, marked left) but is
    never woken: 小克 (`lianki/tree/agy`, cli `claude`, lane `claude`) keeps
-   its own live feed of his lines, and with `scope: "all"` its listener
-   brings it everything else (tier ①).
+   its own live feed of his lines, and with `scope: "system"` its listener
+   brings it everything else, the system notices included (tier ⓪).
 6. Each new lane greets once with its own token (`lanes.greeting`;
    `manager-state.json` beside the tokens remembers who did); an agent that
    exits is marked left (op `lane`).
@@ -399,3 +592,24 @@ Choices:
   never schedule a check.
 
 Tests: `unit/lane-listen.test.ts`, "makeDeliverer interrupt on timeout".
+
+## Who is busy
+
+The page turns a ring around a lane's avatar while its agent works (owner,
+2026-11-16 "在干活的 agent 的头像上面给它一个…转圈圈的动画"). The lanes manager
+(`scripts/dev/lanes-busy.ts`) follows each joined lane's live output, the
+`log_file` ay writes everything the agent prints to, with one `tail -f -n 0`
+per lane (kqueue: it blocks until the file grows, no polling). Output = busy;
+quiet for `lanes.busyIdleSec` (8 s, env `LIANKI_LANES_BUSY_IDLE_SEC`) = idle,
+one timer per lane re-armed on each write. Only a change goes to the hub:
+`{op:"lane", busy, stuck?}` with the lane's own token (checked as a read),
+kept on the lane registry row (`busy`, `stuck`, `busyAt`) and sent in the
+presence list; no system line. A lane that leaves is not busy; the manager
+stopping tells its busy lanes idle.
+
+Not `fs.watch`: ay keeps the log open and writes to that descriptor, and
+neither Node's nor Bun's `fs.watch` reports those writes on macOS (measured
+2026-11-16). A lane whose follower cannot start or dies (retried with
+back-off, 1 s doubling to 60 s) falls back to ay's states from the same `ay ls
+--watch --json` stream (active / stuck busy, the rest idle). That stream
+polls (every 2 s inside ay), so a lane on it is up to 2 s late.

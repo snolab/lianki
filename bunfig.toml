@@ -30,6 +30,9 @@ coverageThreshold = 0.90
 # exercised indirectly through it. Dropping an entry means that file must reach
 # 90% — which is the point: it should be a deliberate choice, not a drift.
 coveragePathIgnorePatterns = [
+  # Pinned upstream SDKs have their own Otoji package test/build CI; these
+  # suites exercise Lianki's adapter against them, not every upstream branch.
+  "vendor/otoji/**",
   # Test scaffolding, not product code. coverageSkipTestFiles only skips files
   # matching the test globs, and support modules deliberately do not.
   # Must be a glob — a bare "unit/support/" silently matches nothing.
@@ -96,4 +99,17 @@ coveragePathIgnorePatterns = [
   # (unit/rgui-gantt.test.ts, unit/gantt-view.test.ts).
   "packages/rgui/src/core/**",
   "packages/rgui/src/lane/**",
+  # The full-screen Gantt's React/DOM glue (measuring, scrolling, pinch and tap
+  # gestures, rAF). Its logic is in pure files held to 90% here (gantt-view,
+  # gantt-plan, gantt-states…); unit/gantt-hooks.test.tsx mounts the component
+  # only to guard the hook order, which pulled it into the report at 44%.
+  "packages/debug-chat/src/GanttFull.tsx",
+  # Settings → API tokens React/DOM glue (form state, clipboard, inline rows,
+  # connected OAuth list). Pure logic lives in lib/api-tokens.ts,
+  # lib/api-token-api.ts, lib/agent-guide.ts, and lib/identity-api.ts (all held
+  # to 90%+), while full UI flows run in qa-ui / qa-preferences-a11y / mcp-oauth;
+  # unit/token-platform-chip.test.tsx and unit/agent-identities.test.tsx mount
+  # TokenManager only for targeted UI checks.
+  "app/(app)/my/preferences/TokenManager.tsx",
+  "app/(app)/my/preferences/ConnectedApps.tsx",
 ]

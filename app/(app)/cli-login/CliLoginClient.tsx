@@ -51,6 +51,7 @@ function Details({ text, fill }: { text: string; fill: Record<string, string> })
  */
 export default function CliLoginClient(p: {
   labels: CliLoginLabels;
+  offered?: readonly ScopeId[];
   requestId: string;
   state: string;
   redirectUri: string;
@@ -101,7 +102,7 @@ export default function CliLoginClient(p: {
         text={p.labels.details}
         fill={{ name: p.name, email: p.email, address: p.redirectUri }}
       />
-      <PermissionPicker value={scopes} onChange={setScopes} disabled={busy} />
+      <PermissionPicker offered={p.offered} value={scopes} onChange={setScopes} disabled={busy} />
       <ExpiryPicker value={expiry} onChange={setExpiry} disabled={busy} />
       <p className="text-sm font-medium text-amber-700 dark:text-amber-400">{p.labels.warning}</p>
       {missing && (

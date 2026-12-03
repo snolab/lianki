@@ -101,6 +101,18 @@ export function mayAddress(
 /** A leading "@<node path> " in a draft: the node it addresses and the text after it. */
 const ADDRESS = /^@(\/?(?:[A-Za-z0-9._~-]+(?:(?:\/|\s*›\s*)[A-Za-z0-9._~-]+)*)?\/?)(?:\s+([\s\S]*))?$/;
 
+/** An unfinished address only permits whitespace next to a separator. One forward pass. */
+export function isAddressDraft(draft: string): boolean {
+  if (!draft.startsWith("@/")) return false;
+  for (let i = 2; i < draft.length; i++) {
+    if (!/\s/u.test(draft[i]!)) continue;
+    const before = draft[i - 1];
+    while (i < draft.length && /\s/u.test(draft[i]!)) i++;
+    if (before !== "›" && draft[i] !== "›") return false;
+  }
+  return true;
+}
+
 /**
  * A draft that starts with "@/words › prefetch " (or "@/words/prefetch ")
  * addresses that node: `to` and the rest of the text. `complete` is false
@@ -122,7 +134,8 @@ export function parseAddress(
 
 /** The node paths offered while typing "@/…": those starting with what is typed, shortest first. */
 export function completeNode(partial: string, nodes: readonly string[]): string[] {
-  const typed = partial.replace(/^@/, "").replace(/\s*›\s*/g, "/").trim().toLowerCase();
+  const typed = (partial.startsWith("@") ? partial.slice(1) : partial)
+    .split("›").map((part) => part.trim()).join("/").toLowerCase();
   return [...new Set(nodes)]
     .filter((n) => n !== ROOT_NODE && n.toLowerCase().startsWith(typed || "/"))
     .sort((a, b) => a.length - b.length || a.localeCompare(b))

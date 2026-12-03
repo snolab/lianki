@@ -8,7 +8,15 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { Window } from "happy-dom";
 import { pillChatState } from "@/lib/pill-chat-route";
-import { mirrorPillChatFlag, pillChat, type PillChatDeps } from "@/src/pill-chat";
+import { flagChangedEvent, FLAG_CHANGED_EVENT, readFlagChanged } from "@/lib/flag-events";
+import {
+  HOST_ORIGIN_HEADER,
+  mirrorPillChatFlag,
+  pillChat,
+  watchPillChatFlag,
+  type PillChatDeps,
+} from "@/src/pill-chat";
+import { HOST_ORIGIN_HEADER as LIB_HOST_ORIGIN_HEADER } from "@/lib/li-thread";
 import { PILL_CHAT_LOCALES, PILL_CHAT_STRINGS, pillChatLang } from "@/src/pill-chat-strings";
 import {
   LICHAT_SITES_KEY,
@@ -151,12 +159,16 @@ function harness(opts: {
   top?: boolean;
   frameResult?: "ready" | "blocked";
   fetchFail?: "throw" | "status";
+  /** The ticket kind lianki.com names (M2); absent = an answer from before M2. */
+  kind?: "owner" | "account";
 }) {
   const g = gm({
     ...(opts.flag === false ? {} : { [PILLCHAT_ON_KEY]: JSON.stringify({ on: true, at: 1 }) }),
     ...(opts.sites ? { [LICHAT_SITES_KEY]: JSON.stringify(opts.sites) } : {}),
   });
   const calls: Call[] = [];
+  /** Each request's headers, in the order of `calls`. */
+  const sent: Record<string, string>[] = [];
   const prompts: string[] = [];
   const frames: {
     label: string;
@@ -169,6 +181,7 @@ function harness(opts: {
   const d: PillChatDeps = {
     origin: ORIGIN,
     hostname: "News.Example.com",
+    hostOrigin: "https://news.example.com",
     path: "/story/1",
     top: opts.top ?? true,
     doc,
@@ -176,13 +189,21 @@ function harness(opts: {
     info: opts.info ?? ISOLATED,
     getValue: g.getValue,
     setValue: g.setValue,
-    gmFetch: async (url: string, o?: { method?: string }) => {
+    gmFetch: async (url: string, o?: { method?: string; headers?: Record<string, string> }) => {
       calls.push({ url, method: o?.method });
+      sent.push({ ...o?.headers });
       if (opts.fetchFail === "throw") throw new Error("network");
       if (opts.fetchFail === "status" && !url.endsWith("/api/ext/pill-chat"))
         return { ok: false, status: 404, json: async () => ({}) };
       if (url.endsWith("/api/ext/pill-chat"))
-        return { ok: true, status: 200, json: async () => ({ on: opts.server ?? true }) };
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            on: opts.server ?? true,
+            ...(opts.kind ? { ticket: opts.kind } : {}),
+          }),
+        };
       return { ok: true, status: 200, json: async () => ({ ticket: "TK-1" }) };
     },
     prompt: async (h: string) => {
@@ -210,7 +231,7 @@ function harness(opts: {
       };
     }) as never,
   };
-  return { g, calls, prompts, frames, d, doc, win, pc: pillChat(d) };
+  return { g, calls, sent, prompts, frames, d, doc, win, pc: pillChat(d) };
 }
 
 describe("opening Li from the pill", () => {
@@ -228,6 +249,19 @@ describe("opening Li from the pill", () => {
     expect(h.pc.entry()).toBe("hidden");
     expect(await h.pc.open()).toBe("hidden");
     expect(h.calls).toEqual([]);
+  });
+
+  it("the ticket request names the top window's origin, never its path or query (per-site threads)", async () => {
+    const h = harness({ choice: "once" });
+    expect(await h.pc.open()).toBe("ready");
+    await h.frames[0].ticket();
+    expect(h.sent.at(-1)).toEqual({
+      "x-lianki-userscript": "1",
+      [HOST_ORIGIN_HEADER]: "https://news.example.com",
+    });
+    // The flag check carries no origin: nothing about the site leaves before the frame asks.
+    expect(h.sent[0]?.[HOST_ORIGIN_HEADER]).toBeUndefined();
+    expect(HOST_ORIGIN_HEADER).toBe(LIB_HOST_ORIGIN_HEADER);
   });
 
   it("default deny: a dismissed prompt sends nothing to lianki.com and stores nothing", async () => {
@@ -340,6 +374,154 @@ describe("opening Li from the pill", () => {
   });
 });
 
+// ── keeping the mirror fresh on lianki.com ───────────────────────────────────
+
+describe("the flag mirror follows /dev/flags", () => {
+  /** lianki.com answers `on` as it is now; the clock and timers are ours. */
+  function lianki(on: { value: boolean }) {
+    const g = gm();
+    const win = new Window();
+    const calls: number[] = [];
+    let clock = 0;
+    const timers: { at: number; fn: () => void; dead: boolean }[] = [];
+    const deps = {
+      origin: ORIGIN,
+      getValue: g.getValue,
+      setValue: g.setValue,
+      now: () => clock,
+      win: win as unknown as globalThis.Window,
+      doc: win.document as unknown as Document,
+      later: (fn: () => void, ms: number) => {
+        const t = { at: clock + ms, fn, dead: false };
+        timers.push(t);
+        return () => void (t.dead = true);
+      },
+      gmFetch: async () => {
+        calls.push(clock);
+        return { ok: true, status: 200, json: async () => ({ on: on.value }) };
+      },
+    };
+    const tick = async (ms: number) => {
+      clock += ms;
+      for (const t of timers) {
+        if (t.dead || t.at > clock) continue;
+        t.dead = true;
+        t.fn();
+      }
+      await new Promise((r) => setTimeout(r, 0));
+    };
+    const mirrored = () => flagMirrorOn(g.getValue(PILLCHAT_ON_KEY));
+    /** What /dev/flags sends after a save (flagChangedEvent), in this window's realm. */
+    const changed = (d: Parameters<typeof flagChangedEvent>[0]) =>
+      win.dispatchEvent(
+        new win.CustomEvent(FLAG_CHANGED_EVENT, {
+          detail: flagChangedEvent(d).detail as unknown as object,
+        }),
+      );
+    return { deps, win, calls, tick, mirrored, changed };
+  }
+
+  it("turning ext.pill-chat on at /dev/flags shows Li without another page load", async () => {
+    const on = { value: false };
+    const h = lianki(on);
+    const unhook = watchPillChatFlag(h.deps);
+    await h.tick(0);
+    expect(h.mirrored()).toBe(false); // read as the page loaded: off
+    on.value = true;
+    await h.tick(5_000);
+    h.changed({ key: "ext.pill-chat", enabled: true, cacheSeconds: 30 });
+    await h.tick(0);
+    expect(h.calls.length).toBe(2); // at once, past the once-a-minute throttle
+    expect(h.mirrored()).toBe(true);
+    unhook();
+  });
+
+  it("asks once more after the server's flag cache, which may still have said off", async () => {
+    const on = { value: false };
+    const h = lianki(on);
+    watchPillChatFlag(h.deps);
+    await h.tick(0);
+    h.changed({ key: "ext.pill-chat", enabled: true, cacheSeconds: 30 });
+    await h.tick(0);
+    expect(h.mirrored()).toBe(false); // the cached old value
+    on.value = true;
+    await h.tick(31_000);
+    expect(h.calls.length).toBe(3);
+    expect(h.mirrored()).toBe(true);
+  });
+
+  it("other flags change nothing; an unreadable detail still asks", async () => {
+    const h = lianki({ value: true });
+    watchPillChatFlag(h.deps);
+    await h.tick(0);
+    h.changed({ key: "levels", enabled: true, cacheSeconds: 30 });
+    await h.tick(0);
+    expect(h.calls.length).toBe(1);
+    h.win.dispatchEvent(new h.win.CustomEvent(FLAG_CHANGED_EVENT, { detail: null }) as never);
+    await h.tick(0);
+    expect(h.calls.length).toBe(2);
+  });
+
+  it("the tab coming back into view asks again, still at most once a minute", async () => {
+    const h = lianki({ value: true });
+    watchPillChatFlag(h.deps);
+    await h.tick(0);
+    const show = () => h.win.document.dispatchEvent(new h.win.Event("visibilitychange") as never);
+    show();
+    await h.tick(0);
+    expect(h.calls.length).toBe(1);
+    await h.tick(61_000);
+    show();
+    await h.tick(0);
+    expect(h.calls.length).toBe(2);
+  });
+
+  it("unhooked: no more asks", async () => {
+    const h = lianki({ value: true });
+    const unhook = watchPillChatFlag(h.deps);
+    await h.tick(0);
+    unhook();
+    h.changed({ key: "ext.pill-chat", enabled: true, cacheSeconds: 30 });
+    await h.tick(60_000);
+    expect(h.calls.length).toBe(1);
+  });
+
+  it("with the real timer: the re-ask is set, and an abort clears it", async () => {
+    const h = lianki({ value: true });
+    const ac = new AbortController();
+    const { later: _fake, ...deps } = h.deps;
+    watchPillChatFlag({ ...deps, signal: ac.signal });
+    await h.tick(0);
+    // No cacheSeconds (an older page): the 30 s default.
+    h.win.dispatchEvent(
+      new h.win.CustomEvent(FLAG_CHANGED_EVENT, {
+        detail: JSON.stringify({ key: "ext.pill-chat", enabled: true }) as unknown as object,
+      }),
+    );
+    h.changed({ key: "ext.pill-chat", enabled: true, cacheSeconds: 30 }); // replaces the first
+    await h.tick(0);
+    expect(h.calls.length).toBe(3);
+    ac.abort(); // clears the pending timer, unhooks
+    h.changed({ key: "ext.pill-chat", enabled: true, cacheSeconds: 30 });
+    await h.tick(0);
+    expect(h.calls.length).toBe(3);
+  });
+});
+
+describe("readFlagChanged", () => {
+  it("reads the JSON string /dev/flags sends, or an object", () => {
+    const d = { key: "ext.pill-chat", enabled: true, cacheSeconds: 30 };
+    expect(readFlagChanged(JSON.stringify(d))).toEqual(d);
+    expect(readFlagChanged(d)).toEqual(d);
+  });
+  it("leaves out what it cannot read", () => {
+    expect(readFlagChanged("{not json")).toEqual({});
+    expect(readFlagChanged(null)).toEqual({});
+    expect(readFlagChanged("7")).toEqual({});
+    expect(readFlagChanged({ key: 1, enabled: "yes", cacheSeconds: Infinity })).toEqual({});
+  });
+});
+
 // ── the dialogs: closed roots, trusted clicks only ───────────────────────────
 
 describe("dialogs", () => {
@@ -441,7 +623,7 @@ describe("GET /api/ext/pill-chat", () => {
   const deps = (o: { flag: boolean; email: string | null; owner: boolean }) => ({
     backend: () => "d1" as const,
     d1: () => ({}) as never,
-    sessionEmail: async () => o.email,
+    sessionUser: async () => (o.email ? { id: "u1", email: o.email } : null),
     isDev: async () => o.owner,
     flags: async () => ({ "ext.pill-chat": o.flag }),
   });
@@ -479,6 +661,18 @@ describe("opening Li: edges", () => {
     const h = harness({ choice: "always", fetchFail: "throw" });
     expect(await h.pc.open()).toBe("off");
     expect(h.frames).toEqual([]);
+  });
+
+  it("M2: an account (not the owner) fetches its own Li chat ticket, never the partner ticket", async () => {
+    const h = harness({ choice: "once", kind: "account" });
+    expect(await h.pc.open()).toBe("ready");
+    expect(await h.frames[0].ticket()).toBe("TK-1");
+    expect(h.calls.at(-1)).toEqual({ url: `${ORIGIN}/api/chat/li-ticket`, method: "POST" });
+    expect(h.calls.some((c) => c.url.endsWith("/api/debug/partner-ticket"))).toBe(false);
+    const o = harness({ choice: "once", kind: "owner" });
+    expect(await o.pc.open()).toBe("ready");
+    await o.frames[0].ticket();
+    expect(o.calls.at(-1)?.url).toBe(`${ORIGIN}/api/debug/partner-ticket`);
   });
 
   it("no ticket for this account: the frame gets null", async () => {
@@ -597,7 +791,7 @@ describe("dialogs: theme, keys, the blocked note", () => {
     });
     const nr = roots.at(-1)!;
     expect(nr.textContent).toContain("Chat on lianki.com");
-    expect(nr.querySelector("a")!.getAttribute("href")).toBe(ORIGIN);
+    expect(nr.querySelector("a")!.getAttribute("href")).toBe(ORIGIN + "/chat");
     nr.querySelector("button")!.dispatchEvent(ev(w, "click", {}));
     expect(doc.documentElement.contains(nr.host)).toBe(false);
     remove();
@@ -620,5 +814,59 @@ describe("opening Li: the real prompt", () => {
     host.dispatchEvent(e);
     expect(await p).toBe("denied");
     expect(h.calls).toEqual([]);
+  });
+});
+
+describe("page realm: the explicit cookie-only chat downgrade", () => {
+  for (const info of [
+    { sandboxMode: "raw", scriptHandler: "ScriptCat" },
+    { injectInto: "page" },
+    {},
+  ]) {
+    it("needs the same consent, then only the limited broker and a chat frame", async () => {
+      const h = harness({ info, choice: "once" });
+      const calls: string[] = [];
+      const pc = pillChat({
+        ...h.d,
+        gmFetch: async () => {
+          throw new Error("general token fetch must not run");
+        },
+        pageFetch: async (url) => {
+          calls.push(url);
+          return {
+            ok: true,
+            status: 200,
+            json: async () =>
+              url.endsWith("/api/ext/pill-chat")
+                ? { on: true, ticket: "owner" }
+                : { ticket: "scoped-page-chat-cap" },
+          };
+        },
+      });
+      expect(calls).toEqual([]);
+      expect(await pc.open()).toBe("ready");
+      expect(h.prompts).toEqual(["news.example.com"]);
+      expect(calls).toEqual([ORIGIN + "/api/ext/pill-chat"]);
+      expect(await h.frames[0]!.ticket()).toBe("scoped-page-chat-cap");
+      expect(calls).toEqual([ORIGIN + "/api/ext/pill-chat", ORIGIN + "/api/chat/page-ticket"]);
+      expect(h.calls).toEqual([]);
+      pc.close();
+    });
+  }
+  it("dismiss and Never still cause zero network and zero frames", async () => {
+    for (const choice of ["dismiss", "never"] as const) {
+      const h = harness({ info: PAGE_REALM, choice });
+      let calls = 0;
+      const pc = pillChat({
+        ...h.d,
+        pageFetch: async () => {
+          calls++;
+          throw Error("not allowed");
+        },
+      });
+      expect(await pc.open()).toBe(choice === "never" ? "never" : "denied");
+      expect(calls).toBe(0);
+      expect(h.frames).toEqual([]);
+    }
   });
 });

@@ -33,7 +33,13 @@ import {
   parseArgs,
   progressArgv,
 } from "./lianki-dev-cli";
-import { PROGRESS_USAGE, formatStats, parseProgressArgs, settleDoneKind } from "./progress-args";
+import {
+  PROGRESS_USAGE,
+  findAutoEta,
+  formatStats,
+  parseProgressArgs,
+  settleDoneKind,
+} from "./progress-args";
 import { postProgress, prMerged, progressToken } from "./progress-client";
 import { laneToken } from "./lane-listen-lib";
 import { askAnswer, askNode, askQuestions, nodeNote } from "./ask-node";
@@ -194,13 +200,16 @@ async function runChat(
   const cli = join(repo, "packages", "lianki-cli", "lianki.mjs");
   // An ask on a node reads the answer back as JSON (askAnswer).
   const asJson = json || !!seen;
-  const child = Bun.spawn([process.execPath, cli, ...argv, ...(asJson ? ["--json"] : [])], {
-    cwd: repo,
-    env: { ...process.env, LIANKI_URL: HUB },
-    stdin: argv.stdin !== undefined ? new TextEncoder().encode(argv.stdin) : "inherit",
-    stdout: seen ? "pipe" : "inherit",
-    stderr: "inherit",
-  });
+  const child = Bun.spawn(
+    [process.execPath, cli, ...argv, ...(asJson && !argv.includes("--json") ? ["--json"] : [])],
+    {
+      cwd: repo,
+      env: { ...process.env, LIANKI_URL: HUB },
+      stdin: argv.stdin !== undefined ? new TextEncoder().encode(argv.stdin) : "inherit",
+      stdout: seen ? "pipe" : "inherit",
+      stderr: "inherit",
+    },
+  );
   for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => child.kill(sig));
   const out = seen
     ? await drain(child.stdout as ReadableStream<Uint8Array>, process.stdout, false)
@@ -239,7 +248,22 @@ async function noteOn(
 }
 
 async function progress(g: Global, rest: string[], repo: string | undefined): Promise<number> {
-  const cmd = parseProgressArgs(progressArgv(rest, g));
+  let argv = progressArgv(rest, g);
+  // --eta auto[:<kind>]: the estimate skill's P5-P95 (scripts/dev/estimate.ts).
+  if (findAutoEta(argv)) {
+    const { resolveAutoEta } = await import("./estimate");
+    const r = await resolveAutoEta(
+      argv,
+      (flag) =>
+        progressToken(flag, repo) ??
+        apiTokenEnv() ??
+        (g.lane ? laneToken(g.lane).token : undefined),
+    );
+    if (r instanceof Error) fail(EXIT.usage, `progress: ${r.message}\n${PROGRESS_USAGE}`);
+    if (r.note) console.error(`progress: ${r.note}`);
+    argv = r.argv;
+  }
+  const cmd = parseProgressArgs(argv);
   if (cmd instanceof Error) fail(EXIT.usage, `progress: ${cmd.message}\n${PROGRESS_USAGE}`);
   if (cmd.cmd === "report" && cmd.warning) console.error(`progress: warning: ${cmd.warning}`);
   // A progress token first; else the lane's API token (LIANKI_TOKEN, or its
@@ -421,7 +445,7 @@ async function main(): Promise<number> {
     !process.env.LIANKI_TOKEN &&
     g.lane &&
     !g.pair &&
-    (sub === "say" || sub === "ask" || sub === "listen")
+    (sub === "say" || sub === "ask" || sub === "listen" || sub === "read")
   ) {
     const t = laneToken(g.lane);
     if (t.token) process.env.LIANKI_TOKEN = t.token;
@@ -456,6 +480,15 @@ async function main(): Promise<number> {
   // No grant, no pairing; without a token the grant path below is unchanged.
   if (process.env.LIANKI_TOKEN && !g.pair && (sub === "say" || sub === "ask" || sub === "listen"))
     return runChat(sub, repo, rest, stdin, seen);
+  // read (a digest's raw lines, docs/lane-listen.md "Digest mode"): the token path only.
+  if (sub === "read") {
+    if (!process.env.LIANKI_TOKEN || g.pair)
+      fail(
+        EXIT.notReady,
+        `read needs a lane token: --as <lane> with ~/.config/lianki/lanes/<lane>.token, or LIANKI_TOKEN`,
+      );
+    return runChat(sub, repo, rest);
+  }
   const argv = evalArgv(sub, askAt ? [...rest, "--task-path", askAt] : rest, g, stdin);
   if (argv instanceof Error) fail(EXIT.usage, `${argv.message}\n${json ? "" : USAGE[sub]}`.trim());
   // Nothing to send with: say so before eval.ts opens a socket (lanes never pair).

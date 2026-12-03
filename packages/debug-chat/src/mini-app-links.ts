@@ -73,7 +73,9 @@ export function miniAppsIn(
   const refs: unknown[] = [...(apps ?? [])];
   const urls = text.matchAll(/https?:\/\/[^\s<>"']+|(?<![\w/:])\/m\/[^\s<>"']+/g);
   for (const match of urls) {
-    const slug = miniAppSlug(match[0].replace(/[)\],.!?;:]+$/, ""), origin);
+    let end = match[0].length;
+    while (end && ")],.!?;:".includes(match[0][end - 1]!)) end--;
+    const slug = miniAppSlug(match[0].slice(0, end), origin);
     if (slug) refs.push({ type: "app", slug });
   }
   return cleanAppRefs(refs) ?? [];

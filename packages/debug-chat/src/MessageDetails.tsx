@@ -24,6 +24,8 @@ import { readingsOf } from "./whisper-recheck";
 import { hasVoiceDetails, voiceDetailRows } from "./voice-details";
 import { latencyLines, voiceLatency } from "./latency";
 import type { UiStrings } from "./ui-strings";
+import { LineReplay } from "./LineReplay";
+import { pressMenu } from "./press-menu";
 
 /** The details' voice rows' words (chat-ui-locales.ts). */
 export type VoiceWords = Pick<
@@ -186,10 +188,23 @@ function VoiceTimeline({ message, ui }: { message: ChatMessage; ui: UiStrings })
   </div>;
 }
 
-/** Message inspection never fetches or infers identity or recognition data. */
-export function useMessageDetails(label: string, voiceWords?: VoiceWords & Partial<ReadingWords>, ui?: UiStrings, detailWords?: ChatExtra) {
+/**
+ * Message inspection never infers identity or recognition data. Its one fetch:
+ * with `replay` (flags chat.line-replay + voice.recordings, and `dev`), his own
+ * spoken line's recording is looked up for "Play original audio" (LineReplay.tsx).
+ */
+export function useMessageDetails(
+  label: string,
+  voiceWords?: VoiceWords & Partial<ReadingWords>,
+  ui?: UiStrings,
+  detailWords?: ChatExtra,
+  replay = false,
+) {
   const id = useId();
   const popup = useRef<HTMLDivElement>(null);
+  /** A right-press that opened the details, followed until it lifts (press-menu.ts). */
+  const follow = useRef<{ end: () => void } | null>(null);
+  useEffect(() => () => follow.current?.end(), []);
   const [selection, setSelection] = useState<{
     message: ChatMessage;
     sender: string;
@@ -224,12 +239,13 @@ export function useMessageDetails(label: string, voiceWords?: VoiceWords & Parti
       if (e.target instanceof Element && e.target.closest("a,input,textarea,select,button")) return;
       // On a touch screen a single tap is for reading the line; the details
       // (JSON) open on a double tap (owner, 2026-11-14 "双击才显示这种 JSON 的消息详情").
-      // A mouse click still opens them (a double click there selects a word).
+      // Desktop clicks are for reading and text selection; use right-click or
+      // the keyboard to inspect details instead.
       const kind = "nativeEvent" in e ? (e.nativeEvent as PointerEvent).pointerType : undefined;
       const touch =
         kind === "touch" ||
         (!kind && typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches);
-      if (touch && e.type === "click" && (e as MouseEvent<HTMLElement>).detail < 2) return;
+      if (e.type === "click" && (!touch || (e as MouseEvent<HTMLElement>).detail < 2)) return;
       e.stopPropagation();
       setSelection({ message, sender, anchor: e.currentTarget.getBoundingClientRect() });
     };
@@ -248,6 +264,20 @@ export function useMessageDetails(label: string, voiceWords?: VoiceWords & Parti
         e.preventDefault();
         e.stopPropagation();
         setSelection({ message, sender, anchor: e.currentTarget.getBoundingClientRect() });
+        // Right button still held (the menu opened on the press, as on macOS and
+        // Linux): follow it, a release on a control picks it (press-menu.ts).
+        // Opened on the release (Windows), it is a plain right-click.
+        if (e.buttons & 2) {
+          const line = e.currentTarget;
+          follow.current?.end();
+          follow.current = pressMenu({
+            win: window,
+            menu: () => popup.current,
+            opener: () => line,
+            start: { x: e.clientX, y: e.clientY },
+            close: () => popup.current?.hidePopover?.(),
+          });
+        }
       },
       onKeyDown: (e: KeyboardEvent<HTMLElement>) => {
         if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
@@ -309,6 +339,7 @@ export function useMessageDetails(label: string, voiceWords?: VoiceWords & Parti
               {at.toLocaleString(undefined, { dateStyle: "full", timeStyle: "long" })}
             </time>
           )}
+          {m && replay && detailWords && <LineReplay message={m} words={detailWords.lineReplay} />}
           {m && ui && detailWords && <VoiceDetailRows message={m} words={detailWords} ui={ui} />}
           {m && ui && <VoiceTimeline message={m} ui={ui} />}
           {voiceWords && m && typeof m.id === "string" && (

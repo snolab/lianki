@@ -227,6 +227,24 @@ const dictionary = {
       mr: "दररोज एक अँकर: त्या दिवसाच्या सॉल्ट घातलेल्या अभ्यास-दिवस पानांचे Merkle रूट, आदल्या दिवसाशी जोडलेले. रोजचा cron ते लिहितो; इथे तुमच्या ब्राउझरमध्ये तपासले जाते.",
       ko: "하루에 앵커 하나: 그날 솔트를 더한 학습일 리프들의 Merkle 루트로, 전날과 체인으로 이어집니다. 매일 cron이 기록하고, 여기서 브라우저가 검증합니다.",
     }),
+    liveAudio: t({
+      en: "Voice connection",
+      zh: "语音连接",
+      hi: "वॉइस कनेक्शन",
+      es: "Conexión de voz",
+      fr: "Connexion vocale",
+      ar: "اتصال صوتي",
+      bn: "ভয়েস সংযোগ",
+      pt: "Conexão de voz",
+      ru: "Голосовое подключение",
+      ur: "وائس کنکشن",
+      id: "Koneksi suara",
+      de: "Sprachverbindung",
+      ja: "音声接続",
+      sw: "Muunganisho wa sauti",
+      mr: "व्हॉइस कनेक्शन",
+      ko: "음성 연결",
+    }),
     liveFrontends: t({
       en: "Custom frontends",
       zh: "自定义前端",
@@ -506,6 +524,8 @@ const context: Record<keyof typeof dictionary.content, string> = {
   lian: "Name of the internal page (tab title and main heading) showing the study ledger: a hash-chained daily record of study days. A noun phrase; ledger as in a book of records.",
   lianIntro:
     "Paragraph under the study ledger page heading explaining what each row is. Keep Merkle and cron as is; anchor = one daily checkpoint record; salted = mixed with a secret random value.",
+  liveAudio:
+    "Title of the voice connection page in the tab and page heading. Use ordinary words for connecting a voice conversation; no transport or routing jargon. Availability is explained separately; this title must not promise a working call.",
   liveFrontends:
     "Name of the internal page (tab title and main heading) with the allowlist of users who may run their own frontend (their own dev server) on lianki.com. A plural noun phrase.",
   dashboard:

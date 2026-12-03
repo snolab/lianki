@@ -9,9 +9,31 @@ import {
   freshenedGrantFile,
   grantFileBody,
   readGrantFile,
+  readLocalSession,
   serveClose,
 } from "@/scripts/dev/eval-grant";
 import { PAGES_GONE } from "@/lib/dev-eval";
+
+it("local session metadata cannot smuggle a different host through its port", () => {
+  for (const port of [1, 5199, 65535])
+    expect(readLocalSession(JSON.stringify({ port, token: "synthetic" }))).toEqual({
+      port,
+      token: "synthetic",
+    });
+  for (const value of [
+    null,
+    {},
+    { port: "80@evil.test", token: "x" },
+    { port: "5199", token: "x" },
+    { port: 0, token: "x" },
+    { port: 65536, token: "x" },
+    { port: 1.5, token: "x" },
+    { port: 5199, token: "x\r\ny" },
+    { port: 5199, token: "" },
+  ])
+    expect(readLocalSession(JSON.stringify(value))).toBeUndefined();
+  expect(readLocalSession("{")).toBeUndefined();
+});
 
 describe("eval.ts grant files", () => {
   it("a saved token is used until its expiry, not after", () => {

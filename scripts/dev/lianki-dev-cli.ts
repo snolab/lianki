@@ -50,6 +50,7 @@ export const SUBCOMMANDS = [
   "edit",
   "inbox",
   "listen",
+  "read",
   "lane-listen",
   "lanes",
   "serve",
@@ -77,6 +78,7 @@ export const USAGE: Record<Sub | "main", string> = {
   edit      polish his voice line, merge a run of them into one passage, or undo a merge
   inbox     the chat inbox: list | get <id> [--out <dir>] | done <id>
   listen    listen to the chat (eval.ts chat), one JSON line per event
+  read      the latest lines of his thread with the lane's token (a digest's raw lines, by id)
   lane-listen  a lane's own listener: the owner lines addressed to it, handed to its agent
   lanes     the lanes manager: every agent on Lianki and its repos joins the chat (全员入群)
   serve     hold an eval session (eval.ts serve)
@@ -93,7 +95,7 @@ ${GLOBAL}
   --pair        let this run ask the owner's devices to pair (not with --as)
 ${EXITS}
 \`lianki-dev <command> --help\` for one command.`,
-  say: `usage: lianki-dev say [--to <thread|email|/node>] [--quiet] [--supersede|--interject] [--voice <id>] "text" | -
+  say: `usage: lianki-dev say [--to <thread|email|/node>] [--quiet] [--supersede|--interject] [--voice <id>] [--play <src> [--title <t>] [--kind file|stream]] "text" | -
   One chat line with the saved grant, then exit (eval.ts say). - reads stdin.
   With --as <lane> the text is sent as 【<lane>】text. Read aloud unless --quiet,
   in the lane's own voice (codex, agy: docs/dev-debug-widget.md, "Lanes and
@@ -111,6 +113,11 @@ ${EXITS}
     --interject  (插嘴) urgent, but the earlier ones still matter: the line
                  being read (any lane) pauses, this one is read, then it goes on
   One of the two. Also with LIANKI_TOKEN (lianki chat say --supersede).
+  --play <src> puts audio on the line that his phone plays: an https URL of a
+  file or a stream (mp3 ogg wav webm m4a, HLS .m3u8, Icecast) or file:<id>
+  from My Files; --title names it. Never an IP address or credentials in the
+  URL; the server never fetches it. Flag chat.play-audio; a lane token needs
+  chat:play (docs/li-sound-hub.md, "Playing audio from an agent").
   stdout: the hub's {"type":"said",…} (with --json, as "data").
 ${GLOBAL}
 ${EXITS}`,
@@ -164,12 +171,23 @@ ${EXITS}`,
   pairs unless --pair (a human, no --as).
 ${GLOBAL}
 ${EXITS}`,
-  "lane-listen": `usage: lianki-dev lane-listen --as codex|agy (--cwd <lane dir> | --deliver <ay keyword>) [--tests] [--dry-run]
+  read: `usage: lianki-dev read --as <lane> [--limit N] [--after-seq N [--through-seq N]]
+  The latest lines of the owner's thread (\`lianki chat read --json\`) with the
+  lane's token (LIANKI_TOKEN, else ~/.config/lianki/lanes/<lane>.token; never
+  printed). For a digest's raw lines: find its ids in the output. --limit 1–100
+  (default 30). Token path only.
+${GLOBAL}
+${EXITS}`,
+  "lane-listen": `usage: lianki-dev lane-listen --as codex|agy (--cwd <lane dir> | --deliver <ay keyword>) [--tests] [--dry-run] [--no-digest] [--digest-pause <s>] [--digest-max <s>]
   The lane's own chat listener (scripts/dev/lane-listen.ts, docs/lane-listen.md):
   listens with the lane's token, keeps the owner lines addressed to this lane
   ("codex, …", "agy, …": lib/lane-route.ts) and hands each to the lane's agent
   with \`ay send\` (from --cwd: \`ay send .\`). The lane answers with
   \`lianki-dev say --as <lane>\`. --tests: also "[lane-test] …" agent lines.
+  Digest mode (default; --no-digest or LIANKI_LISTEN_DIGEST=0 turns it off):
+  his consecutive lines go as ONE digest after a pause (--digest-pause, 8 s),
+  at most --digest-max (60 s), at once on a typed line or a final word; to the
+  chat lane always, to this lane only when it is named in it.
   Token: LIANKI_TOKEN, else ~/.config/lianki/lanes/<lane>.token (exit 2 without).
 ${GLOBAL}
 ${EXITS}`,
@@ -200,7 +218,7 @@ ${EXITS}`,
   stdout: the hub's {"type":"ui-done",…,"delivered"} (with --json, as "data").
 ${GLOBAL}
 ${EXITS}`,
-  progress: `usage: lianki-dev progress --task "<text>" --status <status> [--path /a/b] [--pct 40] [--eta 15m] [--done] [--pr N] …
+  progress: `usage: lianki-dev progress --task "<text>" --status <status> [--path /a/b] [--pct 40] [--eta auto[:<kind>] | --eta 15m] [--done] [--pr N] …
        lianki-dev progress show | grant --node <id> --agent <name> [--ttl 8h] | resolve --id <id> [--note "…"]
   The state tree's live progress (progress.ts; every flag of
   \`bun scripts/dev/progress.ts --help\`). --agent defaults to the lane.
@@ -301,7 +319,18 @@ export function labelText(text: string, lane: string | undefined): string {
 const BOTH_CUTS = "say: --supersede and --interject cannot go together (pick one)";
 
 /** say's flags that take a value: everything else not a flag is the text. */
-const SAY_VALUED = new Set(["--to", "--task-path", "--agent", "--label", "--voice"]);
+const SAY_VALUED = new Set([
+  "--to",
+  "--task-path",
+  "--agent",
+  "--label",
+  "--voice",
+  "--play",
+  "--title",
+  "--kind",
+]);
+/** say's flags a lane token's `lianki chat say` takes too (each with a value). */
+const CHAT_SAY_VALUED = new Set(["--play", "--title", "--kind"]);
 
 /**
  * The argv for `eval.ts <cmd> …` that a subcommand runs, or an Error (usage).
@@ -424,6 +453,7 @@ export function chatArgv(
   if (sub === "say") {
     let text: string | undefined;
     const out: string[] = [];
+    const valued: string[] = [];
     for (let i = 0; i < rest.length; i++) {
       const a = rest[i]!;
       if (a === "--") {
@@ -436,6 +466,10 @@ export function chatArgv(
         const v = a === "--voice" ? rest[++i] : a.slice("--voice=".length);
         if (!v) return new Error("say: --voice needs an id");
         out.push("--voice", v);
+      } else if (CHAT_SAY_VALUED.has(a)) {
+        const v = rest[++i];
+        if (v === undefined) return new Error(`${a} needs a value`);
+        valued.push(a, v);
       } else if (a.startsWith("--"))
         return new Error(`say: ${a} needs the grant path (unset LIANKI_TOKEN)`);
       else if (text === undefined) text = a === "-" ? (stdin ?? "") : a;
@@ -444,8 +478,9 @@ export function chatArgv(
     if (out.includes("--supersede") && out.includes("--interject")) return new Error(BOTH_CUTS);
     const body = (text ?? "").trim();
     if (!body) return new Error("say needs a text (or - for stdin)");
-    // The text goes on stdin (`-`), so one starting with "-" is never read as a flag.
-    return Object.assign(["chat", "say", ...out, "-"], { stdin: body });
+    // The text goes on stdin (`-`), so one starting with "-" is never read as a flag;
+    // the public CLI reads `-` as stdin only right after `say` or `--quiet`.
+    return Object.assign(["chat", "say", ...out, "-", ...valued], { stdin: body });
   }
   if (sub === "ask") {
     const out: string[] = [];
@@ -469,10 +504,37 @@ export function chatArgv(
     return ["chat", "ask", ...out];
   }
   if (sub === "listen") {
-    // --everyone: the hub shows this listener as hearing every line (lane-listen --everyone).
-    const other = rest.find((a) => a !== "--everyone");
+    // --everyone: the hub shows this listener as hearing every line (lane-listen --everyone);
+    // --system: and the system notices too (lane-listen --system).
+    const other = rest.find((a) => a !== "--everyone" && a !== "--system");
     if (other) return new Error(`listen: ${other} needs the grant path (unset LIANKI_TOKEN)`);
-    return ["chat", "listen", "--json", ...(rest.includes("--everyone") ? ["--everyone"] : [])];
+    return [
+      "chat",
+      "listen",
+      "--json",
+      ...(rest.includes("--everyone") ? ["--everyone"] : []),
+      ...(rest.includes("--system") ? ["--system"] : []),
+    ];
+  }
+  if (sub === "read") {
+    const out: string[] = [];
+    for (let i = 0; i < rest.length; i++) {
+      const a = rest[i]!;
+      if (a === "--limit" || a === "--after-seq" || a === "--through-seq") {
+        const v = rest[++i];
+        if (v === undefined || !/^\d+$/.test(v)) return new Error(`read: ${a} needs a number`);
+        out.push(a, v);
+      } else return new Error(`read: unknown argument ${a}`);
+    }
+    if (out.includes("--through-seq") && !out.includes("--after-seq"))
+      return new Error("read: --through-seq needs --after-seq");
+    return [
+      "chat",
+      "read",
+      "--json",
+      ...(out.includes("--limit") ? [] : ["--limit", "30"]),
+      ...out,
+    ];
   }
   return new Error(`${sub} has no lane-token path`);
 }

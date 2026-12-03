@@ -5,8 +5,10 @@
  * per process), and running code on the pages. The rules for when to resume
  * and when to pair are in ./eval-grant.ts.
  */
-import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { writePrivateFile } from "./private-file";
+import { terminalText } from "./terminal-text";
 import {
   evalStep,
   freshenedGrantFile,
@@ -57,8 +59,7 @@ const loadFrom = (file: string) => {
   return readGrantFile(text, Date.now());
 };
 export const saveTo = (file: string, token: string, until: number) => {
-  writeFileSync(file, grantFileBody(token, until), { mode: 0o600 });
-  chmodSync(file, 0o600);
+  writePrivateFile(file, grantFileBody(token, until));
 };
 /** A renewal (or a resume's until) for the eval token this socket holds: rewrite its file. */
 const freshen = (token: string, data: string) => {
@@ -71,8 +72,7 @@ const freshen = (token: string, data: string) => {
     const m = JSON.parse(data) as Msg;
     const body = freshenedGrantFile(text, token, m);
     if (!body) return;
-    writeFileSync(EVAL_TOKEN_FILE, body, { mode: 0o600 });
-    chmodSync(EVAL_TOKEN_FILE, 0o600);
+    writePrivateFile(EVAL_TOKEN_FILE, body);
     if (m.type === "renewed")
       console.error(`Eval grant renewed until ${new Date(Number(m.until)).toLocaleString()}.`);
   } catch {}
@@ -178,12 +178,12 @@ export function controller({ label, labelFlag, forEmail, noPair, node, agent }: 
         const m = JSON.parse(String(e.data)) as Msg;
         if (m.type === "pending" && forEmail)
           console.error(
-            `Asking ${forEmail} for a 1-hour preview. Tell them in the chat to allow code  ${m.code}\n` +
-              `  e.g. bun scripts/dev/eval.ts say --to ${forEmail} "Tap Allow on the preview request with code ${m.code}"`,
+            `Asking ${terminalText(forEmail)} for a 1-hour preview. Tell them in the chat to allow code  ${terminalText(m.code)}\n` +
+              `  e.g. bun scripts/dev/eval.ts say --to ${terminalText(forEmail)} "Tap Allow on the preview request with code ${terminalText(m.code)}"`,
           );
         else if (m.type === "pending")
           console.error(
-            `Pairing as "${label}" (code and chat; the page says for how long). On the page, tap Allow if it shows code  ${m.code}`,
+            `Pairing as "${terminalText(label)}" (code and chat; the page says for how long). On the page, tap Allow if it shows code  ${terminalText(m.code)}`,
           );
         else if (m.type === "approved") {
           clearTimeout(give);
@@ -257,7 +257,7 @@ export function controller({ label, labelFlag, forEmail, noPair, node, agent }: 
       }, 15_000);
       ws.onmessage = (e) => {
         const m = JSON.parse(String(e.data)) as Msg;
-        if (m.type === "error") console.error(String(m.error));
+        if (m.type === "error") console.error(terminalText(m.error));
         if (m.type !== "approved") return;
         clearTimeout(give);
         ws.onmessage = null;
@@ -295,7 +295,7 @@ export function controller({ label, labelFlag, forEmail, noPair, node, agent }: 
     if (apiToken) {
       const r = await tokenEval(apiToken);
       if ("ws" in r) return r.ws;
-      console.error(`${r.refused}; using the saved eval grant instead.`);
+      console.error(`${terminalText(r.refused)}; using the saved eval grant instead.`);
     }
     const token = forEmail ? undefined : loadEvalToken();
     let step = evalStep({ token, noPair, paired });
@@ -346,7 +346,7 @@ export function run(
       if (m.type === "sent" && !id) {
         id = String(m.id);
         expected = Number(m.delivered);
-        console.error(`eval ${id}: delivered to ${expected} page(s)`);
+        console.error(`eval ${terminalText(id)}: delivered to ${expected} page(s)`);
       } else if (m.type === "chunk" && m.id === id) {
         clearTimeout(give);
         give = setTimeout(done, waitMs);
