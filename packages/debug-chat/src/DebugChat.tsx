@@ -54,6 +54,7 @@ import {
   nodePath,
   pageParts,
   parseAddress,
+  isAddressDraft,
   pathLabel,
   type VoiceTiming,
   type SttTag,
@@ -4412,7 +4413,7 @@ export function DebugChat({
   };
 
   /** The draft's "@/…" while it is typed: the listeners' nodes under it, to pick from. */
-  const addressing = /^@\/\S*(?:\s*›\s*\S*)*$/.test(draft) ? parseAddress(draft) : null;
+  const addressing = isAddressDraft(draft) ? parseAddress(draft) : null;
   const completions = addressing && !addressing.complete ? completeNode(draft, nodes) : [];
   /** The target a typed "@/node " would set (a preview), else the chip's. */
   const typed = parseAddress(draft);

@@ -279,7 +279,10 @@ function rig(
   const out = createCloudOut({
     fetch: async (u) => {
       fetched.push(u);
-      if (o.privateOffline && u.startsWith("https://tts.example.invalid"))
+      if (
+        o.privateOffline &&
+        new URL(u, "https://lianki.test").origin === "https://tts.example.invalid"
+      )
         throw new Error("private network offline");
       if (o.fail === "network") throw new Error("offline");
       return {

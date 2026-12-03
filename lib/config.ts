@@ -1,3 +1,4 @@
+import { validStunUrls } from "./stun-urls";
 import { MCP_MONITOR_DEFAULTS } from "./mcp-metrics";
 import { MONITOR_BUDGET_DEFAULTS } from "./monitor-budget";
 import { HUB_RPC_LIMITS } from "./hub-rpc-config";
@@ -1859,10 +1860,7 @@ export const CONFIG = {
   }),
   "stt.worker.stunUrls": {
     default: "stun:stun.cloudflare.com:3478" as string,
-    schema: z
-      .string()
-      .max(500)
-      .regex(/^(\s*stuns?:[A-Za-z0-9.-]+(:\d{1,5})?\s*[, ]?)*$/, "stun:host:port, comma separated"),
+    schema: z.string().max(500).refine(validStunUrls, "stun:host:port, comma separated"),
     group: "stt-worker",
     audience: "server",
     description:

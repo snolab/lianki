@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { execSync } from "child_process";
+import { execFileSync } from "child_process";
 import { writeFileSync, existsSync } from "fs";
 import { writeCorpus, CORPUS_PATH } from "./gen-blog-corpus";
 import { writeStateTree, STATE_TREE_MODULE } from "./gen-state-tree";
@@ -8,7 +8,8 @@ import { planPreCommit, USERSCRIPT_OUT } from "./pre-commit-plan";
 
 // 64 MB: `git show :public/lianki.user.js` is ~2.5 MB since 随身Li's window is
 // bundled in (docs/userscript-li-chat.md), past execSync's 1 MB default.
-const run = (cmd: string) => execSync(cmd, { encoding: "utf-8", maxBuffer: 64 * 1024 * 1024 });
+const run = (args: string[]) =>
+  execFileSync(args[0]!, args.slice(1), { encoding: "utf-8", maxBuffer: 64 * 1024 * 1024 });
 const die = (msg: string): never => {
   console.error(msg);
   process.exit(1);
@@ -16,7 +17,8 @@ const die = (msg: string): never => {
 // Whole paths, not substrings: `staged().includes("public/lianki.user.js")` also
 // matched public/lianki.user.js.backup, demanding a version bump for a file the
 // commit never touched.
-const staged = () => run("git diff --cached --name-only").trim().split("\n").filter(Boolean);
+const staged = () =>
+  run(["git", "diff", "--cached", "--name-only"]).trim().split("\n").filter(Boolean);
 const isStaged = (path: string) => staged().includes(path);
 
 // Runs in the pre-commit hook after lint-staged. Every step is gated on the
@@ -30,7 +32,7 @@ const plan = planPreCommit(staged());
 // unit/state-tree.test.ts checks it.
 if (plan.stateTree) {
   if (writeStateTree().changed) console.log(`${STATE_TREE_MODULE} regenerated`);
-  run(`git add ${STATE_TREE_MODULE}`);
+  run(["git", "add", STATE_TREE_MODULE]);
 }
 
 // Bundle the blog markdown for the same reason: the Workers runtime has no
@@ -42,38 +44,38 @@ if (plan.stateTree) {
 if (plan.blogCorpus) {
   const { changed, count } = writeCorpus();
   if (changed) console.log(`blog corpus regenerated (${count} posts)`);
-  run(`git add ${CORPUS_PATH}`);
+  run(["git", "add", CORPUS_PATH]);
 }
 
 // Build userscript from TS source if staged
 if (plan.buildUserscript) {
-  execSync("bun run build:userscript", { stdio: "inherit" });
+  execFileSync(process.execPath, ["run", "build:userscript"], { stdio: "inherit" });
   // bunx, not bare `oxfmt`: the binary lives in node_modules/.bin and is not on
   // PATH inside the git hook's shell, so a bare call fails with status 127 and
   // blocks every commit that touches the userscript.
   // Twice: on the bundled chat window's code (minified, then re-printed by the
   // bundler) one oxfmt pass is not yet a fixed point, and `bun run lint`
   // (oxfmt --check) in pre-push would then fail on the committed file.
-  execSync("bunx oxfmt public/lianki.user.js", { stdio: "inherit" });
-  execSync("bunx oxfmt public/lianki.user.js", { stdio: "inherit" });
-  run(`git add ${USERSCRIPT_OUT}`);
+  execFileSync(process.execPath, ["x", "oxfmt", "public/lianki.user.js"], { stdio: "inherit" });
+  execFileSync(process.execPath, ["x", "oxfmt", "public/lianki.user.js"], { stdio: "inherit" });
+  run(["git", "add", USERSCRIPT_OUT]);
 }
 if (!isStaged(USERSCRIPT_OUT)) process.exit(0);
 
 // Version bump check
-const ver = (ref: string) => run(`git show ${ref}`).match(/@version\s+([\d.]+)/)?.[1] ?? null;
+const ver = (ref: string) => run(["git", "show", ref]).match(/@version\s+([\d.]+)/)?.[1] ?? null;
 const [sv, hv] = [ver(":public/lianki.user.js"), ver("HEAD:public/lianki.user.js")];
 if (sv === hv) die(`lianki.user.js changed but @version (${sv}) not bumped`);
 console.log(`Version: ${hv} → ${sv}`);
 
 // Sync meta.js
-const userScript = run("git show :public/lianki.user.js");
+const userScript = run(["git", "show", ":public/lianki.user.js"]);
 const metaBlock = userScript.match(/(\/\/ ==UserScript==[\s\S]*?\/\/ ==\/UserScript==)/)?.[1] ?? "";
 writeFileSync(
   "public/lianki.meta.js",
   `${metaBlock}\n\n// Metadata-only file for Tampermonkey/Violentmonkey update checks.\nvoid 0;\n`,
 );
-run("git add public/lianki.meta.js");
+run(["git", "add", "public/lianki.meta.js"]);
 
 // Inline the version for the runtime. The Workers runtime has no filesystem, so
 // reading it back from public/ at request time silently yields "0.0.0".
@@ -85,7 +87,7 @@ writeFileSync(
     `// which made the update prompt believe every install was already current.\n` +
     `export const LIANKI_USERSCRIPT_VERSION = ${JSON.stringify(sv)};\n`,
 );
-run("git add lib/userscript-version.ts");
+run(["git", "add", "lib/userscript-version.ts"]);
 
 // Sync pardon submodule — only when it's initialized as its OWN git repo.
 // The directory exists even for an uninitialized submodule; without the .git
@@ -95,12 +97,12 @@ const PARDON = join(process.cwd(), "packages/pardon-could-you-say-it-again");
 if (existsSync(join(PARDON, ".git"))) {
   writeFileSync(join(PARDON, "lianki.user.js"), userScript);
   try {
-    if (run(`git -C ${PARDON} diff lianki.user.js`).trim()) {
-      run(`git -C ${PARDON} add lianki.user.js`);
-      run(`git -C ${PARDON} commit -m "sync: lianki.user.js v${sv}"`);
+    if (run(["git", "-C", PARDON, "diff", "lianki.user.js"]).trim()) {
+      run(["git", "-C", PARDON, "add", "lianki.user.js"]);
+      run(["git", "-C", PARDON, "commit", "-m", `sync: lianki.user.js v${sv}`]);
     }
   } catch {}
-  run(`git add ${PARDON}`);
+  run(["git", "add", PARDON]);
 } else if (existsSync(PARDON)) {
   console.warn(`Skipping pardon sync: ${PARDON} is not an initialized submodule`);
 }

@@ -197,6 +197,13 @@ try {
     (await page.locator("#legacy-card").getAttribute("data-clicked")) === "true",
     "ordinary pointer reaches the existing card button",
   );
+  const cardTop = await page
+    .locator("#legacy-card")
+    .evaluate((el) => el.getBoundingClientRect().top);
+  check(
+    (await state()).panel.some((p: any) => p.section?.bottom <= cardTop),
+    "the initial chat position reserves the existing card strip",
+  );
 
   check(
     (await state()).panel.some((p: any) => p.position === "fixed" && p.section.width > 300),

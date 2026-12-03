@@ -178,6 +178,8 @@ describe("style isolation helpers", () => {
       '@import "x.css";@font-face{font-family:Evil;src:url(a.woff)}@property --tw-x{syntax:"*";inherits:false}.a{color:red}';
     expect(dropGlobalRules(css)).toBe(".a{color:red}");
     expect(isolateCss(":root{--s:.25rem}@font-face{font-family:X}")).toBe(":host{--s:4px}");
+    expect(dropGlobalRules("@import a; .x{x:1}@import b; .y{y:2}")).toBe(" .x{x:1} .y{y:2}");
+    expect(dropGlobalRules("@import".repeat(4000))).toBe("@import".repeat(4000));
   });
 
   it("the base resets the host and starts from the font stack, in px, unspoofable first", () => {

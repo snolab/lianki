@@ -10,6 +10,16 @@ import { dirname, resolve } from "node:path";
 
 const TEMPLATE = resolve(dirname(Bun.fileURLToPath(import.meta.url)), "dev-loader.user.js");
 
+/** A quick-tunnel hostname, never a substring in a path or an unrelated host. */
+export function isQuickTunnelOrigin(origin: string): boolean {
+  try {
+    const host = new URL(origin).hostname;
+    return host === "trycloudflare.com" || host.endsWith(".trycloudflare.com");
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Did this request come through the tunnel (Cloudflare adds these), rather
  * than from this machine? Public requests get no client list and no paths.

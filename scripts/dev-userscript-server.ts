@@ -26,6 +26,7 @@ import {
   cleanClientId,
   cleanErrorReport,
   isPublicRequest,
+  isQuickTunnelOrigin,
   readCapped,
   renderLoader,
   touchClient,
@@ -363,7 +364,7 @@ function startTunnel() {
     if (/Registered tunnel connection|Connection [0-9a-f-]+ registered/i.test(s)) routable = true;
     // A named tunnel prints no URL — its hostname came from --origin, so a
     // registered connection is the only signal there is.
-    if (!announced && routable && (TUNNEL_NAME || origin.includes("trycloudflare.com"))) {
+    if (!announced && routable && (TUNNEL_NAME || isQuickTunnelOrigin(origin))) {
       announced = true;
       void announceWhenReachable();
     }
@@ -407,7 +408,7 @@ function banner(reachable = true) {
   bundle → API:  ${APP_ORIGIN}
   rev ${rev} · v${version}
 ${
-  origin.includes("trycloudflare.com")
+  isQuickTunnelOrigin(origin)
     ? "  NOTE quick tunnel: this hostname dies with this process, and the\n" +
       "       installed loader has it baked in. For an install that survives\n" +
       "       restarts use a named tunnel + --origin (see docs).\n"

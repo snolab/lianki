@@ -24,7 +24,7 @@
  * mtime and size, so a rerun reads only the files that changed.
  */
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import {
   CODE_EXT,
   TEST_FILE,
@@ -106,20 +106,26 @@ function literalsOf(files: string[]): Map<string, string[]> {
   let read = 0;
   for (const f of files) {
     if (!CODE_EXT.test(f)) continue;
-    let st;
+    let fd: number;
     try {
-      st = statSync(f);
-    } catch {
-      continue; // deleted in the working tree
+      fd = openSync(f, "r");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
     }
-    if (st.size > 2 << 20) continue; // generated bundles
-    const hit = cache.files[f];
-    const lits =
-      hit && hit[0] === st.mtimeMs && hit[1] === st.size
-        ? hit[2]
-        : (read++, pathLiterals(readFileSync(f, "utf8")));
-    next.files[f] = [st.mtimeMs, st.size, lits];
-    out.set(f, lits);
+    try {
+      const st = fstatSync(fd);
+      if (st.size > 2 << 20) continue; // generated bundles
+      const hit = cache.files[f];
+      const lits =
+        hit && hit[0] === st.mtimeMs && hit[1] === st.size
+          ? hit[2]
+          : (read++, pathLiterals(readFileSync(fd, "utf8")));
+      next.files[f] = [st.mtimeMs, st.size, lits];
+      out.set(f, lits);
+    } finally {
+      closeSync(fd);
+    }
   }
   if (read) {
     try {

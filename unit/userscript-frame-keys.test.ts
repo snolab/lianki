@@ -132,3 +132,71 @@ describe("srcdoc relay injection", () => {
     expect(src).not.toContain("setInterval");
   });
 });
+
+it("relayed hotkeys never dispatch inherited keys", () => {
+  const called: string[] = [];
+  const keys = { KeyD: () => called.push("review") };
+  const action = new Function(
+    "KEYS",
+    "dialog",
+    "state",
+    `${sliceDecl("function keyAction(")}; return keyAction;`,
+  )(keys, true, { phase: "reviewing" });
+  for (const code of ["constructor", "toString", "__proto__", "missing", 4])
+    expect(action({ code })).toBeNull();
+  expect(action(null)).toBeNull();
+  action({ code: "KeyD" })();
+  expect(called).toEqual(["review"]);
+  expect(action({ code: "KeyD", ctrlKey: true })).toBeNull();
+});
+
+it("srcdoc liveness accepts same-origin and opaque known frames, not unrelated messages", () => {
+  let handler: (event: any) => void = () => {};
+  const live = new Set<string>();
+  const frame = { dataset: { relay: "known" }, getAttribute: () => "known" };
+  const doc = { documentElement: { dataset: {} }, querySelectorAll: () => [frame] };
+  class Observer {
+    observe() {}
+    disconnect() {}
+  }
+  new Function(
+    "document",
+    "window",
+    "MutationObserver",
+    "setTimeout",
+    "clearTimeout",
+    "KEY_RELAY",
+    "RELAY_NONCE",
+    "SRCDOC_RELAY_FLAG",
+    "liveRelays",
+    "frameSeq",
+    "srcdocRelaySource",
+    "stripRelay",
+    "location",
+    `${sliceDecl("function installSrcdocRelays(")}; installSrcdocRelays();`,
+  )(
+    doc,
+    { addEventListener: (_: string, fn: typeof handler) => (handler = fn) },
+    Observer,
+    () => 0,
+    () => {},
+    "relay",
+    "nonce",
+    "relay",
+    live,
+    0,
+    () => "",
+    () => "",
+    { origin: "https://example.test" },
+  );
+  const data = { type: "relay", nonce: "nonce", code: "__alive", frameId: "known" };
+  handler({ origin: "https://other.test", data });
+  handler({ origin: "https://example.test", data: { ...data, nonce: "wrong" } });
+  handler({ origin: "null", data: { ...data, frameId: "unknown" } });
+  expect(live.size).toBe(0);
+  handler({ origin: "null", data });
+  expect(live.has("known")).toBe(true);
+  live.clear();
+  handler({ origin: "https://example.test", data });
+  expect(live.has("known")).toBe(true);
+});

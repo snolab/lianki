@@ -14,7 +14,7 @@
 // @grant       GM_info
 // @grant       unsafeWindow
 // @grant       GM_registerMenuCommand
-// @version     2.24.89
+// @version     2.24.90
 // @author      lianki.com
 // @description LiCards by Lianki: turn any web page into a spaced-repetition card and review it right on the page (Alt+F). Offline-first with IndexedDB sync. Press , or . (or media keys) to control video speed with difficulty markers.
 // @description:zh    链卡（Lianki）：把任意网页变成间隔重复卡片，直接在网页上复习（Alt+F）。离线优先，IndexedDB 同步。按 , 或 .（或媒体键）调节视频速度，并标记难度。
@@ -277,7 +277,17 @@ function installSrcdocRelays() {
   };
 
   window.addEventListener("message", (e) => {
-    if (e.data?.type === KEY_RELAY && e.data.nonce === RELAY_NONCE && e.data.code === "__alive") {
+    // srcdoc inherits this origin, or has the opaque "null" origin when sandboxed.
+    if (e.origin !== location.origin && e.origin !== "null") return;
+    if (
+      e.data?.type === KEY_RELAY &&
+      e.data.nonce === RELAY_NONCE &&
+      e.data.code === "__alive" &&
+      typeof e.data.frameId === "string" &&
+      [...document.querySelectorAll("iframe[srcdoc]")].some(
+        (f) => f.dataset[SRCDOC_RELAY_FLAG] === e.data.frameId,
+      )
+    ) {
       liveRelays.add(e.data.frameId);
     }
   });
@@ -955,7 +965,10 @@ function main() {
       // m.example.com → www.example.com
       if (u.hostname.startsWith("m.")) u.hostname = "www." + u.hostname.slice(2);
       // Strip YouTube playlist position (index changes when playlist is reordered)
-      if (u.hostname.endsWith("youtube.com") && u.pathname === "/watch")
+      if (
+        (u.hostname === "youtube.com" || u.hostname.endsWith(".youtube.com")) &&
+        u.pathname === "/watch"
+      )
         u.searchParams.delete("index");
       // Strip tracking, session & display-preference params
       for (const p of [
@@ -1324,7 +1337,7 @@ function main() {
   const logFail = (key, doing, err) => {
     if (isAuthError(err))
       warnOnce(`auth:${key}`, `[Lianki] Not signed in — ${doing} is local-only.`);
-    else console.error(`[Lianki] ${doing} FAILED:`, err);
+    else console.error("[Lianki] %s FAILED:", doing, err);
   };
 
   // ── Cache (keyv-style, GM_setValue as cross-origin storage adapter) ────────
@@ -2513,12 +2526,13 @@ function main() {
    * Returns the action, or null if we do not claim the key.
    */
   function keyAction(k) {
+    if (!k || typeof k.code !== "string") return null;
     if (k.altKey && !k.ctrlKey && !k.metaKey && !k.shiftKey && k.code === "KeyF") {
       return () => (dialog ? closeDialog() : openDialog());
     }
     if (!dialog || state.phase !== "reviewing") return null;
     if (k.altKey || k.ctrlKey || k.metaKey || k.shiftKey) return null;
-    return KEYS[k.code] ?? null;
+    return typeof k.code === "string" && Object.hasOwn(KEYS, k.code) ? KEYS[k.code] : null;
   }
 
   document.addEventListener(
@@ -2857,7 +2871,7 @@ function main() {
             "[Lianki] Not signed in — speed markers stay local only.",
             err.message,
           );
-        else console.error(`[Lianki] Failed to load speed markers for ${url}:`, err);
+        else console.error("[Lianki] Failed to load speed markers for %s:", url, err);
         // Fall back to local cache
         const local = loadLocalMarkers(url);
         if (!videoSpeedMaps.has(video)) videoSpeedMaps.set(video, new Map());

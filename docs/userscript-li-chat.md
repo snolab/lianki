@@ -534,7 +534,10 @@ zhihu.com and github.com refuse frames). So there is one chat UI,
   the whole viewport. It starts open at the bottom right: only the scoped
   drafts and a position he dragged it to (per site, `lianki_portable_ls:<origin>:lk:debug-chat-pos`)
   are kept in GM storage; fold, dock and compact are memory for the page, so
-  no lianki.com position or minimized state carries over. Its grip (tap:
+  no lianki.com position or minimized state carries over. The bundled mount
+  reserves the bottom-right LiCards strip through the existing bottom-reserve
+  variable and stays below its controls/dialogs in stacking order; the shared
+  DebugChat styling and other embed mounts keep their defaults. Its grip (tap:
   minimize / restore, drag: move) and its menu's Minimize carry
   `data-lk-portable-toggle` (`grip` / `minimize`). For real-browser QA,
   which cannot reach into the closed root, <html> carries read-only geometry:

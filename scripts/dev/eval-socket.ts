@@ -5,8 +5,9 @@
  * per process), and running code on the pages. The rules for when to resume
  * and when to pair are in ./eval-grant.ts.
  */
-import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { writePrivateFile } from "./private-file";
 import {
   evalStep,
   freshenedGrantFile,
@@ -57,8 +58,7 @@ const loadFrom = (file: string) => {
   return readGrantFile(text, Date.now());
 };
 export const saveTo = (file: string, token: string, until: number) => {
-  writeFileSync(file, grantFileBody(token, until), { mode: 0o600 });
-  chmodSync(file, 0o600);
+  writePrivateFile(file, grantFileBody(token, until));
 };
 /** A renewal (or a resume's until) for the eval token this socket holds: rewrite its file. */
 const freshen = (token: string, data: string) => {
@@ -71,8 +71,7 @@ const freshen = (token: string, data: string) => {
     const m = JSON.parse(data) as Msg;
     const body = freshenedGrantFile(text, token, m);
     if (!body) return;
-    writeFileSync(EVAL_TOKEN_FILE, body, { mode: 0o600 });
-    chmodSync(EVAL_TOKEN_FILE, 0o600);
+    writePrivateFile(EVAL_TOKEN_FILE, body);
     if (m.type === "renewed")
       console.error(`Eval grant renewed until ${new Date(Number(m.until)).toLocaleString()}.`);
   } catch {}

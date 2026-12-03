@@ -270,6 +270,7 @@ import {
 } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { writePrivateFile } from "./private-file";
 import { randomBytes } from "node:crypto";
 import {
   LOUD_DEPRECATED,
@@ -626,13 +627,17 @@ function chat(out?: string, errorsOnly = false) {
       if (m.type === "pending") {
         console.log(JSON.stringify({ type: "pending", code: m.code, label }));
         console.error(
-          `Pairing as "${label}" (chat, 30 days). On the page, tap Allow if it shows code  ${m.code}`,
+          logSafe(
+            `Pairing as "${label}" (chat, 30 days). On the page, tap Allow if it shows code  ${m.code}`,
+          ),
         );
       } else if (m.type === "approved") {
         backoff = 1_000;
         if (typeof m.token === "string") saveTo(TOKEN_FILE, m.token, Number(m.until));
         const until = new Date(Number(m.until)).toISOString();
-        console.error(`${m.resumed ? "Resumed" : "Approved"} (${m.scope}) until ${until}.`);
+        console.error(
+          logSafe(`${m.resumed ? "Resumed" : "Approved"} (${m.scope}) until ${until}.`),
+        );
       } else if (m.type === "history" && Array.isArray(m.messages)) {
         // What was said before this listener started is not new; what was
         // said while it was reconnecting is.
@@ -884,7 +889,7 @@ async function inbox(op: string, id: string | undefined) {
   // The name is the user's text: only its last part, nothing that climbs out of the dir.
   const name = basename(String(t.item?.name ?? "file")).replace(/^\.+/, "_") || "file";
   const path = join(dir, name);
-  writeFileSync(path, buf);
+  writePrivateFile(path, buf);
   console.log(
     JSON.stringify({
       type: "inbox-file",
@@ -942,7 +947,7 @@ function ask(
       else if (m.type === "asked") {
         askId = String(m.askId);
         if (!wait) done(() => resolve(m));
-        else console.error(`asked (${askId}); waiting for the tap…`);
+        else console.error(logSafe(`asked (${askId}); waiting for the tap…`));
       } else if (m.type === "answered" && askId && m.askId === askId) done(() => resolve(m));
       else if (m.type === "withdrawn" && askId && m.askId === askId)
         done(() => reject(new Error(`ask ${askId} was withdrawn`)));
@@ -1445,7 +1450,8 @@ async function main() {
 /** A value for the terminal log: control characters (newlines, escapes) become spaces. */
 function logSafe(v: unknown): string {
   return String(v)
-    .replace(/\n|\r/g, " ")
+    .replaceAll("\r", " ")
+    .replaceAll("\n", " ")
     .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ");
 }
 

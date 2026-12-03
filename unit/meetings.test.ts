@@ -597,6 +597,23 @@ describe("lines", () => {
       (l) => `${l.text}:${l.source}`,
     );
 
+  it("VTT cue text cannot inject markup, a new cue, or a multiline voice label", () => {
+    const output = linesVtt([
+      {
+        track: "me",
+        startMs: 0,
+        endMs: 1000,
+        text: "<b>literal & text</b>\n\n00:00:01 --> 00:00:02",
+        speaker: "Name\n<unsafe>",
+        lang: "en",
+        source: "final",
+      },
+    ]);
+    expect(output).toContain("<v Name &lt;unsafe&gt;>");
+    expect(output).toContain("&lt;b&gt;literal &amp; text&lt;/b&gt;  00:00:01 → 00:00:02");
+    expect(output.match(/ --> /g)).toHaveLength(1);
+  });
+
   it("validates", () => {
     expect(parseLines(null)).toBe("bad body");
     expect(parseLines([])).toBe("bad body");

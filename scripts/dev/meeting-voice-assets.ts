@@ -1,6 +1,15 @@
 /** Local static preparation only. No downloading, serving, inference, deployment, or audio I/O. */
 import { createHash } from "node:crypto";
-import { copyFile, mkdir, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  mkdir,
+  open,
+  readFile,
+  readdir,
+  realpath,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,12 +56,16 @@ export async function prepareMeetingVoiceAssets(
     runtimePath = await realpath(resolve(options.ortDist));
   if (basename(output) !== "meeting-voice" || basename(dirname(output)) !== "public")
     throw new Error("Meeting voice output must end in public/meeting-voice.");
-  if (
-    !(await stat(modelPath)).isFile() ||
-    (await stat(modelPath)).size !== MEETING_VOICE_MODEL_BYTES
-  )
-    throw new Error("Meeting voice model size does not match the approved fp32 asset.");
-  const model = await readFile(modelPath);
+  const source = await open(modelPath, "r");
+  let model: Buffer;
+  try {
+    const info = await source.stat();
+    if (!info.isFile() || info.size !== MEETING_VOICE_MODEL_BYTES)
+      throw new Error("Meeting voice model size does not match the approved fp32 asset.");
+    model = await source.readFile();
+  } finally {
+    await source.close();
+  }
   if (createHash("sha256").update(model).digest("hex") !== MEETING_VOICE_MODEL_SHA256)
     throw new Error("Meeting voice model integrity check failed.");
   const sdk = join(ROOT, "vendor/otoji/packages/voiceprint-web");

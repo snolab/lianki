@@ -11,6 +11,9 @@ import {
   statSync,
   writeFileSync,
   mkdirSync,
+  openSync,
+  fstatSync,
+  closeSync,
 } from "fs";
 import { request } from "http";
 import { tmpdir } from "os";
@@ -491,12 +494,17 @@ describe("auth", () => {
     expect(r.code).toBe(0);
     expect(r.out).toContain("(mode 0600)");
     const file = join(h.home, "lianki", "cli.json");
-    expect(statSync(file).mode & 0o777).toBe(0o600);
-    expect(JSON.parse(readFileSync(file, "utf8")).sites["lianki.com"]).toEqual({
-      storage: "file",
-      user: "u1",
-      token: TOKEN,
-    });
+    const fd = openSync(file, "r");
+    try {
+      expect(fstatSync(fd).mode & 0o777).toBe(0o600);
+      expect(JSON.parse(readFileSync(fd, "utf8")).sites["lianki.com"]).toEqual({
+        storage: "file",
+        user: "u1",
+        token: TOKEN,
+      });
+    } finally {
+      closeSync(fd);
+    }
     expect((await h.run("auth", "status", "--json")).out).toContain('"source":"file"');
     expect((await h.run("auth", "login", "--token", OTHER)).code).toBe(2);
     expect((await h.run("auth", "login", "--token", "lk_x")).code).toBe(1);
