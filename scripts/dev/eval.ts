@@ -516,6 +516,8 @@ async function viaSession(code: string): Promise<Msg[] | null> {
   let res: Response;
   try {
     res = await fetch(`http://127.0.0.1:${port}/`, {
+      // The local serve endpoint never redirects; keep its credential on loopback.
+      redirect: "error",
       method: "POST",
       headers: { "x-token": token, "content-type": "application/json" },
       body: JSON.stringify({ code, target }),
