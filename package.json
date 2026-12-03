@@ -129,7 +129,8 @@
     "wrangler": "4.151.0"
   },
   "overrides": {
-    "kysely": "0.28.17"
+    "kysely": "0.28.17",
+    "websocket-driver": "^0.8.3"
   },
   "patchedDependencies": {
     "miniflare@5.20261012.0-beta": "patches/miniflare@5.20261012.0-beta.patch"
