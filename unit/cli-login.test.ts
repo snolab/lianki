@@ -233,6 +233,17 @@ describe("the code exchange", () => {
     ).toMatchObject({ ok: false, error: "invalid_grant" });
   });
 
+  test("an unreadable rollout table refuses identity consent and leaves ordinary consent available", async () => {
+    const { params, requestId } = await flow();
+    const pending = { requestId, userId: "u1", state: params.state, expiry: PICK.expiry };
+    d1.raw().exec("ALTER TABLE feature_flags RENAME TO unavailable_flags");
+    expect(await approveRequest(db(), { ...pending, scopes: ["identity:self"] }, T0 + 1)).toEqual({
+      ok: false,
+      status: 400,
+    });
+    expect((await approveRequest(db(), { ...pending, scopes: ["study"] }, T0 + 2)).ok).toBe(true);
+  });
+
   test("approve → code on the loopback URL → token in the body, once", async () => {
     const { verifier, params, requestId } = await flow();
     const a = await approveRequest(
