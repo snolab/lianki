@@ -27,6 +27,7 @@
  *
  * Flag `tokens.child` off: this route is a 404 and existing children are dead.
  */
+import { agentIdentitiesAllowed } from "./agent-identity-permission";
 import {
   MAX_NAME,
   MINT_CHILD,
@@ -144,6 +145,8 @@ export async function mintChild(
     return refuse(400, "scopes: a child token cannot mint children");
   const scopes = parseScopes(asked, { owner: true });
   if (!scopes) return refuse(400, "scopes: pick at least one permission");
+  if (scopes.includes("identity:self") && !(await agentIdentitiesAllowed(db, parent.userId)))
+    return refuse(400, "scopes: identity unavailable");
   const extra = scopes.filter((s) => !parent.scopes.includes(s));
   if (extra.length) return refuse(400, `scopes: not held by the parent: ${extra.join(" ")}`);
 

@@ -118,6 +118,19 @@ describe("minting", () => {
     expect(await mint({ name: "子1", scopes: ["chat:ask"] })).toMatchObject({ status: 200 });
   });
 
+  test("identity delegation respects the current rollout and account grant", async () => {
+    const identityParent = await mintParent([MINT_CHILD, "identity:self"]);
+    const child = () => mint({ name: "reviewer", scopes: ["identity:self"] }, identityParent.token);
+    expect((await child()).status).toBe(400);
+    db.raw().exec(
+      "INSERT INTO feature_flags(key,enabled,updated_at,updated_by) VALUES('chat.agent-identities',1,'test','test')",
+    );
+    db.raw().exec(
+      "INSERT INTO account_permission(email,permission,granted_by,granted_at) SELECT email,'dev','test',1 FROM user WHERE id='u1'",
+    );
+    expect((await child()).status).toBe(200);
+  });
+
   test("no grandchildren: a child never gets token:mint-child, and a child token cannot mint", async () => {
     const r = await mint({ name: "子1", scopes: ["chat:read", MINT_CHILD] });
     expect(r.status).toBe(400);
