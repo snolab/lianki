@@ -98,6 +98,13 @@ export const OWNER_SCOPES: readonly ScopeId[] = [
   "progress",
   "token:mint-child",
 ];
+/** Permissions available during interactive CLI login, after checking identity eligibility. */
+export function cliTokenScopes(identities = false): ScopeId[] {
+  return SCOPE_IDS.filter(
+    (id) => !OWNER_SCOPES.includes(id) && (identities || id !== "identity:self"),
+  );
+}
+
 /** The permission to mint child tokens: granted on a token's row, never on the create form, never to a child. */
 export const MINT_CHILD: ScopeId = "token:mint-child";
 /** The flag that makes child tokens exist at all (lib/flags.ts); off, every child reads as unknown. */

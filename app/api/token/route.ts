@@ -3,8 +3,8 @@ import { tokenApi } from "@/lib/api-token-api";
 import { isDevUser, type BoxDb } from "@/lib/box-oauth/store";
 import { dbBackend, getD1 } from "@/lib/d1";
 import type { D1Like } from "@/lib/d1/types";
-import { flagIn } from "@/lib/flags";
-import { flagOn, readFlags } from "@/lib/flags-store";
+import { agentIdentitiesAllowed } from "@/lib/agent-identity-permission";
+import { flagOn } from "@/lib/flags-store";
 import { notifyTokensRevoked } from "@/lib/push-chat-tokens";
 import type { AuditDb } from "@/lib/security/audit-log";
 
@@ -25,9 +25,7 @@ async function handle(req: Request) {
     db: () => getD1() as unknown as D1Like & AuditDb,
     // The `eval` permission (lib/api-tokens.ts OWNER_SCOPES): the `dev` grant, read now.
     siteOwner: (userId) => isDevUser(getD1() as unknown as BoxDb, userId).catch(() => false),
-    allowUntitled: async (userId) =>
-      flagIn(await readFlags(), "chat.agent-identities") &&
-      (await isDevUser(getD1() as unknown as BoxDb, userId).catch(() => false)),
+    allowUntitled: (userId) => agentIdentitiesAllowed(getD1() as unknown as D1Like, userId),
     revoked: (ids) => notifyTokensRevoked({ ids }),
     // Child tokens (lib/api-token-child.ts): the row switch shows only with the flag on.
     childTokens: () => flagOn("tokens.child"),
