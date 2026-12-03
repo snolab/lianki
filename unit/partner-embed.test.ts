@@ -164,6 +164,8 @@ describe("style isolation helpers", () => {
       String.raw`.right-\[calc\(0\.5rem\)\]:hover{right:calc(8px)}`,
     );
     expect(remToPx(":host{--spacing:.25rem}")).toBe(":host{--spacing:4px}");
+    const malformed = ";" + "-".repeat(20000) + "! }";
+    expect(remToPx(malformed)).toBe(malformed);
   });
 
   it("moves :root, html and body rules onto the host", () => {

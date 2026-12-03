@@ -8,6 +8,7 @@
 import { readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { writePrivateFile } from "./private-file";
+import { terminalText } from "./terminal-text";
 import {
   evalStep,
   freshenedGrantFile,
@@ -177,12 +178,12 @@ export function controller({ label, labelFlag, forEmail, noPair, node, agent }: 
         const m = JSON.parse(String(e.data)) as Msg;
         if (m.type === "pending" && forEmail)
           console.error(
-            `Asking ${forEmail} for a 1-hour preview. Tell them in the chat to allow code  ${m.code}\n` +
-              `  e.g. bun scripts/dev/eval.ts say --to ${forEmail} "Tap Allow on the preview request with code ${m.code}"`,
+            `Asking ${terminalText(forEmail)} for a 1-hour preview. Tell them in the chat to allow code  ${terminalText(m.code)}\n` +
+              `  e.g. bun scripts/dev/eval.ts say --to ${terminalText(forEmail)} "Tap Allow on the preview request with code ${terminalText(m.code)}"`,
           );
         else if (m.type === "pending")
           console.error(
-            `Pairing as "${label}" (code and chat; the page says for how long). On the page, tap Allow if it shows code  ${m.code}`,
+            `Pairing as "${terminalText(label)}" (code and chat; the page says for how long). On the page, tap Allow if it shows code  ${terminalText(m.code)}`,
           );
         else if (m.type === "approved") {
           clearTimeout(give);
@@ -256,7 +257,7 @@ export function controller({ label, labelFlag, forEmail, noPair, node, agent }: 
       }, 15_000);
       ws.onmessage = (e) => {
         const m = JSON.parse(String(e.data)) as Msg;
-        if (m.type === "error") console.error(String(m.error));
+        if (m.type === "error") console.error(terminalText(m.error));
         if (m.type !== "approved") return;
         clearTimeout(give);
         ws.onmessage = null;
@@ -294,7 +295,7 @@ export function controller({ label, labelFlag, forEmail, noPair, node, agent }: 
     if (apiToken) {
       const r = await tokenEval(apiToken);
       if ("ws" in r) return r.ws;
-      console.error(`${r.refused}; using the saved eval grant instead.`);
+      console.error(`${terminalText(r.refused)}; using the saved eval grant instead.`);
     }
     const token = forEmail ? undefined : loadEvalToken();
     let step = evalStep({ token, noPair, paired });
@@ -345,7 +346,7 @@ export function run(
       if (m.type === "sent" && !id) {
         id = String(m.id);
         expected = Number(m.delivered);
-        console.error(`eval ${id}: delivered to ${expected} page(s)`);
+        console.error(`eval ${terminalText(id)}: delivered to ${expected} page(s)`);
       } else if (m.type === "chunk" && m.id === id) {
         clearTimeout(give);
         give = setTimeout(done, waitMs);

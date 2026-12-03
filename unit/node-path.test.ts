@@ -28,6 +28,9 @@ it("unfinished address whitespace must border a path separator", () => {
   for (const value of ["words", "@/words ", "@/words next", "@/words\n", "@/words › next text"])
     expect(isAddressDraft(value)).toBe(false);
   expect(isAddressDraft("@/" + "›".repeat(20000) + "\ntext")).toBe(true);
+  expect(completeNode("@/words" + " ".repeat(20000), ["/words/prefetch"])).toEqual([
+    "/words/prefetch",
+  ]);
 });
 
 describe("nodePath: validation", () => {

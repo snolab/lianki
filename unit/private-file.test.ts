@@ -31,7 +31,13 @@ test("private writes replace a destination symlink without changing its target",
     closeSync(fd);
   }
   writePrivateFile(output, new Uint8Array([65, 66]));
-  expect(readFileSync(output, "utf8")).toBe("AB");
+  const next = openSync(output, "r");
+  try {
+    expect(fstatSync(next).mode & 0o777).toBe(0o600);
+    expect(readFileSync(next, "utf8")).toBe("AB");
+  } finally {
+    closeSync(next);
+  }
   expect(readdirSync(dir).sort()).toEqual(["output", "target"]);
 });
 

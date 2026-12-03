@@ -49,11 +49,29 @@ export function remToPx(css: string, base = ROOT_PX): string {
   // Declaration values only (`prop: value` up to `;` or `}`), never selectors:
   // Tailwind's class names carry rem too (`.w-\[min\(20rem…`), and rewriting
   // them breaks the match with the element's class.
-  return css.replace(
-    /(^|[;{\s])(--?[\w-]+|[a-z][\w-]*)(\s*:)([^;{}]*)(?=[;}])/gi,
-    (_m, lead: string, prop: string, colon: string, value: string) =>
-      `${lead}${prop}${colon}${toPx(value)}`,
-  );
+  const pieces = css.split(/([;{}])/);
+  for (let part = 0; part < pieces.length; part += 2) {
+    if (pieces[part + 1] !== ";" && pieces[part + 1] !== "}") continue;
+    const text = pieces[part]!;
+    const preceding = part ? pieces[part - 1] : undefined;
+    for (let i = 0; i < text.length;) {
+      const lead = i ? text[i - 1] : preceding;
+      if ((lead !== undefined && lead !== ";" && lead !== "{" && !/\s/u.test(lead)) || !/[a-z-]/i.test(text[i]!)) {
+        i++;
+        continue;
+      }
+      let end = i + 1;
+      while (end < text.length && /[\w-]/.test(text[end]!)) end++;
+      const valid = text[i] !== "-" || end - i >= 2;
+      while (end < text.length && /\s/u.test(text[end]!)) end++;
+      if (valid && text[end] === ":") {
+        pieces[part] = text.slice(0, end + 1) + toPx(text.slice(end + 1));
+        break;
+      }
+      i = end;
+    }
+  }
+  return pieces.join("");
 }
 
 /**

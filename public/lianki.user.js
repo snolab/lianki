@@ -14,7 +14,7 @@
 // @grant       GM_info
 // @grant       unsafeWindow
 // @grant       GM_registerMenuCommand
-// @version     2.24.90
+// @version     2.24.91
 // @author      lianki.com
 // @description LiCards by Lianki: turn any web page into a spaced-repetition card and review it right on the page (Alt+F). Offline-first with IndexedDB sync. Press , or . (or media keys) to control video speed with difficulty markers.
 // @description:zh    链卡（Lianki）：把任意网页变成间隔重复卡片，直接在网页上复习（Alt+F）。离线优先，IndexedDB 同步。按 , 或 .（或媒体键）调节视频速度，并标记难度。
@@ -19741,10 +19741,10 @@ Error generating stack: ` +
       return { to: n, text: t[2].trim(), complete: true };
     }
     function WD(e, t) {
-      let n = e
-        .replace(/^@/, "")
-        .replace(/\s*›\s*/g, "/")
-        .trim()
+      let n = (e.startsWith("@") ? e.slice(1) : e)
+        .split("›")
+        .map((r) => r.trim())
+        .join("/")
         .toLowerCase();
       return [...new Set(t)]
         .filter((r) => r !== "/" && r.toLowerCase().startsWith(n || "/"))
@@ -64026,15 +64026,37 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       return t[e].replaceAll("{name}", n);
     }
     function hge(e, t = 16) {
-      let n = (r) =>
-        r.replace(/(^|[^\w.\\])(-?(?:\d+\.?\d*|\.\d+))rem\b/g, (o, i, a) => {
-          let s = Number(a) * t;
-          return `${i}${Number.isInteger(s) ? s : Number(s.toFixed(4))}px`;
-        });
-      return e.replace(
-        /(^|[;{\s])(--?[\w-]+|[a-z][\w-]*)(\s*:)([^;{}]*)(?=[;}])/gi,
-        (r, o, i, a, s) => `${o}${i}${a}${n(s)}`,
-      );
+      let n = (o) =>
+          o.replace(/(^|[^\w.\\])(-?(?:\d+\.?\d*|\.\d+))rem\b/g, (i, a, s) => {
+            let l = Number(s) * t;
+            return `${a}${Number.isInteger(l) ? l : Number(l.toFixed(4))}px`;
+          }),
+        r = e.split(/([;{}])/);
+      for (let o = 0; o < r.length; o += 2) {
+        if (r[o + 1] !== ";" && r[o + 1] !== "}") continue;
+        let i = r[o],
+          a = o ? r[o - 1] : undefined;
+        for (let s = 0; s < i.length; ) {
+          let l = s ? i[s - 1] : a;
+          if (
+            (l !== undefined && l !== ";" && l !== "{" && !/\s/u.test(l)) ||
+            !/[a-z-]/i.test(i[s])
+          ) {
+            s++;
+            continue;
+          }
+          let c = s + 1;
+          while (c < i.length && /[\w-]/.test(i[c])) c++;
+          let u = i[s] !== "-" || c - s >= 2;
+          while (c < i.length && /\s/u.test(i[c])) c++;
+          if (u && i[c] === ":") {
+            r[o] = i.slice(0, c + 1) + n(i.slice(c + 1));
+            break;
+          }
+          s = c;
+        }
+      }
+      return r.join("");
     }
     function bge(e) {
       return e
@@ -66944,7 +66966,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
   transform: translateY(-50%);
 }`,
       ],
-      rev: "2960kq6h",
+      rev: "1yqal4ub",
     };
   }
   var portableChatStrings = {

@@ -259,18 +259,17 @@
  */
 import {
   appendFileSync,
-  chmodSync,
   existsSync,
   fstatSync,
   mkdirSync,
   readFileSync,
   rmSync,
   watch,
-  writeFileSync,
 } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { writePrivateFile } from "./private-file";
+import { terminalText } from "./terminal-text";
 import { randomBytes } from "node:crypto";
 import {
   LOUD_DEPRECATED,
@@ -289,7 +288,14 @@ import { askState } from "@lianki/debug-chat/ask";
 import { isRouteLane, laneTakes } from "@/lib/lane-route";
 import { VOICES_PROBE, voicesReport } from "./voices-list";
 import { type BusyArgs, beatMessage, endsBeat, idleFor, parseBusyArgs } from "./busy";
-import { ENDED, GRANT_INVALID, chatClose, chatStep, serveClose } from "./eval-grant";
+import {
+  ENDED,
+  GRANT_INVALID,
+  chatClose,
+  chatStep,
+  readLocalSession,
+  serveClose,
+} from "./eval-grant";
 import { DEAD, PONG, keepalive } from "./keepalive";
 import { tailnetHost } from "./tailnet";
 import { clipsOrigins, sinkKeys } from "./clip-sink";
@@ -478,8 +484,7 @@ async function serve() {
     },
   });
   mkdirSync(join(homedir(), ".config", "lianki"), { recursive: true });
-  writeFileSync(SESSION, JSON.stringify({ port: server.port, token, pid: process.pid }));
-  chmodSync(SESSION, 0o600);
+  writePrivateFile(SESSION, JSON.stringify({ port: server.port, token, pid: process.pid }));
   console.error(`Session held on 127.0.0.1:${server.port} — run commands in another shell.`);
   const end = (why: string) => {
     console.error(`Session ended: ${why}`);
@@ -505,10 +510,9 @@ async function serve() {
 /** A running `serve`, if there is one. */
 async function viaSession(code: string): Promise<Msg[] | null> {
   if (!existsSync(SESSION)) return null;
-  const { port, token } = JSON.parse(readFileSync(SESSION, "utf8")) as {
-    port: number;
-    token: string;
-  };
+  const saved = readLocalSession(readFileSync(SESSION, "utf8"));
+  if (!saved) throw new Error("invalid local session metadata");
+  const { port, token } = saved;
   let res: Response;
   try {
     res = await fetch(`http://127.0.0.1:${port}/`, {
@@ -716,7 +720,7 @@ function chat(out?: string, errorsOnly = false) {
           at: new Date(Number(m.at)).toISOString(),
         });
         if (m.type === "pages-idle" && exitOnIdle) {
-          console.error(`Pages idle (${String(m.thread)}); exiting (--exit-on-idle).`);
+          console.error(`Pages idle (${logSafe(m.thread)}); exiting (--exit-on-idle).`);
           process.exit(0);
         }
       } else if (m.type === "page-changed")
@@ -1449,10 +1453,7 @@ async function main() {
 
 /** A value for the terminal log: control characters (newlines, escapes) become spaces. */
 function logSafe(v: unknown): string {
-  return String(v)
-    .replaceAll("\r", " ")
-    .replaceAll("\n", " ")
-    .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ");
+  return terminalText(v);
 }
 
 main().catch((e) => {
