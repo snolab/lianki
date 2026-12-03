@@ -203,6 +203,36 @@ describe("the code exchange", () => {
   }
   const codeOf = (redirect: string) => new URL(redirect).searchParams.get("code")!;
 
+  test("identity eligibility is checked at consent and again at code exchange", async () => {
+    const { verifier, params, requestId } = await flow();
+    const pick = {
+      requestId,
+      userId: "u1",
+      state: params.state,
+      expiry: PICK.expiry,
+      scopes: ["identity:self"],
+    };
+    const approve = () => approveRequest(db(), pick, T0 + 1);
+    expect((await approve()).ok).toBe(false);
+    d1.raw().exec(
+      "INSERT INTO feature_flags(key, enabled, updated_at, updated_by) VALUES ('chat.agent-identities', 1, 'test', 'test')",
+    );
+    expect((await approve()).ok).toBe(false);
+    d1.raw().exec(
+      "INSERT INTO account_permission(email,permission,granted_by,granted_at) SELECT email,'dev','test',1 FROM user WHERE id='u1'",
+    );
+    const accepted = await approve();
+    if (!accepted.ok) throw new Error("eligible consent failed");
+    d1.raw().exec("UPDATE feature_flags SET enabled=0 WHERE key='chat.agent-identities'");
+    expect(
+      await exchangeCode(
+        db(),
+        { code: codeOf(accepted.redirect), verifier, redirectUri: params.redirectUri },
+        T0 + 2,
+      ),
+    ).toMatchObject({ ok: false, error: "invalid_grant" });
+  });
+
   test("approve → code on the loopback URL → token in the body, once", async () => {
     const { verifier, params, requestId } = await flow();
     const a = await approveRequest(

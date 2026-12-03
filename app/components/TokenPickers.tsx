@@ -6,7 +6,7 @@ import {
   MAX_EXPIRY_DAYS,
   OWNER_SCOPES,
   SCOPES,
-  SCOPE_IDS,
+  cliTokenScopes,
   type ScopeId,
 } from "@/lib/api-tokens";
 import { isoDay } from "@/lib/dates";
@@ -28,13 +28,13 @@ export function PermissionPicker(p: {
   disabled?: boolean;
   /**
    * What the server offers this account (GET /api/token `scopes`): `eval` only
-   * to a site owner. Absent (the CLI login page): everything but OWNER_SCOPES.
+   * to a site owner. Absent: public permissions only, including while Settings is loading.
    */
   offered?: readonly ScopeId[];
 }) {
   const c = useIntlayer("api-tokens") as unknown as Record<string, unknown>;
   const s = (k: string) => textOf(c[k]);
-  const offered = p.offered ?? SCOPE_IDS.filter((id) => !OWNER_SCOPES.includes(id));
+  const offered = p.offered ?? cliTokenScopes();
   const owner = offered.some((id) => OWNER_SCOPES.includes(id));
   return (
     <fieldset data-token-picker="permissions" className="space-y-2" disabled={p.disabled}>

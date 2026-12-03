@@ -9,6 +9,7 @@ import {
   MINT_CHILD,
   parseScopes,
 } from "./api-tokens";
+import { agentIdentitiesAllowed, IDENTITY_ELIGIBLE } from "./agent-identity-permission";
 import type { TokenApiDeps } from "./api-token-api";
 import type { D1Like } from "./d1/types";
 import { sameOriginJson, sameOriginJsonPost } from "./security/same-origin";
@@ -76,6 +77,7 @@ export async function appendTokenScope(
         SELECT 1 FROM account_permission p JOIN user u ON p.email = lower(trim(u.email))
         WHERE u.id = ?1 AND p.permission = 'dev' AND p.revoked_at IS NULL))
       AND (?8 = 0 OR (expires_at IS NOT NULL AND julianday(expires_at) <= julianday(?6)))
+      AND (?5 != 'identity:self' OR (${IDENTITY_ELIGIBLE}))
       AND (?5 != 'token:mint-child' OR (parent_hash IS NULL AND expires_at IS NOT NULL))
     RETURNING token_hash, name, scopes, expires_at`)
     .bind(
@@ -152,6 +154,8 @@ export async function tokenScopeApi(req: Request, deps: TokenApiDeps): Promise<R
   if (req.method === "DELETE" && scope !== MINT_CHILD) return json({ error: "bad-scope" }, 400);
   const now = (deps.now ?? Date.now)();
   const db = deps.db();
+  if (scope === "identity:self" && !(await agentIdentitiesAllowed(db, owner.userId)))
+    return json({ error: "bad-scope" }, 400);
   const row = await ownLiveToken(db, owner, id, now);
   if (!row) return json({ error: "Not found" }, 404);
   if (req.method === "DELETE") {

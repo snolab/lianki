@@ -20,6 +20,7 @@
  * the redirect, matched as a whole string and rebuilt from its parts, so no
  * userinfo, other host, other path, query or fragment can get through.
  */
+import { agentIdentitiesAllowed } from "./agent-identity-permission";
 import { type ScopeId, createToken, parseExpiry, parseScopes } from "@/lib/api-tokens";
 import type { D1Like } from "@/lib/d1/types";
 import { sha256Hex } from "@/lib/security/throttle";
@@ -151,6 +152,12 @@ export async function startRequest(
   return id;
 }
 
+async function loginScopes(db: D1Like, userId: string, raw: unknown): Promise<ScopeId[] | null> {
+  const scopes = parseScopes(raw);
+  if (scopes?.includes("identity:self") && !(await agentIdentitiesAllowed(db, userId))) return null;
+  return scopes;
+}
+
 export type ApproveResult = { ok: true; redirect: string } | { ok: false; status: number };
 
 /**
@@ -168,7 +175,7 @@ export async function approveRequest(
   if (typeof a.requestId !== "string" || !B64URL.test(a.requestId) || a.requestId.length > 64)
     return { ok: false, status: 400 };
   if (!validState(a.state)) return { ok: false, status: 400 };
-  const scopes: ScopeId[] | null = parseScopes(a.scopes);
+  const scopes = await loginScopes(db, a.userId, a.scopes);
   const expiresAt = parseExpiry(a.expiry, now);
   if (!scopes || !expiresAt) return { ok: false, status: 400 };
   const hash = await sha256Hex(a.requestId);
@@ -244,7 +251,7 @@ export async function exchangeCode(
   try {
     picked = row.scopes ? JSON.parse(row.scopes) : null;
   } catch {}
-  const scopes = parseScopes(picked);
+  const scopes = await loginScopes(db, row.user_id, picked);
   if (!scopes || !row.token_expires_at) return bad("invalid_grant");
 
   const { token, id: tokenHash } = await createToken(
