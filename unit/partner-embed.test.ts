@@ -164,6 +164,10 @@ describe("style isolation helpers", () => {
       String.raw`.right-\[calc\(0\.5rem\)\]:hover{right:calc(8px)}`,
     );
     expect(remToPx(":host{--spacing:.25rem}")).toBe(":host{--spacing:4px}");
+    expect(remToPx("a{x:" + "0".repeat(20000) + "!}")).toBe("a{x:" + "0".repeat(20000) + "!}");
+    expect(remToPx("a{x:1.rem .5rem -2rem x-1rem 1rem-2rem 1rem--2rem}")).toBe(
+      "a{x:16px 8px -32px x-16px 16px-32px 16px--32px}",
+    );
     const malformed = ";" + "-".repeat(20000) + "! }";
     expect(remToPx(malformed)).toBe(malformed);
   });

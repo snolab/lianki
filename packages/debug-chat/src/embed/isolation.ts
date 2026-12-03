@@ -41,11 +41,33 @@ export const ROOT_PX = 16;
 
 /** `1.5rem` → `24px`, everywhere in a stylesheet (calc() included). */
 export function remToPx(css: string, base = ROOT_PX): string {
-  const toPx = (value: string) =>
-    value.replace(/(^|[^\w.\\])(-?(?:\d+\.?\d*|\.\d+))rem\b/g, (_m, pre: string, n: string) => {
-      const px = Number(n) * base;
-      return `${pre}${Number.isInteger(px) ? px : Number(px.toFixed(4))}px`;
-    });
+  const toPx = (value: string): string => {
+    const chunks: string[] = [];
+    let copied = 0;
+    for (let start = 0; start < value.length; start++) {
+      // The legacy matcher consumes the preceding delimiter too, so a
+      // delimiter already consumed by the previous match cannot be reused.
+      if (start && (start - 1 < copied || /[\w.\\]/.test(value[start - 1]!))) continue;
+      let end = start;
+      if (value[end] === "-") end++;
+      const digits = end;
+      while (end < value.length && /[0-9]/.test(value[end]!)) end++;
+      const whole = end > digits;
+      if (value[end] === ".") {
+        end++;
+        const fraction = end;
+        while (end < value.length && /[0-9]/.test(value[end]!)) end++;
+        if (!whole && end === fraction) continue;
+      } else if (!whole) continue;
+      if (value.slice(end, end + 3) !== "rem" || /\w/.test(value[end + 3] ?? "")) continue;
+      const px = Number(value.slice(start, end)) * base;
+      chunks.push(value.slice(copied, start), `${Number.isInteger(px) ? px : Number(px.toFixed(4))}px`);
+      copied = end + 3;
+      start = copied - 1;
+    }
+    chunks.push(value.slice(copied));
+    return chunks.join("");
+  };
   // Declaration values only (`prop: value` up to `;` or `}`), never selectors:
   // Tailwind's class names carry rem too (`.w-\[min\(20rem…`), and rewriting
   // them breaks the match with the element's class.

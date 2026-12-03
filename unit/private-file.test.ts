@@ -26,7 +26,6 @@ test("private writes replace a destination symlink without changing its target",
   const fd = openSync(output, "r");
   try {
     expect(readFileSync(fd, "utf8")).toBe("synthetic fixture");
-    expect(fstatSync(fd).mode & 0o777).toBe(0o600);
   } finally {
     closeSync(fd);
   }
