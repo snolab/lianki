@@ -366,6 +366,7 @@ describe("TokenManager Add My Agent UI", () => {
       document: win.document,
       location: win.location,
       navigator: {
+        userAgent: win.navigator.userAgent,
         clipboard: {
           writeText: async (text: string) => {
             copiedTexts.push(text);
