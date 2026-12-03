@@ -253,8 +253,11 @@ export function mountPortable(o: PortableMountOptions): {
   // No scope = the shared, unscoped draft store: another account or site would see it.
   if (typeof o.draftScope !== "string" || !o.draftScope.startsWith("portable~"))
     throw new Error("portable chat needs an account and site draft scope");
-  // The same look as lianki.com (and as 2.24.55): no portable-only styles.
-  const shadow = createShadowHost(o.doc, o.css);
+  // The legacy LiCards controls/dialogs use the top stacking levels. The
+  // same chat keeps its look, but starts above their bottom-right strip and
+  // must not intercept their pointer events when the user drags it over them.
+  const shadow = createShadowHost(o.doc, o.css, 2147483644);
+  shadow.container.style.setProperty("--lk-bottom-reserve", "72px");
   if (shadow.styles === "blocked") {
     shadow.destroy();
     throw new Error("styles blocked");
