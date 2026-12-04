@@ -50,6 +50,24 @@ function applyQuery(notes: StoredNote[], query: AnyQuery): StoredNote[] {
       return false;
     }
     if ("url" in query && !urlMatches(n.url, query.url)) return false;
+    // Review focus (buildNextDueQuery's `include`). Mongo evaluates `$or`
+    // natively; this filter has to be taught each shape it is given, and the
+    // comment on urlMatches applies doubly here — an unhandled operator is
+    // silently dropped, which would make a focus filter work on Mongo and
+    // quietly match everything on D1.
+    const or = query.$or as Array<Record<string, { $regex?: RegExp }>> | undefined;
+    if (Array.isArray(or) && or.length > 0) {
+      const passes = or.some((clause) => {
+        for (const [field, cond] of Object.entries(clause)) {
+          const re = cond?.$regex;
+          if (!(re instanceof RegExp)) continue;
+          const value = field === "url" ? n.url : field === "title" ? n.title : undefined;
+          if (typeof value === "string" && re.test(value)) return true;
+        }
+        return false;
+      });
+      if (!passes) return false;
+    }
     return true;
   });
 }

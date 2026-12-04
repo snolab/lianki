@@ -45,7 +45,16 @@ export function excludeDomainsRegExp(excludeDomains: string[]): RegExp {
   return new RegExp(excludeDomains.map((d) => d.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")).join("|"));
 }
 
-export function buildNextDueQuery(excludeDomains: string[], excludeUrl?: string) {
+export function buildNextDueQuery(
+  excludeDomains: string[],
+  excludeUrl?: string,
+  /**
+   * Review focus: only cards whose url or title match. Per-device, so it
+   * arrives as a request parameter rather than from stored preferences — see
+   * @lianki/core/reviewFocus for why it is not an account setting.
+   */
+  include?: RegExp,
+) {
   const query: any = {
     "card.due": { $lte: new Date() },
     url: { $exists: true, $ne: null },
@@ -58,6 +67,12 @@ export function buildNextDueQuery(excludeDomains: string[], excludeUrl?: string)
       ...query.url,
       $not: excludeDomainsRegExp(excludeDomains),
     };
+  }
+  if (include) {
+    // `$or` across url and title, which both backends must honour: Mongo
+    // natively, and the D1 shim through applyQuery. Matching the title is the
+    // point — "piano" lives there far more often than in a youtube url.
+    query.$or = [{ url: { $regex: include } }, { title: { $regex: include } }];
   }
   return query;
 }

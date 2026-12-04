@@ -12,7 +12,7 @@
 // @grant       GM_info
 // @grant       unsafeWindow
 // @grant       GM_registerMenuCommand
-// @version     2.24.34
+// @version     2.24.35
 // @author      lianki.com
 // @description LiCards by Lianki: turn any web page into a spaced-repetition card and review it right on the page (Alt+F). Offline-first with IndexedDB sync. Press , or . (or media keys) to control video speed with difficulty markers.
 // @description:zh    链卡（Lianki）：把任意网页变成间隔重复卡片，直接在网页上复习（Alt+F）。离线优先，IndexedDB 同步。按 , 或 .（或媒体键）调节视频速度，并标记难度。
@@ -1558,13 +1558,61 @@
     return out;
   }
 
+  // packages/core/src/reviewFocus.ts
+  var DEFAULT_FOCUS_HOURS = 4;
+  function parseFocus(raw, now = Date.now()) {
+    if (!raw) return null;
+    try {
+      const v = JSON.parse(raw);
+      const query = typeof v?.query === "string" ? v.query.trim().slice(0, MAX_FOCUS_QUERY) : "";
+      if (!query) return null;
+      const until = typeof v.until === "number" && Number.isFinite(v.until) ? v.until : null;
+      if (until !== null && until <= now) return null;
+      return { query, until };
+    } catch {
+      return null;
+    }
+  }
+  function serializeFocus(focus) {
+    return JSON.stringify({ query: focus.query, until: focus.until });
+  }
+  function makeFocus(query, hours = DEFAULT_FOCUS_HOURS, now = Date.now()) {
+    const q = query.trim();
+    if (!q) return null;
+    return { query: q, until: hours === null ? null : now + hours * 3600000 };
+  }
+  function focusMatches(focus, card) {
+    if (!focus) return true;
+    const hay = `${card.url ?? ""} ${card.title ?? ""}`.toLowerCase();
+    return focus.query
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean)
+      .every((term) => hay.includes(term));
+  }
+  var MAX_FOCUS_QUERY = 200;
+  var EN_FOCUS_WORDS = {
+    off: "off",
+    untilCleared: "until cleared",
+    minsLeft: "{n}m left",
+    hoursLeft: "{n}h left",
+  };
+  function describeFocus(focus, now = Date.now(), words = EN_FOCUS_WORDS) {
+    if (!focus) return words.off;
+    if (focus.until === null) return `${focus.query} · ${words.untilCleared}`;
+    const mins = Math.max(0, Math.round((focus.until - now) / 60000));
+    const n = (w, v) => w.replace("{n}", String(v));
+    if (mins < 60) return `${focus.query} · ${n(words.minsLeft, mins)}`;
+    return `${focus.query} · ${n(words.hoursLeft, Math.round(mins / 60))}`;
+  }
+
   // packages/core/src/difficulty.ts
   var RATE_FLOOR = 0.5;
   var RATE_CEIL = 2;
   function rateSegments(markers, duration) {
     if (!Number.isFinite(duration) || duration <= 0) return [];
     const points = Object.entries(markers ?? {})
-      .map(([t, rate]) => ({ t: Number(t), rate: Number(rate) }))
+      .map(([t, rate2]) => ({ t: Number(t), rate: Number(rate2) }))
       .filter((p) => Number.isFinite(p.t) && p.t >= 0 && Number.isFinite(p.rate) && p.rate > 0)
       .sort((a, b) => a.t - b.t);
     const segments = [];
@@ -2318,7 +2366,7 @@
       copyError: "Copy error details",
       copied: "Copied!",
       delete: "Delete",
-      hints: "A/H=Again · S/J=Hard · W/K=Good · D/L=Easy · T/M=Delete · Esc=Close",
+      hints: "A/H=Again · S/J=Hard · W/K=Good · D/L=Easy · T/M=Delete · F=Focus · Esc=Close",
       notes: "Notes…",
       restore: "Restore it (R)",
       restoreHint: "Restoring keeps its review history.",
@@ -2347,6 +2395,12 @@ Update the card to the new address?`,
       gdocStop: "Stop streaming",
       gdocFailed: "Sync failed, retrying",
       gdocOpen: "Open in Lianki",
+      focusApply: "Focus",
+      focusPlaceholder: "Only cards matching… (empty clears)",
+      focusActive: "focus: {focus} (press F to change)",
+      focusUntilCleared: "until cleared",
+      focusMinsLeft: "{n}m left",
+      focusHoursLeft: "{n}h left",
     },
     zh: {
       again: "重来",
@@ -2372,7 +2426,7 @@ Update the card to the new address?`,
       copyError: "复制错误详情",
       copied: "已复制！",
       delete: "删除",
-      hints: "A/H=重来 · S/J=困难 · W/K=良好 · D/L=简单 · T/M=删除 · Esc=关闭",
+      hints: "A/H=重来 · S/J=困难 · W/K=良好 · D/L=简单 · T/M=删除 · F=聚焦 · Esc=关闭",
       notes: "笔记…",
       restore: "恢复（R）",
       restoreHint: "恢复后会保留它的复习记录。",
@@ -2401,6 +2455,12 @@ Update the card to the new address?`,
       gdocStop: "停止同步",
       gdocFailed: "同步失败，重试中",
       gdocOpen: "在 Lianki 中打开",
+      focusApply: "聚焦",
+      focusPlaceholder: "只看匹配的卡片…（留空则清除）",
+      focusActive: "聚焦：{focus}（按 F 更改）",
+      focusUntilCleared: "直到清除",
+      focusMinsLeft: "剩 {n} 分钟",
+      focusHoursLeft: "剩 {n} 小时",
     },
     hi: {
       again: "फिर से",
@@ -2426,7 +2486,7 @@ Update the card to the new address?`,
       copyError: "त्रुटि विवरण कॉपी करें",
       copied: "कॉपी हो गया!",
       delete: "हटाएँ",
-      hints: "A/H=फिर से · S/J=कठिन · W/K=अच्छा · D/L=आसान · T/M=हटाएँ · Esc=बंद करें",
+      hints: "A/H=फिर से · S/J=कठिन · W/K=अच्छा · D/L=आसान · T/M=हटाएँ · F=फ़ोकस · Esc=बंद करें",
       notes: "नोट्स…",
       restore: "वापस लाएँ (R)",
       restoreHint: "वापस लाने पर इसका दोहराव इतिहास बना रहता है।",
@@ -2455,6 +2515,12 @@ Update the card to the new address?`,
       gdocStop: "लाइव भेजना बंद करें",
       gdocFailed: "सिंक नहीं हुआ, फिर से कोशिश हो रही है",
       gdocOpen: "Lianki में खोलें",
+      focusApply: "फ़ोकस",
+      focusPlaceholder: "केवल मेल खाते कार्ड… (खाली छोड़ें तो हट जाएगा)",
+      focusActive: "फ़ोकस: {focus} (बदलने के लिए F दबाएँ)",
+      focusUntilCleared: "हटाने तक",
+      focusMinsLeft: "{n} मिनट बाकी",
+      focusHoursLeft: "{n} घंटे बाकी",
     },
     es: {
       again: "Otra vez",
@@ -2480,7 +2546,8 @@ Update the card to the new address?`,
       copyError: "Copiar detalles del error",
       copied: "¡Copiado!",
       delete: "Borrar",
-      hints: "A/H=Otra vez · S/J=Difícil · W/K=Bien · D/L=Fácil · T/M=Borrar · Esc=Cerrar",
+      hints:
+        "A/H=Otra vez · S/J=Difícil · W/K=Bien · D/L=Fácil · T/M=Borrar · F=Enfocar · Esc=Cerrar",
       notes: "Notas…",
       restore: "Restaurarla (R)",
       restoreHint: "Al restaurarla se conserva su historial de repasos.",
@@ -2509,6 +2576,12 @@ A:
       gdocStop: "Dejar de enviar",
       gdocFailed: "No se pudo sincronizar; reintentando",
       gdocOpen: "Abrir en Lianki",
+      focusApply: "Enfocar",
+      focusPlaceholder: "Solo tarjetas que contengan… (vacío lo quita)",
+      focusActive: "enfoque: {focus} (pulsa F para cambiar)",
+      focusUntilCleared: "hasta quitarlo",
+      focusMinsLeft: "quedan {n} min",
+      focusHoursLeft: "quedan {n} h",
     },
     fr: {
       again: "À revoir",
@@ -2535,7 +2608,8 @@ A:
       copyError: "Copier les détails de l'erreur",
       copied: "Copié !",
       delete: "Supprimer",
-      hints: "A/H=À revoir · S/J=Difficile · W/K=Correct · D/L=Facile · T/M=Supprimer · Esc=Fermer",
+      hints:
+        "A/H=À revoir · S/J=Difficile · W/K=Correct · D/L=Facile · T/M=Supprimer · F=Cibler · Esc=Fermer",
       notes: "Notes…",
       restore: "La restaurer (R)",
       restoreHint: "La restauration conserve son historique de révisions.",
@@ -2564,6 +2638,12 @@ Mettre à jour la carte avec la nouvelle adresse ?`,
       gdocStop: "Arrêter la diffusion",
       gdocFailed: "Échec de la synchro, nouvel essai",
       gdocOpen: "Ouvrir dans Lianki",
+      focusApply: "Cibler",
+      focusPlaceholder: "Seulement les cartes contenant… (vide pour effacer)",
+      focusActive: "ciblage : {focus} (F pour changer)",
+      focusUntilCleared: "jusqu'à effacement",
+      focusMinsLeft: "encore {n} min",
+      focusHoursLeft: "encore {n} h",
     },
     ar: {
       again: "مجددًا",
@@ -2589,7 +2669,7 @@ Mettre à jour la carte avec la nouvelle adresse ?`,
       copyError: "نسخ تفاصيل الخطأ",
       copied: "تم النسخ!",
       delete: "حذف",
-      hints: "A/H=مجددًا · S/J=صعب · W/K=جيد · D/L=سهل · T/M=حذف · Esc=إغلاق",
+      hints: "A/H=مجددًا · S/J=صعب · W/K=جيد · D/L=سهل · T/M=حذف · F=تركيز · Esc=إغلاق",
       notes: "ملاحظات…",
       restore: "استعادتها (R)",
       restoreHint: "الاستعادة تحتفظ بسجل مراجعاتها.",
@@ -2618,6 +2698,12 @@ Mettre à jour la carte avec la nouvelle adresse ?`,
       gdocStop: "إيقاف البث",
       gdocFailed: "تعذّرت المزامنة، تجري إعادة المحاولة",
       gdocOpen: "فتح في Lianki",
+      focusApply: "تركيز",
+      focusPlaceholder: "البطاقات المطابقة فقط… (اتركه فارغًا للإلغاء)",
+      focusActive: "التركيز: {focus} (اضغط F للتغيير)",
+      focusUntilCleared: "حتى الإلغاء",
+      focusMinsLeft: "متبقٍ {n} د",
+      focusHoursLeft: "متبقٍ {n} س",
     },
     bn: {
       again: "আবার",
@@ -2643,7 +2729,7 @@ Mettre à jour la carte avec la nouvelle adresse ?`,
       copyError: "ত্রুটির বিবরণ কপি করুন",
       copied: "কপি হয়েছে!",
       delete: "মুছুন",
-      hints: "A/H=আবার · S/J=কঠিন · W/K=ভালো · D/L=সহজ · T/M=মুছুন · Esc=বন্ধ",
+      hints: "A/H=আবার · S/J=কঠিন · W/K=ভালো · D/L=সহজ · T/M=মুছুন · F=ফোকাস · Esc=বন্ধ",
       notes: "নোট…",
       restore: "ফিরিয়ে আনুন (R)",
       restoreHint: "ফিরিয়ে আনলে এর পুনরালোচনার ইতিহাস থাকে।",
@@ -2672,6 +2758,12 @@ Mettre à jour la carte avec la nouvelle adresse ?`,
       gdocStop: "লাইভ পাঠানো বন্ধ করুন",
       gdocFailed: "সিঙ্ক হয়নি, আবার চেষ্টা চলছে",
       gdocOpen: "Lianki-তে খুলুন",
+      focusApply: "ফোকাস",
+      focusPlaceholder: "শুধু মিলে যাওয়া কার্ড… (খালি রাখলে মুছে যাবে)",
+      focusActive: "ফোকাস: {focus} (বদলাতে F চাপুন)",
+      focusUntilCleared: "মুছে না ফেলা পর্যন্ত",
+      focusMinsLeft: "আর {n} মিনিট",
+      focusHoursLeft: "আর {n} ঘণ্টা",
     },
     pt: {
       again: "De novo",
@@ -2697,7 +2789,7 @@ Mettre à jour la carte avec la nouvelle adresse ?`,
       copyError: "Copiar detalhes do erro",
       copied: "Copiado!",
       delete: "Excluir",
-      hints: "A/H=De novo · S/J=Difícil · W/K=Bom · D/L=Fácil · T/M=Excluir · Esc=Fechar",
+      hints: "A/H=De novo · S/J=Difícil · W/K=Bom · D/L=Fácil · T/M=Excluir · F=Focar · Esc=Fechar",
       notes: "Notas…",
       restore: "Restaurar (R)",
       restoreHint: "Restaurar mantém o histórico de revisões.",
@@ -2726,6 +2818,12 @@ Atualizar o cartão para o novo endereço?`,
       gdocStop: "Parar a transmissão",
       gdocFailed: "Falha na sincronização, tentando de novo",
       gdocOpen: "Abrir no Lianki",
+      focusApply: "Focar",
+      focusPlaceholder: "Só cartões que contenham… (vazio limpa)",
+      focusActive: "foco: {focus} (pressione F para mudar)",
+      focusUntilCleared: "até limpar",
+      focusMinsLeft: "faltam {n} min",
+      focusHoursLeft: "faltam {n} h",
     },
     ru: {
       again: "Снова",
@@ -2751,7 +2849,8 @@ Atualizar o cartão para o novo endereço?`,
       copyError: "Скопировать подробности ошибки",
       copied: "Скопировано!",
       delete: "Удалить",
-      hints: "A/H=Снова · S/J=Трудно · W/K=Хорошо · D/L=Легко · T/M=Удалить · Esc=Закрыть",
+      hints:
+        "A/H=Снова · S/J=Трудно · W/K=Хорошо · D/L=Легко · T/M=Удалить · F=Фокус · Esc=Закрыть",
       notes: "Заметки…",
       restore: "Восстановить (R)",
       restoreHint: "При восстановлении история повторений сохраняется.",
@@ -2780,6 +2879,12 @@ Atualizar o cartão para o novo endereço?`,
       gdocStop: "Остановить трансляцию",
       gdocFailed: "Не удалось синхронизировать, пробуем снова",
       gdocOpen: "Открыть в Lianki",
+      focusApply: "Фокус",
+      focusPlaceholder: "Только карточки с текстом… (пусто — сбросить)",
+      focusActive: "фокус: {focus} (F — изменить)",
+      focusUntilCleared: "до сброса",
+      focusMinsLeft: "осталось {n} мин",
+      focusHoursLeft: "осталось {n} ч",
     },
     ur: {
       again: "دوبارہ",
@@ -2805,7 +2910,7 @@ Atualizar o cartão para o novo endereço?`,
       copyError: "خرابی کی تفصیل کاپی کریں",
       copied: "کاپی ہو گیا!",
       delete: "حذف کریں",
-      hints: "A/H=دوبارہ · S/J=مشکل · W/K=اچھا · D/L=آسان · T/M=حذف · Esc=بند",
+      hints: "A/H=دوبارہ · S/J=مشکل · W/K=اچھا · D/L=آسان · T/M=حذف · F=فوکس · Esc=بند",
       notes: "نوٹس…",
       restore: "بحال کریں (R)",
       restoreHint: "بحال کرنے سے اس کی دہرائی کی تاریخ برقرار رہتی ہے۔",
@@ -2834,6 +2939,12 @@ Atualizar o cartão para o novo endereço?`,
       gdocStop: "لائیو بھیجنا بند کریں",
       gdocFailed: "ہم آہنگی نہیں ہوئی، دوبارہ کوشش جاری ہے",
       gdocOpen: "Lianki میں کھولیں",
+      focusApply: "فوکس",
+      focusPlaceholder: "صرف ملتے جلتے کارڈ… (خالی چھوڑیں تو ہٹ جائے گا)",
+      focusActive: "فوکس: {focus} (بدلنے کے لیے F دبائیں)",
+      focusUntilCleared: "ہٹانے تک",
+      focusMinsLeft: "{n} منٹ باقی",
+      focusHoursLeft: "{n} گھنٹے باقی",
     },
     id: {
       again: "Lagi",
@@ -2859,7 +2970,7 @@ Atualizar o cartão para o novo endereço?`,
       copyError: "Salin detail kesalahan",
       copied: "Disalin!",
       delete: "Hapus",
-      hints: "A/H=Lagi · S/J=Sulit · W/K=Baik · D/L=Mudah · T/M=Hapus · Esc=Tutup",
+      hints: "A/H=Lagi · S/J=Sulit · W/K=Baik · D/L=Mudah · T/M=Hapus · F=Fokus · Esc=Tutup",
       notes: "Catatan…",
       restore: "Pulihkan (R)",
       restoreHint: "Memulihkan tetap menyimpan riwayat ulasannya.",
@@ -2888,6 +2999,12 @@ Perbarui kartu ke alamat baru?`,
       gdocStop: "Berhenti mengirim",
       gdocFailed: "Gagal sinkron, mencoba lagi",
       gdocOpen: "Buka di Lianki",
+      focusApply: "Fokus",
+      focusPlaceholder: "Hanya kartu yang cocok… (kosongkan untuk menghapus)",
+      focusActive: "fokus: {focus} (tekan F untuk mengubah)",
+      focusUntilCleared: "sampai dihapus",
+      focusMinsLeft: "sisa {n} mnt",
+      focusHoursLeft: "sisa {n} jam",
     },
     de: {
       again: "Nochmal",
@@ -2913,7 +3030,8 @@ Perbarui kartu ke alamat baru?`,
       copyError: "Fehlerdetails kopieren",
       copied: "Kopiert!",
       delete: "Löschen",
-      hints: "A/H=Nochmal · S/J=Schwer · W/K=Gut · D/L=Einfach · T/M=Löschen · Esc=Schließen",
+      hints:
+        "A/H=Nochmal · S/J=Schwer · W/K=Gut · D/L=Einfach · T/M=Löschen · F=Fokus · Esc=Schließen",
       notes: "Notizen…",
       restore: "Wiederherstellen (R)",
       restoreHint: "Beim Wiederherstellen bleibt der Wiederholungsverlauf erhalten.",
@@ -2943,6 +3061,12 @@ Karte auf die neue Adresse ändern?`,
       gdocStop: "Senden beenden",
       gdocFailed: "Synchronisieren fehlgeschlagen, neuer Versuch",
       gdocOpen: "In Lianki öffnen",
+      focusApply: "Fokus",
+      focusPlaceholder: "Nur Karten mit… (leer = aufheben)",
+      focusActive: "Fokus: {focus} (F zum Ändern)",
+      focusUntilCleared: "bis zum Aufheben",
+      focusMinsLeft: "noch {n} Min.",
+      focusHoursLeft: "noch {n} Std.",
     },
     ja: {
       again: "もう一度",
@@ -2968,7 +3092,7 @@ Karte auf die neue Adresse ändern?`,
       copyError: "エラーの詳細をコピー",
       copied: "コピーしました！",
       delete: "削除",
-      hints: "A/H=もう一度 · S/J=難しい · W/K=正解 · D/L=簡単 · T/M=削除 · Esc=閉じる",
+      hints: "A/H=もう一度 · S/J=難しい · W/K=正解 · D/L=簡単 · T/M=削除 · F=絞り込み · Esc=閉じる",
       notes: "メモ…",
       restore: "元に戻す（R）",
       restoreHint: "元に戻すと復習の記録も残ります。",
@@ -2997,6 +3121,12 @@ Karte auf die neue Adresse ändern?`,
       gdocStop: "送信を止める",
       gdocFailed: "同期に失敗、再試行中",
       gdocOpen: "Lianki で開く",
+      focusApply: "絞り込み",
+      focusPlaceholder: "一致するカードだけ…（空欄で解除）",
+      focusActive: "絞り込み: {focus}（F で変更）",
+      focusUntilCleared: "解除するまで",
+      focusMinsLeft: "残り {n} 分",
+      focusHoursLeft: "残り {n} 時間",
     },
     sw: {
       again: "Tena",
@@ -3022,7 +3152,7 @@ Karte auf die neue Adresse ändern?`,
       copyError: "Nakili maelezo ya hitilafu",
       copied: "Imenakiliwa!",
       delete: "Futa",
-      hints: "A/H=Tena · S/J=Ngumu · W/K=Vizuri · D/L=Rahisi · T/M=Futa · Esc=Funga",
+      hints: "A/H=Tena · S/J=Ngumu · W/K=Vizuri · D/L=Rahisi · T/M=Futa · F=Lenga · Esc=Funga",
       notes: "Maelezo…",
       restore: "Irejeshe (R)",
       restoreHint: "Kuirejesha huhifadhi historia yake ya marudio.",
@@ -3051,6 +3181,12 @@ Sasisha kadi kwa anwani mpya?`,
       gdocStop: "Acha kutuma",
       gdocFailed: "Usawazishaji umeshindwa, inajaribu tena",
       gdocOpen: "Fungua kwenye Lianki",
+      focusApply: "Lenga",
+      focusPlaceholder: "Kadi zinazolingana tu… (acha tupu kuondoa)",
+      focusActive: "lengo: {focus} (bonyeza F kubadilisha)",
+      focusUntilCleared: "hadi uondoe",
+      focusMinsLeft: "dakika {n} zimebaki",
+      focusHoursLeft: "saa {n} zimebaki",
     },
     mr: {
       again: "पुन्हा",
@@ -3076,7 +3212,7 @@ Sasisha kadi kwa anwani mpya?`,
       copyError: "त्रुटीचा तपशील कॉपी करा",
       copied: "कॉपी झाले!",
       delete: "हटवा",
-      hints: "A/H=पुन्हा · S/J=कठीण · W/K=चांगले · D/L=सोपे · T/M=हटवा · Esc=बंद",
+      hints: "A/H=पुन्हा · S/J=कठीण · W/K=चांगले · D/L=सोपे · T/M=हटवा · F=फोकस · Esc=बंद",
       notes: "नोंदी…",
       restore: "परत आणा (R)",
       restoreHint: "परत आणल्यास उजळणी इतिहास कायम राहतो.",
@@ -3105,6 +3241,12 @@ Sasisha kadi kwa anwani mpya?`,
       gdocStop: "थेट पाठवणे थांबवा",
       gdocFailed: "सिंक झाले नाही, पुन्हा प्रयत्न करत आहे",
       gdocOpen: "Lianki मध्ये उघडा",
+      focusApply: "फोकस",
+      focusPlaceholder: "फक्त जुळणारी कार्डे… (रिकामे ठेवल्यास काढले जाईल)",
+      focusActive: "फोकस: {focus} (बदलण्यासाठी F दाबा)",
+      focusUntilCleared: "काढेपर्यंत",
+      focusMinsLeft: "{n} मिनिटे बाकी",
+      focusHoursLeft: "{n} तास बाकी",
     },
     ko: {
       again: "다시",
@@ -3130,7 +3272,7 @@ Sasisha kadi kwa anwani mpya?`,
       copyError: "오류 세부 정보 복사",
       copied: "복사됨!",
       delete: "삭제",
-      hints: "A/H=다시 · S/J=어려움 · W/K=알맞음 · D/L=쉬움 · T/M=삭제 · Esc=닫기",
+      hints: "A/H=다시 · S/J=어려움 · W/K=알맞음 · D/L=쉬움 · T/M=삭제 · F=집중 · Esc=닫기",
       notes: "메모…",
       restore: "복원 (R)",
       restoreHint: "복원하면 복습 기록이 유지됩니다.",
@@ -3159,6 +3301,12 @@ Sasisha kadi kwa anwani mpya?`,
       gdocStop: "보내기 중지",
       gdocFailed: "동기화 실패, 다시 시도 중",
       gdocOpen: "Lianki에서 열기",
+      focusApply: "집중",
+      focusPlaceholder: "일치하는 카드만… (비우면 해제)",
+      focusActive: "집중: {focus} (F로 변경)",
+      focusUntilCleared: "해제할 때까지",
+      focusMinsLeft: "{n}분 남음",
+      focusHoursLeft: "{n}시간 남음",
     },
   };
   var userscriptStrings = (lang) => USERSCRIPT_STRINGS[pillChatLang(lang)];
@@ -3194,7 +3342,7 @@ Sasisha kadi kwa anwani mpya?`,
       failed: us.gdocFailed,
       open: us.gdocOpen,
     };
-    let on = false;
+    let on2 = false;
     let last = null;
     let suspect = null;
     let quiet;
@@ -3244,7 +3392,7 @@ Sasisha kadi kwa anwani mpya?`,
       return true;
     };
     const sendLive = async () => {
-      if (liveBusy || !bookId || !liveQueue.length || !on) return;
+      if (liveBusy || !bookId || !liveQueue.length || !on2) return;
       if (Date.now() < blockedUntil) return;
       liveBusy = true;
       const ops = liveQueue;
@@ -3266,7 +3414,7 @@ Sasisha kadi kwa anwani mpya?`,
       clearTimeout(quiet);
       clearTimeout(deadline);
       deadline = undefined;
-      if (!on) return;
+      if (!on2) return;
       if (busy) {
         dirty = true;
         return;
@@ -3301,7 +3449,7 @@ Sasisha kadi kwa anwani mpya?`,
       }
     };
     const signal = () => {
-      if (!on) return;
+      if (!on2) return;
       lastSignal = Date.now();
       clearTimeout(quiet);
       quiet = setTimeout(() => void check(), quietMs);
@@ -3321,10 +3469,10 @@ Sasisha kadi kwa anwani mpya?`,
       const xhr = page.XMLHttpRequest.prototype;
       const text = Object.getOwnPropertyDescriptor(xhr, "responseText");
       if (!text?.get) return;
-      const read = new WeakMap();
+      const read2 = new WeakMap();
       const open = xhr.open;
       xhr.open = function (...args) {
-        read.set(this, 0);
+        read2.set(this, 0);
         return open.apply(this, args);
       };
       Object.defineProperty(xhr, "responseText", {
@@ -3332,10 +3480,10 @@ Sasisha kadi kwa anwani mpya?`,
         get() {
           const v = text.get.call(this);
           try {
-            if (on && v && /\/bind(\?|$)/.test(this.responseURL)) {
-              const from = read.get(this) ?? v.length;
+            if (on2 && v && /\/bind(\?|$)/.test(this.responseURL)) {
+              const from = read2.get(this) ?? v.length;
               const { ops, consumed } = parseBindOps(v.slice(from));
-              read.set(this, from + consumed);
+              read2.set(this, from + consumed);
               if (ops.length) {
                 liveQueue.push(...ops);
                 signal();
@@ -3348,7 +3496,7 @@ Sasisha kadi kwa anwani mpya?`,
       });
     };
     const setOn = (next) => {
-      on = next;
+      on2 = next;
       deps.setValue(key, next);
       if (button) button.textContent = next ? label.stop : label.start;
       if (next) {
@@ -3376,8 +3524,8 @@ Sasisha kadi kwa anwani mpya?`,
         "font: 12px system-ui, sans-serif; padding: 6px 10px; border-radius: 999px; cursor: pointer; " +
         "border: 1px solid oklch(0.8 0 0); background: oklch(1 0 0); color: oklch(0.25 0 0);";
       button.addEventListener("click", () => {
-        if (!on) pending = window.open("", "_blank");
-        setOn(!on);
+        if (!on2) pending = window.open("", "_blank");
+        setOn(!on2);
       });
       link = document.createElement("a");
       link.textContent = label.open;
@@ -3464,12 +3612,79 @@ Sasisha kadi kwa anwani mpya?`,
     untuckChat: `In ${CHAT}: tooltip and label of the handle left on the screen edge: brings the small chat pill back. An imperative phrase.`,
   };
   var EXTRA_CONTEXT = {
+    linkMenuTitle: `In ${CHAT}: Heading and accessible name of the action menu opened by tapping a URL in a chat message. This menu is only for chat links, not links elsewhere on the page.`,
+    linkOpen: `In ${CHAT}: Action in that menu: follow the selected URL, using the existing external-site confirmation when needed. On the production site or for an external URL. Short imperative.`,
+    linkOpenHere: `In ${CHAT}: Action for a Lianki URL while the chat is on preview.lianki.com: open the same path/query/hash on the CURRENT preview site rather than lianki.com. Parenthetical this site clarifies the destination.`,
+    linkOpenProd: `In ${CHAT}: Action: open this Lianki URL on the public production site lianki.com rather than the preview. Also the default open label when site=prod or #prod explicitly requests production. Production means the normal public website, not a product or factory.`,
+    linkCopy: `In ${CHAT}: Action: copy the effective full URL, including its query/hash, to the clipboard. Imperative.`,
+    linkCopied: `In ${CHAT}: Brief success status after that copy action.`,
+    linkCopyFailed: `In ${CHAT}: Brief failure status when the browser cannot write the link to the clipboard. No technical error details.`,
+    linkSystem: `In ${CHAT}: Action: show the device/browser system options for the effective link. Uses native sharing when supported; otherwise offers a normal anchor that can be pressed and held.`,
+    linkSystemHint: `In ${CHAT}: Hint under the native-link fallback of System menu: press and hold the link to get the browser/system actions. It does not promise a custom popup.`,
+    linkClose: `In ${CHAT}: Accessible label of the close button of the chat link action menu.`,
+    polishedBy: `In ${CHAT}: accessible label and tooltip heading on the small sparkle after a polished voice message. Names WHO polished the wording, not who spoke or transcribed it. {name} is the assistant lane display name or the localized automatic-system name; keep {name}. Also shown above the original transcript in the tap-open popover.`,
+    polishedAuto: `In ${CHAT}: the actor name substituted into polishedBy when edited.by is auto. This is automatic wording cleanup, not a human or a named assistant lane. A short localized name for the automatic system; the tiny badge itself uses a symbol.`,
     messageDetails: `In ${CHAT}: heading and accessible label of a popover opened by clicking a message. It shows only metadata already carried by that message: sender, timestamp, recognition and voiceprint fields when present. Short noun phrase.`,
+    miniAppLoading:
+      "In a chat message mini-app card/panel, status while fetching the signed-in account's own app. The HTML is not executed until Open is chosen.",
+    miniAppUnavailable:
+      "In a chat message mini-app card/panel: the requested app cannot be loaded, including deleted apps, unavailable feature or another account's app. Do not disclose ownership details.",
+    miniAppResize:
+      "Accessible label for the chat mini-app panel height separator: drag vertically or use arrow keys to resize the embedded sandbox; this does not change the app's own HTML.",
+    menuSwitchOn: `In ${CHAT}: the two words stamped side by side inside an on/off switch in the chat's menu (now the Full screen row), both always visible: the ON word first, then the OFF word; the half naming the current state is filled seal red. They name the states, never the action, and must fit one small stamp together. This is the ON word: the setting is active. The shortest word this language's own on/off switches show for 'on' (English 'On', Chinese 开), the same as the app's other switches.`,
+    menuSwitchOff: `In ${CHAT}: the two words stamped side by side inside an on/off switch in the chat's menu (now the Full screen row), both always visible: the ON word first, then the OFF word; the half naming the current state is filled seal red. They name the states, never the action, and must fit one small stamp together. This is the OFF word: the setting is inactive. The shortest word this language's own on/off switches show for 'off' (English 'Off', Chinese 关), the pair to the ON word.`,
+    readReceipts:
+      "Accessible label for tiny participant avatars below the latest own chat message in the viewer’s own authenticated thread. These participants have actually read through this message; not merely connected or received it. No counts or technical sequence values are shown.",
+    pttTooLong:
+      "Shown in the pending push-to-talk speech bubble when a held recording reaches the configured memory/duration limit. Recording stops with an explicit failure; already recognized text remains available and is not silently sent as a complete recording.",
+    voiceDetails:
+      "Accessible label and heading of the small voice-information icon and its tap-open popover beside a spoken chat message. Shows recorded recognition, voiceprint and polishing metadata; not a playback action.",
+    voiceDetailRoute:
+      "Field label in a spoken message’s voice details: the recorded recognition route, local speech server or cloud. Does not identify a physical device or hostname.",
+    voiceDetailRecognitionModel:
+      "Field label in voice details for the model or engine that transcribed this message. Technical model identifiers remain unchanged.",
+    voiceDetailFallback:
+      "Status label in voice details shown only when recognition actually used a fallback route. Do not imply every cloud transcription is a fallback.",
+    voiceDetailRepeat:
+      "Field label in the voice details popover of the user's own spoken chat message, shown only when the speech recognizer produced a stuck loop (the same short word or syllable repeated many times, a known recognition glitch in noisy places) and the app cut that loop off before posting. Names the safeguard, a few words, no colon.",
+    voiceRepeatTrimmed:
+      "Value beside the voiceDetailRepeat label in the voice details popover: the repeated loop at the end of the recognized text was removed and only one copy kept. Short, past tense, factual; it does not say the user repeated themselves.",
+    voiceDetailSpeakerDecision:
+      "Field label in voice details for the voiceprint comparison decision: the speaker matches the enrolled user, another voice, or an undetermined result. Not an authorization grant.",
+    voiceDetailSpeakerScore:
+      "Field label in voice details for the recorded numeric voiceprint match score. It is a similarity score, not a percentage or probability.",
+    voiceDetailSpeakerModel:
+      "Field label in voice details for the model that compared the speaker’s voiceprint. Preserve technical model identifiers unchanged.",
+    voiceDetailSpeakerReason:
+      "Field label in voice details for the recorded reason a voiceprint decision was uncertain, such as a short utterance or noise. Never invent a reason.",
+    voiceDetailSpeakerSpeechS:
+      "Field label in voice details for the duration of detected speech, displayed with seconds. Distinct from total recording length.",
+    voiceDetailSpeakerSnrDb:
+      "Field label in voice details for the recorded signal-to-noise ratio, displayed in dB. A measurement, not a quality rating.",
+    voiceDetailSpeakerVoice:
+      "Field label in voice details for the recorded speaker voice identifier, such as me or s1. Identifiers remain unchanged; no device identity is inferred.",
+    voiceDetailRecheckModel:
+      "Field label in voice details for an engine that re-listened to and checked the whole utterance. Preserve the recorded model name unchanged.",
+    voiceDetailPolishedBy:
+      "Field label in voice details naming who polished this message’s wording. It is an editor identity, not the recognition engine or speaker.",
+    voiceDetailPolishedAt:
+      "Field label in voice details before the date and time when this message’s wording was polished. Not its original send time.",
+    voiceDetailPolishCount:
+      "Field label in voice details before the recorded number of wording-polish edits to this message. A count, not an action button.",
+    voiceDecisionMe:
+      "Value in the voice details’ voiceprint decision field: the recorded speaker matched the enrolled user’s own voice. Does not mean a message was read or approved.",
+    voiceDecisionOther:
+      "Value in the voice details’ voiceprint decision field: the recorded speaker was another voice rather than the enrolled user.",
+    voiceDecisionUnknown:
+      "Value in the voice details’ voiceprint decision field: recognition could not determine whether the speaker matched. Do not phrase it as a definite mismatch.",
     voiceUsed: `In ${CHAT}, the message details popover: a row naming the voice that actually read this message aloud on this device; {name} is a technical voice id shown as is (e.g. neko-moe, device:Samantha, aura:luna). A label, a colon, then {name}; keep {name}.`,
     voiceUseThis: `In ${CHAT}, the message details popover: a button beside that voice row, shown when the voice was picked by a rotation that takes turns through several voices: tapping keeps this voice for such lines on this device instead of taking turns. An imperative phrase.`,
     voicePinned: `In ${CHAT}, the message details popover: the state shown once a voice was kept that way (pinned) on this device; the rotation is off and every such line uses {name}. A short state phrase; keep {name}.`,
     voiceUnpin: `In ${CHAT}, the message details popover: a button that undoes that pin, so such lines take turns through the voices again (the rotation). An imperative verb, with 'rotate' or 'take turns' in brackets.`,
     voiceClone: `In ${CHAT}, the message details popover, on the user's own spoken message: the row shown instead of a voice id when the message, after the assistant polished its wording, was read back to the user in a copy (clone) of the user's OWN voice made on their computer. The same 'Voice:' label as the voice row, then 'yours' and '(cloned)' in brackets. Addressed to the user.`,
+    levelHeard: `In ${CHAT}, the message details popover, on the user's own spoken message that was joined from several short utterances: the label above the text exactly as the live speech recognition first heard it, while the user was still speaking (the first of up to three readings of the same speech, shown one under another). A short label, no colon.`,
+    levelWhisper: `In ${CHAT}, the message details popover, on that same spoken message: the label above the second reading, made after the user stopped speaking, when the user's own computer listened to the recording of the whole passage again with a slower, more accurate speech recognizer; {engine} is that recognizer's technical name (e.g. mlx-whisper), kept as is. A short label, no colon; keep {engine}.`,
+    levelPolished: `In ${CHAT}, the message details popover, on that same spoken message: the label above the third reading, the text after the assistant fixed mis-heard words, fillers and punctuation (its meaning unchanged). Past participle or a short label, no colon.`,
     speakMicTitle: `In ${CHAT}, the menu's read-aloud row: tooltip while the mic is on; replies are always read aloud then, and the user's own setting comes back when the mic stops.`,
     speakTouchTitle: `In ${CHAT}, the menu's read-aloud row: tooltip when replies are read aloud whether typing or not, until the user turns it off.`,
     speakVoicedTitle: `In ${CHAT}, the menu's read-aloud row: tooltip after the user spoke with the mic on this device: replies are read aloud, typed or spoken, until turned off.`,
@@ -3505,6 +3720,11 @@ Sasisha kadi kwa anwani mpya?`,
     sttServersBody: `In ${CHAT}: the text of that card: the voice is sent to Lianki's speech servers, which write it out while the user speaks; the audio is not stored, only what the user sends is kept; free for now. Call them only 'Lianki's speech servers' (never a computer or a person). Two or three short sentences.`,
     sttServersAgree: `In ${CHAT}: the card's main button: agree and use Lianki's speech servers from now on, on this device. An imperative phrase.`,
     sttServersLater: `In ${CHAT}: the card's second button: do not use them now (speech recognition stays as it was). The platform's usual 'Not now'.`,
+    addressed: `In ${CHAT}: screen-reader label of a small avatar after one of the user's own messages, showing which assistant the message called by name (e.g. it started with 'coco, …'); {name} is that assistant's name, a proper name shown as is (coco, 杰咪, 小克). A short label, a colon, then {name}; keep {name}.`,
+    liveSpeaking: `In ${CHAT}: tooltip and screen-reader label of the newest line in the conversation while the user is speaking into the mic: his words appear there as they are recognised, but the line has not been sent to the partner yet. A short phrase: 'speaking', a dash, 'not sent yet'.`,
+    liveSending: `In ${CHAT}: the same spoken line just after it was sent, until the server confirms it (a second or so). One word with an ellipsis, like a chat app's 'Sending…'.`,
+    liveNotSent: `In ${CHAT}: a small visible tag on the user's spoken line when sending it failed (offline); a 'Retry' button follows it. Two words, like a chat app's 'Not sent'.`,
+    liveRetry: `In ${CHAT}: the button after 'Not sent' that sends the spoken line again. One imperative word, like a chat app's 'Retry'.`,
   };
 
   // packages/debug-chat/src/ui-strings.ts
@@ -3866,8 +4086,8 @@ Sasisha kadi kwa anwani mpya?`,
       mounted = null;
     };
   }
-  var styleAll = (el, css) => {
-    for (const [k, v] of css) el.style.setProperty(k, v, "important");
+  var styleAll = (el, css2) => {
+    for (const [k, v] of css2) el.style.setProperty(k, v, "important");
   };
   function pageRealmNote(doc, origin, hideHere) {
     const lang = embedLang();
@@ -4348,9 +4568,9 @@ Sasisha kadi kwa anwani mpya?`,
   async function mirrorPillChatFlag(d) {
     const now = d.now?.() ?? Date.now();
     if (!flagRecheckDue(d.getValue(PILLCHAT_ON_KEY, null), now)) return null;
-    const on = await askFlag(d);
-    d.setValue(PILLCHAT_ON_KEY, JSON.stringify({ on, at: now }));
-    return on;
+    const on2 = await askFlag(d);
+    d.setValue(PILLCHAT_ON_KEY, JSON.stringify({ on: on2, at: now }));
+    return on2;
   }
   async function askFlag(d) {
     try {
@@ -4490,8 +4710,8 @@ Sasisha kadi kwa anwani mpya?`,
       return null;
     }
   }
-  function deviceFilters(own, isMobile, accountCopy) {
-    return parseFilters(own) ?? (isMobile ? (accountCopy ?? []) : []);
+  function deviceFilters(own2, isMobile, accountCopy) {
+    return parseFilters(own2) ?? (isMobile ? (accountCopy ?? []) : []);
   }
   function mirrorReviewFilters(store, setValue) {
     try {
@@ -4751,8 +4971,8 @@ Sasisha kadi kwa anwani mpya?`,
       let removed = 0;
       for (const e of idx) {
         if (e.del) {
-          const rec = this.getEntry(e.url);
-          if (!rec || now - (rec.deletedAt ?? 0) > maxAgeMs) {
+          const rec2 = this.getEntry(e.url);
+          if (!rec2 || now - (rec2.deletedAt ?? 0) > maxAgeMs) {
             GM_deleteValue(CARD_PREFIX + e.hash);
             removed++;
             continue;
@@ -4772,19 +4992,31 @@ Sasisha kadi kwa anwani mpya?`,
         })
         .filter(Boolean);
     }
-    getDueCards(limit = 10, preferOrigin = null, order = "newest") {
+    getDueCards(limit = 10, preferOrigin = null, order = "newest", focus = null) {
       const now = new Date();
       const onOrigin = (e) => (preferOrigin !== null && originOf(e.url) === preferOrigin ? 1 : 0);
       const dir = order === "newest" ? -1 : 1;
-      return this._index()
+      const candidates = this._index()
         .filter((e) => !e.del && new Date(e.due) <= now)
-        .sort((a, b) => onOrigin(b) - onOrigin(a) || dir * (new Date(a.due) - new Date(b.due)))
-        .slice(0, limit)
-        .map((e) => {
-          const raw = GM_getValue(CARD_PREFIX + e.hash, "");
-          return raw ? { url: e.url, ...JSON.parse(raw) } : null;
-        })
-        .filter(Boolean);
+        .sort((a, b) => onOrigin(b) - onOrigin(a) || dir * (new Date(a.due) - new Date(b.due)));
+      const out = [];
+      for (const e of candidates) {
+        if (out.length >= limit) break;
+        const raw = GM_getValue(CARD_PREFIX + e.hash, "");
+        if (!raw) continue;
+        let parsed;
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          continue;
+        }
+        const card = { url: e.url, ...parsed };
+        if (focus && !focusMatches(focus, { url: e.url, title: card.note?.title ?? card.title })) {
+          continue;
+        }
+        out.push(card);
+      }
+      return out;
     }
   }
 
@@ -4829,6 +5061,43 @@ Sasisha kadi kwa anwani mpya?`,
       );
     }
   }
+  var FOCUS_GM_KEY = "lk:focus";
+  function readFocus() {
+    try {
+      return parseFocus(GM_getValue(FOCUS_GM_KEY, ""));
+    } catch {
+      return null;
+    }
+  }
+  function writeFocus(focus) {
+    try {
+      if (focus) GM_setValue(FOCUS_GM_KEY, serializeFocus(focus));
+      else GM_deleteValue(FOCUS_GM_KEY);
+    } catch (e) {
+      console.error("[Lianki] could not store the review focus:", e);
+    }
+    try {
+      if (focus) localStorage.setItem(FOCUS_GM_KEY, serializeFocus(focus));
+      else localStorage.removeItem(FOCUS_GM_KEY);
+    } catch {}
+  }
+  function drainFocusInbox() {
+    let fromSite = null;
+    try {
+      fromSite = parseFocus(localStorage.getItem(FOCUS_GM_KEY));
+    } catch {
+      return;
+    }
+    const mine = readFocus();
+    const same =
+      (!fromSite && !mine) ||
+      (fromSite && mine && fromSite.query === mine.query && fromSite.until === mine.until);
+    if (same) return;
+    try {
+      if (fromSite) GM_setValue(FOCUS_GM_KEY, serializeFocus(fromSite));
+      else GM_deleteValue(FOCUS_GM_KEY);
+    } catch {}
+  }
   function drainPurgeQueue(cs) {
     let req;
     try {
@@ -4859,6 +5128,7 @@ Sasisha kadi kwa anwani mpya?`,
   async function syncToSiteDB() {
     const cs = new GMCardStorage();
     drainPurgeQueue(cs);
+    drainFocusInbox();
     cs.purgeExpiredTombstones();
     const index = cs._index().filter((e) => !e.del);
     const now = new Date();
@@ -5282,6 +5552,10 @@ Sasisha kadi kwa anwani mpya?`,
           body: JSON.stringify({ url, title }),
         }),
       );
+    const buildFocusParam = () => {
+      const focus = readFocus();
+      return focus ? `&include=${encodeURIComponent(focus.query)}` : "";
+    };
     const buildExcludeDomainsParam = () => {
       const patterns = deviceFilters(
         GM_getValue(REVIEW_FILTERS_KEY, ""),
@@ -5304,7 +5578,10 @@ Sasisha kadi kwa anwani mpya?`,
       });
     const getOptions = (id) => api(`/api/fsrs/options?id=${encodeURIComponent(id)}`);
     const submitReview = (id, rating) =>
-      api(`/api/fsrs/review/${rating}/?id=${encodeURIComponent(id)}${buildExcludeDomainsParam()}`);
+      api(
+        `/api/fsrs/review/${rating}/?id=${encodeURIComponent(id)}` +
+          `${buildExcludeDomainsParam()}${buildFocusParam()}`,
+      );
     const restoreNote = (url, title) =>
       api("/api/fsrs/add", {
         method: "POST",
@@ -5318,7 +5595,9 @@ Sasisha kadi kwa anwani mpya?`,
       );
     const getNextUrl = () => {
       const excludeUrl = `&excludeUrl=${encodeURIComponent(normalizeUrl(location.href))}`;
-      return api(`/api/fsrs/next-url?${buildExcludeDomainsParam().slice(1)}${excludeUrl}`);
+      return api(
+        `/api/fsrs/next-url?${buildExcludeDomainsParam().slice(1)}${excludeUrl}${buildFocusParam()}`,
+      );
     };
     const btn = (bg, extra = "") =>
       `all:initial;display:inline-block;box-sizing:border-box;background:${bg};color:${bg === "transparent" ? "var(--lk-fg)" : "#eee"};border:none;border-radius:8px;padding:8px 14px;cursor:pointer;font-size:13px;font-family:system-ui,sans-serif;min-width:60px;line-height:1.5;text-align:center;${extra}`;
@@ -5359,9 +5638,9 @@ Sasisha kadi kwa anwani mpya?`,
         "padding:10px 14px;font-size:15px;font-weight:bold;touch-action:manipulation;" +
         "transition:background 0.2s;";
       const BTN_HOVER = "background:rgba(255,255,255,0.1);";
-      const makeBtn = (text, title, action) => {
+      const makeBtn = (text2, title, action) => {
         const b = document.createElement("button");
-        b.textContent = text;
+        b.textContent = text2;
         b.title = title;
         b.style.cssText = BTN_BASE;
         b.addEventListener("mouseenter", () => {
@@ -5559,11 +5838,11 @@ Sasisha kadi kwa anwani mpya?`,
         }
         if (!moved) {
           moved = true;
-          const r = container.getBoundingClientRect();
+          const r2 = container.getBoundingClientRect();
           container.style.right = "auto";
           container.style.bottom = "auto";
-          startLeft = clientX - r.width / 2;
-          startTop = clientY - r.height / 2;
+          startLeft = clientX - r2.width / 2;
+          startTop = clientY - r2.height / 2;
           startX = clientX;
           startY = clientY;
         }
@@ -5747,8 +6026,22 @@ Sasisha kadi kwa anwani mpya?`,
       const badge = document.createElement("span");
       const { icon, title } = storeBadge(cardStore);
       const due = offlineReady ? dueCountFromIndex(cardStorage._index(), new Date()) : null;
-      badge.textContent = due === null ? icon : `${icon} ${fillUs(US.due, { n: due })}`;
-      badge.title = due === null ? title : `${title} · ${fillUs(US.due, { n: due })}`;
+      const activeFocus = readFocus();
+      const focusText = activeFocus ? ` · \uD83C\uDFAF ${activeFocus.query}` : "";
+      badge.textContent =
+        (due === null ? icon : `${icon} ${fillUs(US.due, { n: due })}`) + focusText;
+      badge.title =
+        (due === null ? title : `${title} · ${fillUs(US.due, { n: due })}`) +
+        (activeFocus
+          ? ` · ${fillUs(US.focusActive, {
+              focus: describeFocus(activeFocus, Date.now(), {
+                off: "",
+                untilCleared: US.focusUntilCleared,
+                minsLeft: US.focusMinsLeft,
+                hoursLeft: US.focusHoursLeft,
+              }),
+            })}`
+          : "");
       Object.assign(badge.style, {
         marginLeft: "8px",
         fontSize: "12px",
@@ -5824,11 +6117,11 @@ Sasisha kadi kwa anwani mpya?`,
             parts.push(`
 Response:
 ${state.errorDetails}`);
-          const text = parts.join(`
+          const text2 = parts.join(`
 `);
-          navigator.clipboard?.writeText(text).catch(() => {
+          navigator.clipboard?.writeText(text2).catch(() => {
             const ta = document.createElement("textarea");
-            ta.value = text;
+            ta.value = text2;
             ta.style.cssText = "position:fixed;opacity:0";
             document.body.appendChild(ta);
             ta.select();
@@ -5874,14 +6167,16 @@ ${state.errorDetails}`);
           Object.assign(small.style, { color: "rgba(255,255,255,0.9)", fontSize: "11px" });
           small.textContent = o.due;
           b.appendChild(small);
-          b.addEventListener("click", () => doReview(Number(o.rating)));
+          b.setAttribute(CHOICE_ATTR, String(o.rating));
+          b.addEventListener("click", () => rate(Number(o.rating)));
           btnRow.appendChild(b);
         }
         dialog.appendChild(btnRow);
         const deleteBtn = document.createElement("button");
         deleteBtn.setAttribute("style", btn("#7a2a2a"));
         deleteBtn.textContent = US.delete;
-        deleteBtn.addEventListener("click", doDelete);
+        deleteBtn.setAttribute(CHOICE_ATTR, "delete");
+        deleteBtn.addEventListener("click", () => chooseDelete());
         dialog.appendChild(deleteBtn);
         const hints = document.createElement("div");
         Object.assign(hints.style, { marginTop: "14px", opacity: ".6", fontSize: "11px" });
@@ -5945,7 +6240,11 @@ ${state.errorDetails}`);
         const restoreBtn = document.createElement("button");
         restoreBtn.textContent = US.restore;
         restoreBtn.setAttribute("style", btn("#2d6a4f"));
-        restoreBtn.addEventListener("click", doRestore);
+        restoreBtn.setAttribute(CHOICE_ATTR, "restore");
+        restoreBtn.addEventListener("click", () => {
+          flashChoice("restore");
+          doRestore();
+        });
         dialog.appendChild(restoreBtn);
         const hint = document.createElement("div");
         Object.assign(hint.style, {
@@ -6086,7 +6385,12 @@ ${state.errorDetails}`);
         gmCacheInvalidate(noteKey(url));
         if (offlineReady) {
           try {
-            const dueCards = cardStorage.getDueCards(2, location.origin, reviewOrder());
+            const dueCards = cardStorage.getDueCards(
+              2,
+              location.origin,
+              reviewOrder(),
+              readFocus(),
+            );
             const nextCard = dueCards.find((c) => c.url !== url);
             prefetchedNextUrl = nextCard?.url ?? null;
             if (prefetchedNextUrl) prefetchNextPage(prefetchedNextUrl);
@@ -6132,10 +6436,10 @@ ${state.errorDetails}`);
     }
     function markUnreachable(url) {
       try {
-        const rec = cardStorage?.getCard?.(url);
-        if (!rec?.note) return;
-        const note = { ...rec.note, unreachableAt: Date.now() };
-        cardStorage.setCard(url, note, rec.hlc, rec.dirty ?? false);
+        const rec2 = cardStorage?.getCard?.(url);
+        if (!rec2?.note) return;
+        const note = { ...rec2.note, unreachableAt: Date.now() };
+        cardStorage.setCard(url, note, rec2.hlc, rec2.dirty ?? false);
       } catch {}
     }
     async function afterReview(doneMessage) {
@@ -6193,23 +6497,92 @@ ${state.errorDetails}`);
         setTimeout(closeDialog, 2000);
       }
     }
+    function promptForFocus() {
+      if (!dialog || dialog.querySelector("[data-lk-focus-input]")) return;
+      const current = readFocus();
+      const row = document.createElement("div");
+      Object.assign(row.style, { display: "flex", gap: "6px", margin: "8px 0" });
+      const input = document.createElement("input");
+      input.setAttribute("data-lk-focus-input", "1");
+      input.placeholder = US.focusPlaceholder;
+      input.value = current?.query ?? "";
+      Object.assign(input.style, {
+        flex: "1",
+        padding: "6px 8px",
+        fontSize: "13px",
+        borderRadius: "6px",
+        border: "1px solid var(--lk-muted)",
+        background: "rgba(0,0,0,0.25)",
+        color: "inherit",
+      });
+      const apply = () => {
+        const next = makeFocus(input.value);
+        writeFocus(next);
+        row.remove();
+        renderDialog();
+      };
+      input.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") apply();
+        if (e.key === "Escape") row.remove();
+      });
+      const ok = document.createElement("button");
+      ok.textContent = US.focusApply;
+      ok.setAttribute("style", btn("#2a5f8f"));
+      ok.addEventListener("click", apply);
+      row.appendChild(input);
+      row.appendChild(ok);
+      dialog.insertBefore(row, dialog.children[1] ?? null);
+      input.focus();
+      input.select();
+    }
+    const CHOICE_ATTR = "data-lk-choice";
+    function flashChoice(choice) {
+      if (!dialog) return;
+      const el = dialog.querySelector(`[${CHOICE_ATTR}="${choice}"]`);
+      if (!el) return;
+      el.setAttribute("aria-pressed", "true");
+      Object.assign(el.style, {
+        transition: "transform 90ms ease, box-shadow 140ms ease, filter 140ms ease",
+        boxShadow: "0 0 0 3px rgba(255,255,255,0.9)",
+        filter: "brightness(1.45)",
+        transform: "scale(0.95)",
+      });
+      setTimeout(() => {
+        if (!el.isConnected) return;
+        Object.assign(el.style, { transform: "scale(1)", filter: "brightness(1.15)" });
+      }, 140);
+    }
+    function rate(rating) {
+      flashChoice(rating);
+      return doReview(rating);
+    }
+    function chooseDelete() {
+      flashChoice("delete");
+      return doDelete();
+    }
     const KEYS = {
-      Digit1: () => doReview(1),
-      KeyA: () => doReview(1),
-      KeyH: () => doReview(1),
-      Digit2: () => doReview(2),
-      KeyS: () => doReview(2),
-      KeyJ: () => doReview(2),
-      Digit3: () => doReview(3),
-      KeyW: () => doReview(3),
-      KeyK: () => doReview(3),
-      Digit4: () => doReview(4),
-      KeyD: () => doReview(4),
-      KeyL: () => doReview(4),
-      KeyR: () => (state.phase === "deleted" ? doRestore() : undefined),
-      Digit5: () => doDelete(),
-      KeyT: () => doDelete(),
-      KeyM: () => doDelete(),
+      Digit1: () => rate(1),
+      KeyA: () => rate(1),
+      KeyH: () => rate(1),
+      Digit2: () => rate(2),
+      KeyS: () => rate(2),
+      KeyJ: () => rate(2),
+      Digit3: () => rate(3),
+      KeyW: () => rate(3),
+      KeyK: () => rate(3),
+      Digit4: () => rate(4),
+      KeyD: () => rate(4),
+      KeyL: () => rate(4),
+      KeyF: () => promptForFocus(),
+      KeyR: () => {
+        if (state.phase !== "deleted") return;
+        flashChoice("restore");
+        return doRestore();
+      },
+      Digit5: () => chooseDelete(),
+      KeyT: () => chooseDelete(),
+      KeyM: () => chooseDelete(),
       Escape: () => closeDialog(),
     };
     function keyAction(k) {
@@ -6845,12 +7218,12 @@ ${state.errorDetails}`);
         return false;
       };
       const width = video.duration / buckets.length;
-      buckets.forEach((rate, i) => {
+      buckets.forEach((rate2, i) => {
         const cell = document.createElement("div");
         const mid = i * width + width / 2;
         const seen =
           seenAt(i * width) || seenAt(mid) || seenAt(Math.min(video.duration, (i + 1) * width));
-        cell.style.cssText = `flex:1;background:${rateColor(rate, seen ? (marked > 0 ? 0.92 : 0.3) : 0.1)}`;
+        cell.style.cssText = `flex:1;background:${rateColor(rate2, seen ? (marked > 0 ? 0.92 : 0.3) : 0.1)}`;
         bar.appendChild(cell);
       });
       if (marked > 0) {
@@ -7095,7 +7468,12 @@ ${state.errorDetails}`);
               newHlc,
             );
             try {
-              const dueCards = cardStorage.getDueCards(2, location.origin, reviewOrder());
+              const dueCards = cardStorage.getDueCards(
+                2,
+                location.origin,
+                reviewOrder(),
+                readFocus(),
+              );
               const normalizedCurrent = normalizeUrl(location.href);
               const nextCard = dueCards.find((c) => c.url !== url && c.url !== normalizedCurrent);
               prefetchedNextUrl = nextCard?.url ?? null;
@@ -7296,7 +7674,7 @@ ${state.errorDetails}`);
     async function prefetchNextCachedCard() {
       if (!offlineReady) return;
       try {
-        const dueCards = cardStorage.getDueCards(2, location.origin, reviewOrder());
+        const dueCards = cardStorage.getDueCards(2, location.origin, reviewOrder(), readFocus());
         const normalizedCurrent = normalizeUrl(location.href);
         const nextCard = dueCards.find((c) => c.url !== normalizedCurrent);
         if (nextCard) {
