@@ -34,7 +34,7 @@ import {
   tokenInfo,
   missingScope,
   missingToolScope,
-  TOOLS,
+  CLIENT_TOOLS,
   inputJsonSchema,
   parseArgs,
   toolError,
@@ -88,7 +88,7 @@ export function buildServer(c, token, _initialScopes) {
     try {
       const identity = await tokenInfo(c, token);
       return {
-        tools: toolsFor(identity.scopes).map((t) => ({
+        tools: toolsFor(identity.scopes, CLIENT_TOOLS).map((t) => ({
           name: t.name,
           title: t.title,
           description: `${t.description} ${UNTRUSTED_NOTE}`,
@@ -104,7 +104,7 @@ export function buildServer(c, token, _initialScopes) {
     }
   });
   server.server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
-    const t = TOOLS.find((tool) => tool.name === params.name);
+    const t = CLIENT_TOOLS.find((tool) => tool.name === params.name);
     if (!t) throw new McpError(-32602, "Unknown tool");
     try {
       const identity = await tokenInfo(c, token);
@@ -151,7 +151,7 @@ export async function serveMcp(c) {
     await server.connect(new StdioServerTransport());
   }
   c.deps.err(
-    `lianki mcp: serving ${toolsFor(scopes).length} tools for ${c.site} on stdio (${scopes.join(", ") || "no permissions"})`,
+    `lianki mcp: serving ${toolsFor(scopes, CLIENT_TOOLS).length} tools for ${c.site} on stdio (${scopes.join(", ") || "no permissions"})`,
   );
   await closed;
 }

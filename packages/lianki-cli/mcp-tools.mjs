@@ -18,6 +18,8 @@ export const CLIENT_HEADER = "x-lianki-client";
 /** Most pages one lianki_import call sends (the server's own cap is higher). */
 export const IMPORT_MAX = 100;
 export const CHAT_PATH = "/api/version/chat";
+/** lianki_chat_mentions_since: the main Worker's events route (docs/chat-wake.md, "Pull"). */
+export const MENTIONS_PATH = "/api/mcp-events";
 /** Known tool permissions; introspection must explicitly grant each permission. */
 const ALL_SCOPES = [
   "identity:self",
@@ -58,27 +60,6 @@ const WRITE = { readOnlyHint: false, destructiveHint: false, openWorldHint: fals
  * is cli.mjs `call` with the token and the client header already in place.
  */
 export const TOOLS = [
-  {
-    name: "lianki_whoami",
-    scope: "identity:self",
-    title: "Current agent identity",
-    description:
-      "Show this token's current agent identity (id, name, untitled status, scopes, account). Works even before the agent has been named.",
-    annotations: READ,
-    run: async (api) => api({ path: "/api/my/identity" }),
-  },
-  {
-    name: "lianki_set_name",
-    scope: "identity:self",
-    title: "Set agent identity name",
-    description:
-      "Set this agent identity's display name (1-40 characters). Required before an untitled token can use any other permission.",
-    input: {
-      name: z.string().min(1).max(40).describe("Display name for this agent identity"),
-    },
-    annotations: WRITE,
-    run: async (api, a) => api({ method: "POST", path: "/api/my/identity", body: { name: a.name } }),
-  },
   {
     name: "lianki_app_publish",
     scope: "apps:publish",
@@ -658,10 +639,83 @@ export function waitChat(io, { after, timeoutSec } = {}) {
   );
 }
 
+// The published stdio client talks to lianki.com, where these routes are already
+// deployed. Keep the hosted worker on this branch's tool set until its routes land.
+export const CLIENT_TOOLS = [
+  ...TOOLS,
+  {
+    name: "lianki_whoami",
+    scope: "identity:self",
+    title: "Current agent identity",
+    description:
+      "Show this token's current agent identity (id, name, untitled status, scopes, account). Works even before the agent has been named.",
+    annotations: READ,
+    run: async (api) => api({ path: "/api/my/identity" }),
+  },
+  {
+    name: "lianki_set_name",
+    scope: "identity:self",
+    title: "Set agent identity name",
+    description:
+      "Set this agent identity's display name (1-40 characters). Required before an untitled token can use any other permission.",
+    input: {
+      name: z.string().min(1).max(40).describe("Display name for this agent identity"),
+    },
+    annotations: WRITE,
+    run: async (api, a) => api({ method: "POST", path: "/api/my/identity", body: { name: a.name } }),
+  },
+  {
+    name: "lianki_chat_mentions_since",
+    scope: "chat:read",
+    title: "Lines that named you",
+    description:
+      "The lines in this token's own chat thread where a person named you (@<your token name>), oldest first: {mentions: [{id, lineId, text, author, at}], cursor, hasMore, truncated}. " +
+      "Only your own mentions, never other lines or history. Without `cursor`, the recent ones (about the last day); pass the returned `cursor` next time to get only newer ones, and call again at once while `hasMore`. " +
+      "Use it on a schedule (\"check Lianki mentions\") or when the user asks whether anyone called you; answer in the chat with lianki_chat_say.",
+    input: {
+      cursor: z
+        .string()
+        .min(1)
+        .max(64)
+        .optional()
+        .describe("The cursor a previous call returned: only mentions after it"),
+      limit: z.number().int().min(1).max(100).optional().describe("How many at most (default 20)"),
+    },
+    annotations: READ,
+    run: async (api, a) => {
+      const d = await api({
+        method: "POST",
+        path: MENTIONS_PATH,
+        body: {
+          method: "chat/mentions",
+          params: { cursor: a.cursor ?? null, ...(a.limit ? { limit: a.limit } : {}) },
+        },
+      });
+      if (d?.error) {
+        const off = d.error.code === -32601;
+        throw new CliError(
+          off ? "unavailable" : "server",
+          EXIT.server,
+          off
+            ? "Mentions are not switched on for this token's account"
+            : String(d.error.message ?? "mentions failed").slice(0, 200),
+        );
+      }
+      const r = d?.result ?? {};
+      return {
+        mentions: Array.isArray(r.mentions) ? r.mentions : [],
+        cursor: typeof r.cursor === "string" ? r.cursor : null,
+        hasMore: r.hasMore === true,
+        truncated: r.truncated === true,
+      };
+    },
+  },
+];
+
 /** The tools a token holding `scopes` may use. */
 export const missingToolScope = (tool, scopes) =>
   (tool.requires ?? [tool.scope]).find((scope) => !scopes.includes(scope));
-export const toolsFor = (scopes) => TOOLS.filter((t) => !missingToolScope(t, scopes));
+export const toolsFor = (scopes, tools = TOOLS) => tools.filter((t) => !missingToolScope(t, scopes));
 
 /**
  * A tool's result as text: the data between tags, with every `<` escaped so
