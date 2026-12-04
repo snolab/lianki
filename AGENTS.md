@@ -39,7 +39,7 @@ released to `prod` once a day, docs/shipping.md "Daily release"). Repo: `snolab/
   (`git fetch origin prod:refs/remotes/origin/prod`) and build on the newest
   `origin/prod` **and** on the commit live now (`<html data-build>`), so you
   never drop someone else's change; check both with `git merge-base
-  --is-ancestor`. One deploy at a time, the Full QA hold and the hard gates
+--is-ancestor`. One deploy at a time, the Full QA hold and the hard gates
   (auth, secrets, production migrations need the owner's approval) still apply.
 - **Never say "can't".** Never tell the owner something can't be done. Even
   when it truly can't be done as asked, give the most likely, closest
@@ -79,6 +79,15 @@ expiry) and it is handed to that lane as `LIANKI_TOKEN`; then `lianki chat
 say|ask|read|listen` (or `lianki-dev say/ask/listen`, which uses it when set)
 posts as 【lane】 in the owner's thread only. A token never evals, pairs or
 answers a card; eval stays on the grant path (`eval.ts`, `lianki-dev serve`).
+
+**Wait on GitHub with events, not polling.** When you are waiting for a PR to
+merge or close, or for a PR/issue to be opened, run `lianki-dev subscribe`
+under Monitor instead of looping `gh pr view`/`gh pr checks`:
+`lianki-dev subscribe pull_request.merged pull_request.closed --pr <N> --once`.
+It reads the owner's hub (webhooks.snomiao.dev, snomiao/infra), which keeps
+only PR and issue lifecycle events — for CI checks keep `gh pr checks --watch`.
+It needs `STREAM_KEY` (`~/.config/infra/webhooks.env` or
+`WEBHOOKS_STREAM_KEY`); without it, exit 2 — fall back to polling.
 
 ## Where requests actually go (cut over 2026-10-06)
 

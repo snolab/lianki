@@ -23,6 +23,7 @@ JSON envelope, so an agent reads both the same way.
 | `serve`       | `eval.ts serve`                                                                                                                                                | saved eval grant, network    |
 | `ui`          | `eval.ts ui fullscreen on\|off`: `ui fullscreen --on\|--off` opens his chat's menu, pulses the Full screen row (0.6 s), then flips it and closes the menu      | saved grant, network         |
 | `progress`    | progress.ts's modules (with `--eta`); a lane token holding `progress` stands in for a progress token                                                           | progress token, network      |
+| `subscribe`   | GitHub PR/issue events from webhooks.snomiao.dev (`gh-events.ts`), one line each; `--once`, `--pr N`, `--json`; run under Monitor                              | stream key, network          |
 | `whoami`      | lane, checkout, hub, grant/token found                                                                                                                         | nothing                      |
 | `doctor`      | one line per missing piece                                                                                                                                     | nothing (checks the network) |
 
