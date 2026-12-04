@@ -1,4 +1,5 @@
 import { t, type DeclarationContent } from "intlayer";
+import { describeKeys } from "@/lib/i18n-context";
 
 /**
  * Headings for `/troubleshooting`.
@@ -85,7 +86,120 @@ const troubleshootingPageContent = {
       mr: "ही तपासणी या ब्राउझरमध्येच चालते. काहीही पाठवले जात नाही — शेअर करायचे असल्यास अहवाल स्वतः कॉपी करा.",
       ko: "이 검사는 이 브라우저에서 실행됩니다. 아무것도 전송되지 않으니, 공유하려면 보고서를 직접 복사하세요.",
     }),
+    runAgain: t({
+      en: "Run checks again",
+      zh: "重新检查",
+      hi: "फिर से जाँचें",
+      es: "Volver a comprobar",
+      fr: "Relancer les vérifications",
+      ar: "أعد الفحص",
+      bn: "আবার পরীক্ষা করুন",
+      pt: "Verificar novamente",
+      ru: "Проверить снова",
+      ur: "دوبارہ جانچیں",
+      id: "Periksa lagi",
+      de: "Erneut prüfen",
+      ja: "もう一度チェック",
+      sw: "Kagua tena",
+      mr: "पुन्हा तपासा",
+      ko: "다시 검사",
+    }),
+    copyReport: t({
+      en: "Copy report",
+      zh: "复制报告",
+      hi: "रिपोर्ट कॉपी करें",
+      es: "Copiar informe",
+      fr: "Copier le rapport",
+      ar: "انسخ التقرير",
+      bn: "রিপোর্ট কপি করুন",
+      pt: "Copiar relatório",
+      ru: "Скопировать отчёт",
+      ur: "رپورٹ کاپی کریں",
+      id: "Salin laporan",
+      de: "Bericht kopieren",
+      ja: "レポートをコピー",
+      sw: "Nakili ripoti",
+      mr: "अहवाल कॉपी करा",
+      ko: "보고서 복사",
+    }),
+    copied: t({
+      en: "Copied",
+      zh: "已复制",
+      hi: "कॉपी हो गया",
+      es: "Copiado",
+      fr: "Copié",
+      ar: "تم النسخ",
+      bn: "কপি হয়েছে",
+      pt: "Copiado",
+      ru: "Скопировано",
+      ur: "کاپی ہو گیا",
+      id: "Tersalin",
+      de: "Kopiert",
+      ja: "コピーしました",
+      sw: "Imenakiliwa",
+      mr: "कॉपी झाले",
+      ko: "복사됨",
+    }),
+    running: t({
+      en: "Running checks…",
+      zh: "正在检查…",
+      hi: "जाँच चल रही है…",
+      es: "Comprobando…",
+      fr: "Vérification en cours…",
+      ar: "جارٍ الفحص…",
+      bn: "পরীক্ষা চলছে…",
+      pt: "Verificando…",
+      ru: "Идёт проверка…",
+      ur: "جانچ جاری ہے…",
+      id: "Sedang memeriksa…",
+      de: "Prüfung läuft…",
+      ja: "チェック中…",
+      sw: "Inakagua…",
+      mr: "तपासणी सुरू आहे…",
+      ko: "검사 중…",
+    }),
+    reportSummary: t({
+      en: "Report text (paste this into a bug report)",
+      zh: "报告文本（粘贴到问题反馈中）",
+      hi: "रिपोर्ट का पाठ (इसे बग रिपोर्ट में चिपकाएँ)",
+      es: "Texto del informe (pégalo en un informe de error)",
+      fr: "Texte du rapport (à coller dans un signalement de bug)",
+      ar: "نص التقرير (الصقه في بلاغ الخطأ)",
+      bn: "রিপোর্টের লেখা (এটি বাগ রিপোর্টে পেস্ট করুন)",
+      pt: "Texto do relatório (cole em um relato de bug)",
+      ru: "Текст отчёта (вставьте его в сообщение об ошибке)",
+      ur: "رپورٹ کا متن (اسے بگ رپورٹ میں چسپاں کریں)",
+      id: "Teks laporan (tempel ke laporan bug)",
+      de: "Berichtstext (in einen Fehlerbericht einfügen)",
+      ja: "レポート本文（不具合報告に貼り付けてください）",
+      sw: "Maandishi ya ripoti (bandika kwenye ripoti ya hitilafu)",
+      mr: "अहवालाचा मजकूर (बग अहवालात पेस्ट करा)",
+      ko: "보고서 내용 (버그 신고에 붙여 넣으세요)",
+    }),
   },
 } satisfies DeclarationContent;
 
-export default troubleshootingPageContent;
+const context: Record<keyof typeof troubleshootingPageContent.content, string> = {
+  metadata:
+    "Search-result title and description of /troubleshooting, the page that checks whether the Lianki userscript (a browser add-on script) is installed, running, current and syncing.",
+  heading: "Main heading of /troubleshooting. One or two words.",
+  intro:
+    "One line under the /troubleshooting heading: the checks run only in this browser, nothing is uploaded, and the user can copy the report to share it.",
+  runAgain: "Button on /troubleshooting that runs all the checks again. Short imperative.",
+  copyReport:
+    "Button on /troubleshooting that copies the plain-text diagnostic report to the clipboard. Short imperative.",
+  copied: "Replaces the copyReport button text for a moment after the report was copied. One word.",
+  running:
+    "Shown on /troubleshooting while the checks are still running. Short; keep the ellipsis.",
+  reportSummary:
+    "Label of the collapsible section at the bottom of /troubleshooting holding the plain-text report; tells the user to paste it into a bug report. Keep the parenthesis.",
+};
+
+export default {
+  ...troubleshootingPageContent,
+  title: "/troubleshooting — userscript health checks",
+  description: describeKeys(
+    "The /troubleshooting page: checks, run in the visitor's own browser, of whether the Lianki userscript is installed, running, up to date and syncing. The check rows and the pasteable report stay English on purpose (they go into bug reports); only the page chrome is translated. Plain, calm wording.",
+    context,
+  ),
+} satisfies DeclarationContent;

@@ -73,37 +73,37 @@ export function isDevBuild(version: string): boolean {
 }
 
 /** The headline: what is actually wrong, in one sentence. */
-export function verdict(r: Readings): { state: CheckState; message: string } {
+export function verdict(r: Readings): { state: CheckState; summary: string } {
   if (!r.buttonPresent && !r.status) {
     return {
       state: "bad",
-      message:
+      summary:
         "The userscript is not running on this page. Either it is not installed, or it is disabled in your userscript manager.",
     };
   }
   if (!r.buttonPresent && r.status) {
     return {
       state: "warn",
-      message:
+      summary:
         "The userscript has run here before but is not running now — most likely disabled, or its dev loader cannot reach its server.",
     };
   }
   if (r.status && compareVersions(r.status.version, r.expectedVersion) < 0) {
     return {
       state: "warn",
-      message: `The userscript is running, but version ${r.status.version} is older than ${r.expectedVersion}. Check for updates in your userscript manager.`,
+      summary: `The userscript is running, but version ${r.status.version} is older than ${r.expectedVersion}. Check for updates in your userscript manager.`,
     };
   }
   if (!r.signedIn) {
     return {
       state: "warn",
-      message:
+      summary:
         "The userscript is running and up to date. You are signed out, so cards stay in this browser and do not sync.",
     };
   }
   return {
     state: "ok",
-    message: "Everything checks out: the userscript is running, current, and syncing.",
+    summary: "Everything checks out: the userscript is running, current, and syncing.",
   };
 }
 
@@ -216,6 +216,6 @@ export function formatReport(r: Readings, checks: Check[], ua: string, when = ne
     ...checks.map((c) => `${c.state.toUpperCase().padEnd(7)} ${c.label}: ${c.value}`),
   ];
   const v = verdict(r);
-  lines.push("", `verdict: ${v.message}`);
+  lines.push("", `verdict: ${v.summary}`);
   return lines.join("\n");
 }

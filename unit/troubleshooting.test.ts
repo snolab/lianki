@@ -50,7 +50,7 @@ describe("the verdict", () => {
   test("not installed: no button and no status ever written", () => {
     const v = verdict({ ...base, buttonPresent: false, status: null });
     expect(v.state).toBe("bad");
-    expect(v.message).toMatch(/not installed|disabled/i);
+    expect(v.summary).toMatch(/not installed|disabled/i);
   });
 
   test("disabled: it ran here before but is not running now", () => {
@@ -58,7 +58,7 @@ describe("the verdict", () => {
     // is a status key from a previous run with no button today.
     const v = verdict({ ...base, buttonPresent: false });
     expect(v.state).toBe("warn");
-    expect(v.message).toMatch(/disabled|dev loader/i);
+    expect(v.summary).toMatch(/disabled|dev loader/i);
   });
 
   test("outdated: running, but older than the site expects", () => {
@@ -68,7 +68,7 @@ describe("the verdict", () => {
       expectedVersion: "2.24.18",
     });
     expect(v.state).toBe("warn");
-    expect(v.message).toMatch(/2\.24\.15.*2\.24\.18/);
+    expect(v.summary).toMatch(/2\.24\.15.*2\.24\.18/);
   });
 
   test("a dev build is never reported as outdated", () => {
@@ -83,7 +83,7 @@ describe("the verdict", () => {
   test("signed out is called out, since cards then stay local", () => {
     const v = verdict({ ...base, signedIn: false });
     expect(v.state).toBe("warn");
-    expect(v.message).toMatch(/signed out|do not sync/i);
+    expect(v.summary).toMatch(/signed out|do not sync/i);
   });
 
   test("all good says so plainly", () => {

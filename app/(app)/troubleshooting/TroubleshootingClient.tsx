@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useIntlayer } from "next-intlayer";
 import { readLocalStore, readUserscriptStatus } from "@/app/lib/localStore";
 import { LIANKI_USERSCRIPT_VERSION } from "@/lib/userscript-version";
 import {
@@ -37,6 +38,7 @@ export default function TroubleshootingClient({ isLoggedIn }: { isLoggedIn: bool
   const [readings, setReadings] = useState<Readings | null>(null);
   const [checks, setChecks] = useState<Check[]>([]);
   const [copied, setCopied] = useState(false);
+  const tr = useIntlayer("troubleshooting-page");
 
   const run = useCallback(async () => {
     setCopied(false);
@@ -111,7 +113,7 @@ export default function TroubleshootingClient({ isLoggedIn }: { isLoggedIn: bool
           onClick={() => void run()}
           className="rounded-md border border-gray-300 px-3 py-1.5 text-sm font-medium hover:bg-gray-50 dark:border-gray-600 dark:hover:bg-gray-800"
         >
-          Run checks again
+          {tr.runAgain.value}
         </button>
         {readings && (
           <button
@@ -119,12 +121,12 @@ export default function TroubleshootingClient({ isLoggedIn }: { isLoggedIn: bool
             onClick={() => void copyReport()}
             className="rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700"
           >
-            {copied ? "Copied" : "Copy report"}
+            {copied ? tr.copied.value : tr.copyReport.value}
           </button>
         )}
       </div>
 
-      {!readings && <p className="text-sm text-gray-500 dark:text-gray-400">Running checks…</p>}
+      {!readings && <p className="text-sm text-gray-500 dark:text-gray-400">{tr.running.value}</p>}
 
       {v && (
         <div
@@ -136,7 +138,7 @@ export default function TroubleshootingClient({ isLoggedIn }: { isLoggedIn: bool
                 : "bg-amber-50 text-amber-900 dark:bg-amber-950 dark:text-amber-100"
           }`}
         >
-          {v.message}
+          {v.summary}
         </div>
       )}
 
@@ -161,7 +163,7 @@ export default function TroubleshootingClient({ isLoggedIn }: { isLoggedIn: bool
       {readings && (
         <details className="mt-8">
           <summary className="cursor-pointer text-sm text-gray-600 dark:text-gray-400">
-            Report text (paste this into a bug report)
+            {tr.reportSummary.value}
           </summary>
           <pre
             id="lk-report"
