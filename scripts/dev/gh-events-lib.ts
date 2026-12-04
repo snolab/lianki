@@ -16,6 +16,8 @@
  *   500 means the same thing.
  * - replay and push are filtered per client, so seqs skip; `last` can be above
  *   the newest event this client sees, and `last < since` means a reset hub.
+ * - hello's `first` is the oldest seq the hub still keeps: `since < first - 1`
+ *   is a real gap (events dropped before this client read them).
  */
 
 /** Hub events: the classic kinds plus what the 2026-12 hub added. */
@@ -232,6 +234,8 @@ export type StreamState = {
   live: boolean;
   /** Whether the hub sends `more` (the 2026-12 hub); null until the first hello. */
   newHub: boolean | null;
+  /** The `since` this connection asked with; null when it asked for no replay. */
+  asked: number | null;
 };
 
 export const initialState = (since?: number): StreamState => ({
@@ -239,10 +243,12 @@ export const initialState = (since?: number): StreamState => ({
   replayed: 0,
   live: false,
   newHub: null,
+  asked: null,
 });
 
 /** The first frame: no replay when there is no cursor yet. */
 export function helloFrame(st: StreamState, key: string | undefined): string {
+  st.asked = st.cursor;
   const since = st.cursor ?? Number.MAX_SAFE_INTEGER;
   return JSON.stringify(key ? { since, all: true, auth: key } : { since, all: true });
 }
@@ -250,13 +256,23 @@ export function helloFrame(st: StreamState, key: string | undefined): string {
 export type Step =
   | { do: "emit"; seq: number; event: HubEvent }
   | { do: "skip" }
-  | { do: "next-page" } // reconnect now from the cursor: the replay was cut at a page
-  | { do: "live"; last: number; reset: boolean };
+  | { do: "next-page"; gap?: Gap } // reconnect now from the cursor: the replay was cut at a page
+  | { do: "live"; last: number; reset: boolean; gap?: Gap };
+
+/** Events after `since` the hub no longer keeps: seqs from..to were dropped. */
+export type Gap = { from: number; to: number };
 
 /** Feed one parsed frame; returns what the socket should do. Mutates `st`. */
 export function onFrame(
   st: StreamState,
-  f: { type?: string; seq?: number; last?: number; more?: boolean; event?: HubEvent },
+  f: {
+    type?: string;
+    seq?: number;
+    last?: number;
+    first?: number;
+    more?: boolean;
+    event?: HubEvent;
+  },
 ): Step {
   if (f.type === "event" && typeof f.seq === "number" && f.event) {
     if (!st.live) st.replayed++;
@@ -266,14 +282,20 @@ export function onFrame(
   }
   if (f.type === "hello" && typeof f.last === "number") {
     st.newHub = typeof f.more === "boolean";
+    // `first` is the oldest seq the hub keeps. hello comes after the replay, so
+    // compare it with the `since` this connection asked with, not the cursor.
+    const gap =
+      st.asked !== null && typeof f.first === "number" && f.first > 0 && st.asked < f.first - 1
+        ? { from: st.asked + 1, to: f.first - 1 }
+        : undefined;
     const more = st.newHub ? !!f.more : st.replayed >= REPLAY_PAGE;
-    if (more) return { do: "next-page" };
+    if (more) return gap ? { do: "next-page", gap } : { do: "next-page" };
     st.live = true;
     // The hub is behind the cursor: its log was reset. Start at its newest,
     // not at 0, so history is not re-delivered as new.
     const reset = st.cursor !== null && f.last < st.cursor;
     st.cursor = st.cursor === null || reset ? f.last : Math.max(st.cursor, f.last);
-    return { do: "live", last: f.last, reset };
+    return gap ? { do: "live", last: f.last, reset, gap } : { do: "live", last: f.last, reset };
   }
   return { do: "skip" };
 }

@@ -56,6 +56,7 @@ import {
   storeStats,
 } from "./lib/notesAdmin";
 import { dbBackend, getD1 } from "@/lib/d1";
+import { focusTermRegexes, parseFocus } from "@lianki/core/reviewFocus";
 import { D1FsrsCollection } from "./fsrsNotesD1Collection";
 import { cleanTitle, dropCountSeenChanging } from "@lianki/core/titleClean";
 import { titleRulesForUser } from "@/lib/titles/server";
@@ -113,7 +114,13 @@ function nextDueQuery(req: Request, excludeUrl?: string) {
   const excludeDomains = url.searchParams.get("excludeDomains")?.split(",").filter(Boolean) ?? [];
   // Allow excludeUrl from query param as fallback (used by next-url endpoint)
   const exclude = excludeUrl ?? url.searchParams.get("excludeUrl") ?? undefined;
-  return buildNextDueQuery(excludeDomains, exclude);
+  // Review focus arrives per request because it is per device: the userscript
+  // and the site each keep their own, and neither syncs. Without passing it
+  // through, a cloud-picked next card would ignore a filter the local deck
+  // honours, and the two would disagree card by card.
+  const include = url.searchParams.get("include")?.trim();
+  const focus = include ? parseFocus(JSON.stringify({ query: include, until: null })) : null;
+  return buildNextDueQuery(excludeDomains, exclude, focus ? focusTermRegexes(focus) : undefined);
 }
 
 /**
