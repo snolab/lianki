@@ -67,6 +67,16 @@ say|ask|read|listen` (or `lianki-dev say/ask/listen`, which uses it when set)
 posts as 【lane】 in the owner's thread only. A token never evals, pairs or
 answers a card; eval stays on the grant path (`eval.ts`, `lianki-dev serve`).
 
+**Wait on GitHub with events, not polling.** When you wait for a PR to merge
+or close, a review, or CI, run `lianki-dev subscribe` under Monitor instead
+of looping `gh pr view`/`gh pr checks`:
+`lianki-dev subscribe pull_request.merged pull_request.closed --pr <N> --once`
+(`workflow_run.completed --pr <N> --once` for CI). It reads the owner's hub
+(webhooks.snomiao.dev, snomiao/infra); public repos like this one need no key.
+Until the 2026-12 hub is deployed, it carries only PR/issue lifecycle and
+wants `STREAM_KEY` (exit 2 without it), and CI/review/comment filters warn
+and wait — fall back to `gh pr checks --watch` then.
+
 ## Where requests actually go (cut over 2026-10-06)
 
 **`lianki.com` is served by the `lianki` Cloudflare Worker** — the OpenNext

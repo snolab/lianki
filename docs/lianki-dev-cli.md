@@ -9,23 +9,24 @@ that one is the users' (cards, settings, against the public API).
 `lianki-dev` is the owner's dev tooling and takes that CLI's exit codes and
 JSON envelope, so an agent reads both the same way.
 
-| command       | runs                                                                                                                                                           | needs                        |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
-| `say`         | `eval.ts say`                                                                                                                                                  | saved grant, network         |
-| `voices`      | `eval.ts voices` (`--cloud`: no page)                                                                                                                          | saved eval grant, network    |
-| `ask`         | `eval.ts ask`                                                                                                                                                  | saved grant, network         |
-| `withdraw`    | `eval.ts withdraw <askId>\|--last`: an obsolete ask card greys out, untappable, never read aloud                                                               | saved grant, network         |
-| `edit`        | `eval.ts edit`: polish any of his lines (unrestricted, owner 2026-11-14), `--merge <ids> --text` a run of them into one passage, `--unmerge <id>`, `--summary` | saved grant, network         |
-| `inbox`       | `eval.ts inbox list\|get\|done`                                                                                                                                | saved grant, network         |
-| `listen`      | `eval.ts chat` (one JSON line an event)                                                                                                                        | saved grant, network         |
-| `read`        | `lianki chat read --json`: the latest lines of his thread (a digest's raw lines, by id)                                                                        | the lane's token, network    |
-| `lane-listen` | `lane-listen.ts`: his lines as digests (to the chat lane, and to a lane named in one), to its agent ([lane-listen.md](lane-listen.md), "Digest mode")          | the lane's token, network    |
-| `lanes`       | `lanes-manager.ts`: every agent on Lianki and its repos joins the chat as its own lane (全员入群, [lane-listen.md](lane-listen.md), "Every agent joins")       | `ay`, lane tokens, network   |
-| `serve`       | `eval.ts serve`                                                                                                                                                | saved eval grant, network    |
-| `ui`          | `eval.ts ui fullscreen on\|off`: `ui fullscreen --on\|--off` opens his chat's menu, pulses the Full screen row (0.6 s), then flips it and closes the menu      | saved grant, network         |
-| `progress`    | progress.ts's modules (with `--eta`); a lane token holding `progress` stands in for a progress token                                                           | progress token, network      |
-| `whoami`      | lane, checkout, hub, grant/token found                                                                                                                         | nothing                      |
-| `doctor`      | one line per missing piece                                                                                                                                     | nothing (checks the network) |
+| command       | runs                                                                                                                                                                    | needs                                |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
+| `say`         | `eval.ts say`                                                                                                                                                           | saved grant, network                 |
+| `voices`      | `eval.ts voices` (`--cloud`: no page)                                                                                                                                   | saved eval grant, network            |
+| `ask`         | `eval.ts ask`                                                                                                                                                           | saved grant, network                 |
+| `withdraw`    | `eval.ts withdraw <askId>\|--last`: an obsolete ask card greys out, untappable, never read aloud                                                                        | saved grant, network                 |
+| `edit`        | `eval.ts edit`: polish any of his lines (unrestricted, owner 2026-11-14), `--merge <ids> --text` a run of them into one passage, `--unmerge <id>`, `--summary`          | saved grant, network                 |
+| `inbox`       | `eval.ts inbox list\|get\|done`                                                                                                                                         | saved grant, network                 |
+| `listen`      | `eval.ts chat` (one JSON line an event)                                                                                                                                 | saved grant, network                 |
+| `read`        | `lianki chat read --json`: the latest lines of his thread (a digest's raw lines, by id)                                                                                 | the lane's token, network            |
+| `lane-listen` | `lane-listen.ts`: his lines as digests (to the chat lane, and to a lane named in one), to its agent ([lane-listen.md](lane-listen.md), "Digest mode")                   | the lane's token, network            |
+| `lanes`       | `lanes-manager.ts`: every agent on Lianki and its repos joins the chat as its own lane (全员入群, [lane-listen.md](lane-listen.md), "Every agent joins")                | `ay`, lane tokens, network           |
+| `serve`       | `eval.ts serve`                                                                                                                                                         | saved eval grant, network            |
+| `ui`          | `eval.ts ui fullscreen on\|off`: `ui fullscreen --on\|--off` opens his chat's menu, pulses the Full screen row (0.6 s), then flips it and closes the menu               | saved grant, network                 |
+| `progress`    | progress.ts's modules (with `--eta`); a lane token holding `progress` stands in for a progress token                                                                    | progress token, network              |
+| `subscribe`   | GitHub events from webhooks.snomiao.dev (`gh-events.ts`): PRs, issues, and (2026-12 hub) CI, reviews, comments, pushes; `--once`, `--pr N`, `--json`; run under Monitor | network (key only for private repos) |
+| `whoami`      | lane, checkout, hub, grant/token found                                                                                                                                  | nothing                              |
+| `doctor`      | one line per missing piece                                                                                                                                              | nothing (checks the network)         |
 
 ```bash
 lianki-dev say --as codex "PR #670 is green"        # → 【codex】PR #670 is green
