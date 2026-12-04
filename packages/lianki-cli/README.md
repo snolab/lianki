@@ -452,6 +452,14 @@ defaults. Cloud preparation uses the relay's existing authenticated account
 and credits; the friend thread ID cannot select a different payer. Ordinary
 token owners still cannot read or write a different person's thread.
 
+## Agent identity
+
+When the site gives your assistant a token with `identity:self`, run
+`lianki whoami` to inspect its identity. If it is untitled, use
+`lianki set-name "Study helper"` to name it once. Both commands support
+`--json`. The corresponding local MCP tools are `lianki_whoami` and
+`lianki_set_name`. For an ordinary CLI login, use `lianki auth status`.
+
 ## Changes in 0.5.0
 
 - New: `lianki progress` (report, batch, ack, show, stats, history) and the

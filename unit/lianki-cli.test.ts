@@ -213,6 +213,33 @@ describe("help: progressive disclosure", () => {
   });
 });
 
+describe("agent identity", () => {
+  test("inspects and names the currently authenticated identity", async () => {
+    const h = harness({
+      env,
+      server: {
+        "GET /api/my/identity": () => json({ name: "", untitled: true, scopes: ["identity:self"] }),
+        "POST /api/my/identity": (c) => json({ ok: true, name: c.body.name }),
+      },
+    });
+    const info = await h.run("whoami", "--json");
+    expect(info.code).toBe(0);
+    expect(envelope(info.out).data.untitled).toBe(true);
+    const named = await h.run("set-name", "Study helper", "--json");
+    expect(named.code).toBe(0);
+    expect(envelope(named.out).data.name).toBe("Study helper");
+    expect(h.calls).toMatchObject([
+      { method: "GET", path: "/api/my/identity", auth: `Bearer ${TOKEN}` },
+      {
+        method: "POST",
+        path: "/api/my/identity",
+        auth: `Bearer ${TOKEN}`,
+        body: { name: "Study helper" },
+      },
+    ]);
+  });
+});
+
 describe("cards", () => {
   test("next, due, get, stats: JSON envelope and terse text", async () => {
     const h = harness({ env });

@@ -26,7 +26,9 @@ const json = (b: unknown, status = 200, headers: Record<string, string> = {}) =>
 
 type Seen = { method: string; path: string; query: string; headers: any; body: any };
 
-function setup(opts: { scopes?: string[] | null; server?: Record<string, () => Response> } = {}) {
+function setup(
+  opts: { scopes?: string[] | null; server?: Record<string, (s: Seen) => Response> } = {},
+) {
   const seen: Seen[] = [];
   const err: string[] = [];
   const home = mkdtempSync(join(tmpdir(), "lianki-mcp-"));
@@ -139,6 +141,33 @@ const dataOf = (r: any) => {
 };
 
 describe("lianki mcp: tools follow the token's permissions", () => {
+  test("an identity-only token can inspect and name itself over the local transport", async () => {
+    const h = setup({
+      scopes: ["identity:self"],
+      server: {
+        "GET /api/my/identity": () => json({ untitled: true }),
+        "POST /api/my/identity": (s) => json({ ok: true, name: s.body.name }),
+      },
+    });
+    const client = await h.connect();
+    try {
+      expect((await client.listTools()).tools.map((t) => t.name).sort()).toEqual([
+        "lianki_set_name",
+        "lianki_whoami",
+      ]);
+      expect(dataOf(await client.callTool({ name: "lianki_whoami", arguments: {} }))).toEqual({
+        untitled: true,
+      });
+      expect(
+        dataOf(
+          await client.callTool({ name: "lianki_set_name", arguments: { name: "Study helper" } }),
+        ),
+      ).toEqual({ ok: true, name: "Study helper" });
+    } finally {
+      await h.close();
+    }
+  });
+
   test("study only: card and settings tools, no chat, no delete", async () => {
     const h = setup({ scopes: ["study"] });
     const c = await h.connect();
