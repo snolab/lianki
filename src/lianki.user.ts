@@ -12,7 +12,7 @@
 // @grant       GM_info
 // @grant       unsafeWindow
 // @grant       GM_registerMenuCommand
-// @version     2.24.35
+// @version     2.24.36
 // @author      lianki.com
 // @description LiCards by Lianki: turn any web page into a spaced-repetition card and review it right on the page (Alt+F). Offline-first with IndexedDB sync. Press , or . (or media keys) to control video speed with difficulty markers.
 // @description:zh    链卡（Lianki）：把任意网页变成间隔重复卡片，直接在网页上复习（Alt+F）。离线优先，IndexedDB 同步。按 , 或 .（或媒体键）调节视频速度，并标记难度。
@@ -55,6 +55,8 @@ import {
   parseFocus,
   serializeFocus,
   focusMatches,
+  FOCUS_INBOX_KEY,
+  parseFocusInbox,
 } from "@lianki/core/reviewFocus";
 import { heatmapBuckets, rateColor, videoDifficulty } from "@lianki/core/difficulty";
 import { dueWindow, isProvablyDeleted } from "@lianki/core/duePrune";
@@ -708,9 +710,8 @@ class GMQueueStorage {
 // ── Review focus ───────────────────────────────────────────────────────────
 // "Only piano cards, on this device, for now." Per-device on purpose: the
 // preferences table syncs everywhere, and a mood is the opposite of that.
-// GM storage is the source of truth here; lianki.com cannot write it, so the
-// site leaves the value in localStorage and this drains it — the same
-// hand-off the purge queue uses for deletions.
+// GM storage is the one source of truth. lianki.com gets a read-only copy and
+// changes it only through an explicit inbox message (@lianki/core/reviewFocus).
 const FOCUS_GM_KEY = "lk:focus";
 
 function readFocus() {
@@ -721,6 +722,7 @@ function readFocus() {
   }
 }
 
+/** Userscript storage only: the panel runs on other people's sites. */
 function writeFocus(focus) {
   try {
     if (focus) GM_setValue(FOCUS_GM_KEY, serializeFocus(focus));
@@ -728,34 +730,23 @@ function writeFocus(focus) {
   } catch (e) {
     console.error("[Lianki] could not store the review focus:", e);
   }
-  try {
-    // Mirror back so lianki.com shows the same state the dialog does.
-    if (focus) localStorage.setItem(FOCUS_GM_KEY, serializeFocus(focus));
-    else localStorage.removeItem(FOCUS_GM_KEY);
-  } catch {
-    // Blocked site data: GM storage already holds it, which is what matters.
-  }
 }
 
-/** Adopt a focus the site set in localStorage, if it is newer than ours. */
+/**
+ * On lianki.com: apply the site's message, if it left one, then publish the
+ * current focus as the site's read-only copy. A missing message changes
+ * nothing, so an empty or stale copy can never clear a focus.
+ */
 function drainFocusInbox() {
-  let fromSite = null;
   try {
-    fromSite = parseFocus(localStorage.getItem(FOCUS_GM_KEY));
+    const msg = parseFocusInbox(localStorage.getItem(FOCUS_INBOX_KEY));
+    localStorage.removeItem(FOCUS_INBOX_KEY);
+    if (msg) writeFocus(msg.focus);
+    const now = readFocus();
+    if (now) localStorage.setItem(FOCUS_GM_KEY, serializeFocus(now));
+    else localStorage.removeItem(FOCUS_GM_KEY);
   } catch {
-    return;
-  }
-  const mine = readFocus();
-  const same =
-    (!fromSite && !mine) ||
-    (fromSite && mine && fromSite.query === mine.query && fromSite.until === mine.until);
-  if (same) return;
-  // The site is the only other writer, so a difference means it set one.
-  try {
-    if (fromSite) GM_setValue(FOCUS_GM_KEY, serializeFocus(fromSite));
-    else GM_deleteValue(FOCUS_GM_KEY);
-  } catch {
-    /* non-fatal */
+    // Blocked site data: GM storage is unchanged, which is what matters.
   }
 }
 
@@ -2694,9 +2685,33 @@ function main() {
     return KEYS[k.code] ?? null;
   }
 
+  /**
+   * The text field a key is typed into, if any. The panel lives in a shadow
+   * root, so at the document `e.target` is only its host: the real element is
+   * the first entry of the composed path.
+   */
+  function typingField(e) {
+    const el = (e.composedPath?.()[0] ?? e.target) || null;
+    if (!el || el.nodeType !== 1) return null;
+    const tag = el.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable
+      ? el
+      : null;
+  }
+
   document.addEventListener(
     "keydown",
     (e) => {
+      // Typing belongs to the field. This listener captures, so it runs before
+      // the field's own: without this, an "a" typed into the focus box (or the
+      // notes) rated the card. Alt+F still toggles the panel; Escape still
+      // closes it, except in the focus box, which uses Escape to cancel itself.
+      const field = typingField(e);
+      if (field) {
+        const toggle = e.altKey && e.code === "KeyF";
+        const close = e.code === "Escape" && !field.hasAttribute("data-lk-focus-input");
+        if (!toggle && !close) return;
+      }
       const action = keyAction(e);
       if (!action) return;
       e.preventDefault();

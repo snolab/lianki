@@ -12,7 +12,7 @@
 // @grant       GM_info
 // @grant       unsafeWindow
 // @grant       GM_registerMenuCommand
-// @version     2.24.35
+// @version     2.24.36
 // @author      lianki.com
 // @description LiCards by Lianki: turn any web page into a spaced-repetition card and review it right on the page (Alt+F). Offline-first with IndexedDB sync. Press , or . (or media keys) to control video speed with difficulty markers.
 // @description:zh    链卡（Lianki）：把任意网页变成间隔重复卡片，直接在网页上复习（Alt+F）。离线优先，IndexedDB 同步。按 , 或 .（或媒体键）调节视频速度，并标记难度。
@@ -1559,6 +1559,7 @@
   }
 
   // packages/core/src/reviewFocus.ts
+  var FOCUS_INBOX_KEY = "lk:focus-inbox";
   var DEFAULT_FOCUS_HOURS = 4;
   function parseFocus(raw, now = Date.now()) {
     if (!raw) return null;
@@ -1604,6 +1605,18 @@
     const n = (w, v) => w.replace("{n}", String(v));
     if (mins < 60) return `${focus.query} · ${n(words.minsLeft, mins)}`;
     return `${focus.query} · ${n(words.hoursLeft, Math.round(mins / 60))}`;
+  }
+  function parseFocusInbox(raw, now = Date.now()) {
+    if (!raw) return null;
+    try {
+      const v = JSON.parse(raw);
+      if (!v || typeof v !== "object" || !("focus" in v)) return null;
+      if (v.focus === null) return { focus: null };
+      const focus = parseFocus(JSON.stringify(v.focus), now);
+      return focus ? { focus } : null;
+    } catch {
+      return null;
+    }
   }
 
   // packages/core/src/difficulty.ts
@@ -5076,26 +5089,15 @@ Sasisha kadi kwa anwani mpya?`,
     } catch (e) {
       console.error("[Lianki] could not store the review focus:", e);
     }
-    try {
-      if (focus) localStorage.setItem(FOCUS_GM_KEY, serializeFocus(focus));
-      else localStorage.removeItem(FOCUS_GM_KEY);
-    } catch {}
   }
   function drainFocusInbox() {
-    let fromSite = null;
     try {
-      fromSite = parseFocus(localStorage.getItem(FOCUS_GM_KEY));
-    } catch {
-      return;
-    }
-    const mine = readFocus();
-    const same =
-      (!fromSite && !mine) ||
-      (fromSite && mine && fromSite.query === mine.query && fromSite.until === mine.until);
-    if (same) return;
-    try {
-      if (fromSite) GM_setValue(FOCUS_GM_KEY, serializeFocus(fromSite));
-      else GM_deleteValue(FOCUS_GM_KEY);
+      const msg = parseFocusInbox(localStorage.getItem(FOCUS_INBOX_KEY));
+      localStorage.removeItem(FOCUS_INBOX_KEY);
+      if (msg) writeFocus(msg.focus);
+      const now = readFocus();
+      if (now) localStorage.setItem(FOCUS_GM_KEY, serializeFocus(now));
+      else localStorage.removeItem(FOCUS_GM_KEY);
     } catch {}
   }
   function drainPurgeQueue(cs) {
@@ -6593,9 +6595,23 @@ ${state.errorDetails}`);
       if (k.altKey || k.ctrlKey || k.metaKey || k.shiftKey) return null;
       return KEYS[k.code] ?? null;
     }
+    function typingField(e) {
+      const el = (e.composedPath?.()[0] ?? e.target) || null;
+      if (!el || el.nodeType !== 1) return null;
+      const tag = el.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable
+        ? el
+        : null;
+    }
     document.addEventListener(
       "keydown",
       (e) => {
+        const field = typingField(e);
+        if (field) {
+          const toggle = e.altKey && e.code === "KeyF";
+          const close = e.code === "Escape" && !field.hasAttribute("data-lk-focus-input");
+          if (!toggle && !close) return;
+        }
         const action = keyAction(e);
         if (!action) return;
         e.preventDefault();

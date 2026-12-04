@@ -3,8 +3,10 @@ import {
   describeFocus,
   escapeForRegex,
   focusMatches,
-  focusRegex,
+  focusTermRegexes,
+  parseFocusInbox,
   MAX_FOCUS_QUERY,
+  MAX_FOCUS_TERMS,
   makeFocus,
   parseFocus,
   serializeFocus,
@@ -103,15 +105,17 @@ describe("the server-side regex agrees with the client", () => {
     ["piano chopin", { url: "https://yt.test/1", title: "Piano: Chopin nocturne" }, true],
     ["piano mozart", { url: "https://yt.test/1", title: "Piano: Chopin nocturne" }, false],
     ["yt.test", { url: "https://yt.test/1", title: "anything" }, true],
+    // Review of #1193: the words split between url and title.
+    ["piano jazz", { url: "https://yt.test/piano", title: "Jazz standards" }, true],
   ];
 
   test("same verdict for every case", () => {
     for (const [q, card, expected] of cases) {
       const f = focus(q);
       expect(focusMatches(f, card)).toBe(expected);
-      // The server applies the regex to url and title together, as the client
-      // concatenates them.
-      expect(focusRegex(f).test(`${card.url} ${card.title}`)).toBe(expected);
+      // The server's rule: every word, each in the url or the title.
+      const server = focusTermRegexes(f).every((re) => re.test(card.url) || re.test(card.title));
+      expect(server).toBe(expected);
     }
   });
 
@@ -120,9 +124,9 @@ describe("the server-side regex agrees with the client", () => {
     expect(escapeForRegex("c++")).toBe("c\\+\\+");
     const f = focus("c++");
     expect(focusMatches(f, { url: "x", title: "learning c++ today" })).toBe(true);
-    expect(() => focusRegex(f)).not.toThrow();
-    expect(focusRegex(f).test("learning c++ today")).toBe(true);
-    expect(focusRegex(f).test("learning rust today")).toBe(false);
+    expect(() => focusTermRegexes(f)).not.toThrow();
+    expect(focusTermRegexes(f)[0]!.test("learning c++ today")).toBe(true);
+    expect(focusTermRegexes(f)[0]!.test("learning rust today")).toBe(false);
   });
 });
 
@@ -135,16 +139,27 @@ describe("describing it", () => {
   });
 });
 
-describe("focusRegex cost", () => {
-  test("is anchored, spans newlines, and stays cheap on a long query that misses", () => {
-    const re = focusRegex({ query: "piano chopin", until: null });
-    expect(re.test("Chopin nocturne — piano")).toBe(true);
-    expect(re.test("line1\nPiano and chopin")).toBe(true);
-    expect(re.test("piano only")).toBe(false);
+describe("what the server gets", () => {
+  test("at most MAX_FOCUS_TERMS plain regexes, the query capped", () => {
     const long = parseFocus(JSON.stringify({ query: `${"a ".repeat(500)}zz`, until: null }));
     expect(long!.query.length).toBeLessThanOrEqual(MAX_FOCUS_QUERY);
-    const t = performance.now();
-    focusRegex(long!).test("b".repeat(5000));
-    expect(performance.now() - t).toBeLessThan(50);
+    expect(focusTermRegexes(long!)).toHaveLength(MAX_FOCUS_TERMS);
+    expect(focusTermRegexes({ query: "Piano", until: null })[0]!.test("PIANO")).toBe(true);
+  });
+});
+
+describe("the site's inbox message", () => {
+  test("set, explicit clear, or nothing at all", () => {
+    expect(parseFocusInbox(null)).toBeNull();
+    expect(parseFocusInbox("{bad")).toBeNull();
+    expect(parseFocusInbox("{}")).toBeNull();
+    expect(parseFocusInbox("null")).toBeNull();
+    expect(parseFocusInbox('{"focus":null}')).toEqual({ focus: null });
+    expect(parseFocusInbox('{"focus":{"query":"piano","until":null}}')).toEqual({
+      focus: { query: "piano", until: null },
+    });
+    // A lapsed or empty focus is no message, not a clear.
+    expect(parseFocusInbox('{"focus":{"query":"piano","until":1}}', 2)).toBeNull();
+    expect(parseFocusInbox('{"focus":{"query":"","until":null}}')).toBeNull();
   });
 });

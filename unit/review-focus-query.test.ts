@@ -6,7 +6,7 @@ import type { D1Like } from "@/lib/d1/types";
 import { FsrsNotesD1Repo } from "@/lib/repos/fsrsNotesD1";
 import { D1FsrsCollection } from "@/app/fsrsNotesD1Collection";
 import { buildNextDueQuery } from "@/app/fsrs-helpers";
-import { focusRegex, type Focus } from "@lianki/core/reviewFocus";
+import { focusMatches, focusTermRegexes, type Focus } from "@lianki/core/reviewFocus";
 import type { FSRSNote } from "@/app/fsrs";
 
 /**
@@ -50,7 +50,7 @@ describe("next due with a focus", () => {
   });
 
   test("returns only a matching card", async () => {
-    const q = buildNextDueQuery([], undefined, focusRegex(focus("piano")));
+    const q = buildNextDueQuery([], undefined, focusTermRegexes(focus("piano")));
     const found = await notes.findOne(q);
     expect(found?.title).toBe("Piano tutorial: Chopin");
   });
@@ -58,29 +58,43 @@ describe("next due with a focus", () => {
   test("matches on the title, which is where 'piano' actually lives", async () => {
     // The youtube url carries no topic at all, so a url-only filter would
     // return nothing and look like "no cards due".
-    const q = buildNextDueQuery([], undefined, focusRegex(focus("chopin")));
+    const q = buildNextDueQuery([], undefined, focusTermRegexes(focus("chopin")));
     expect((await notes.findOne(q))?.url).toContain("v=p1");
   });
 
   test("matches on the url, so a domain works as a filter", async () => {
-    const q = buildNextDueQuery([], undefined, focusRegex(focus("rust-lang")));
+    const q = buildNextDueQuery([], undefined, focusTermRegexes(focus("rust-lang")));
     expect((await notes.findOne(q))?.title).toBe("Ownership");
   });
 
   test("a focus matching nothing returns nothing, rather than everything", async () => {
     // The silent-drop failure mode: an operator applyQuery does not understand
     // disappears, and the filter becomes a no-op.
-    const q = buildNextDueQuery([], undefined, focusRegex(focus("kazoo")));
+    const q = buildNextDueQuery([], undefined, focusTermRegexes(focus("kazoo")));
     expect(await notes.findOne(q)).toBeNull();
   });
 
   test("every term must match, not any", async () => {
     expect(
-      await notes.findOne(buildNextDueQuery([], undefined, focusRegex(focus("piano chopin")))),
+      await notes.findOne(
+        buildNextDueQuery([], undefined, focusTermRegexes(focus("piano chopin"))),
+      ),
     ).not.toBeNull();
     expect(
-      await notes.findOne(buildNextDueQuery([], undefined, focusRegex(focus("piano mozart")))),
+      await notes.findOne(
+        buildNextDueQuery([], undefined, focusTermRegexes(focus("piano mozart"))),
+      ),
     ).toBeNull();
+  });
+
+  test("words split between url and title match on the server as they do locally", async () => {
+    // Review of #1193: "piano" only in the url, "Jazz" only in the title.
+    const card = { url: "https://yt.test/piano-lesson", title: "Jazz standards" };
+    await seed([card]);
+    const f = focus("piano jazz");
+    expect(focusMatches(f, card)).toBe(true);
+    const found = await notes.findOne(buildNextDueQuery([], undefined, focusTermRegexes(f)));
+    expect(found?.url).toBe(card.url);
   });
 
   test("no focus still returns a card", async () => {
@@ -92,7 +106,7 @@ describe("next due with a focus", () => {
     const q = buildNextDueQuery(
       [],
       "https://www.youtube.com/watch?v=p1",
-      focusRegex(focus("piano")),
+      focusTermRegexes(focus("piano")),
     );
     const found = await notes.findOne(q);
     expect(found?.url).toContain("v=p2");
@@ -110,7 +124,7 @@ describe("next due with a focus", () => {
       log: [],
     } as unknown as FSRSNote);
     expect(
-      await notes.findOne(buildNextDueQuery([], undefined, focusRegex(focus("piano")))),
+      await notes.findOne(buildNextDueQuery([], undefined, focusTermRegexes(focus("piano")))),
     ).toBeNull();
   });
 });

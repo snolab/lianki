@@ -5,19 +5,24 @@
  * follows you to every device, and a mood — wanting only piano videos this
  * afternoon — is the opposite of that. So focus lives in two per-device places:
  *
- * - `GM_setValue("lk:focus")` in the userscript, which is what actually picks
- *   cards while you are on youtube.com
- * - `localStorage["lk:focus"]` on lianki.com, so the site can read and set it
+ * - `GM_setValue("lk:focus")` in the userscript: the one source of truth, and
+ *   what actually picks cards while you are on youtube.com
+ * - `localStorage["lk:focus"]` on lianki.com only: a read-only copy the
+ *   userscript publishes there, so the site can show it. Never written on any
+ *   other site — a study query is nobody else's business.
  *
- * The site cannot write GM storage directly, so it writes localStorage and the
- * userscript copies it across next time it runs on lianki.com — the same
- * hand-off `lib/local-purge.ts` already uses for deletions.
+ * The site cannot write GM storage, so to change the focus it leaves an
+ * explicit message in `localStorage["lk:focus-inbox"]` ({"focus": Focus|null}),
+ * which the userscript applies and removes on its next run on lianki.com. Only
+ * a message changes anything: a missing or stale copy never clears a focus.
  *
  * Pure and dependency-free: the userscript, the site and the server all need
  * the same matching rule, and three implementations would drift.
  */
 
 export const FOCUS_KEY = "lk:focus";
+/** Where lianki.com leaves a set or an explicit clear for the userscript. */
+export const FOCUS_INBOX_KEY = "lk:focus-inbox";
 
 export type Focus = {
   /** What to match, as plain text. Matched against url and title. */
@@ -101,12 +106,21 @@ export function focusMatches(
  */
 /** Longest query kept: a focus is a few words, and the server runs it on every due card. */
 export const MAX_FOCUS_QUERY = 200;
+/** At most this many words reach the server's query. */
+export const MAX_FOCUS_TERMS = 8;
 
-export function focusRegex(focus: Focus): RegExp {
-  const terms = focus.query.split(/\s+/).filter(Boolean).map(escapeForRegex);
-  // Anchored: unanchored, a miss retries every lookahead from every position
-  // (terms × length²); from ^ it is terms × length, once.
-  return new RegExp(`^${terms.map((t) => `(?=[\\s\\S]*${t})`).join("")}`, "i");
+/**
+ * The server's form of focusMatches: one escaped, case-insensitive regex per
+ * word. The query requires every word in the url OR the title, word by word —
+ * exactly the local rule, so "piano jazz" with piano in the url and Jazz in the
+ * title is a match on both sides. Plain literals, so each test is linear.
+ */
+export function focusTermRegexes(focus: Focus): RegExp[] {
+  return focus.query
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, MAX_FOCUS_TERMS)
+    .map((t) => new RegExp(escapeForRegex(t), "i"));
 }
 
 /** Short human description, for the dialog chip and the settings row. */
@@ -130,4 +144,24 @@ export function describeFocus(
   const n = (w: string, v: number) => w.replace("{n}", String(v));
   if (mins < 60) return `${focus.query} · ${n(words.minsLeft, mins)}`;
   return `${focus.query} · ${n(words.hoursLeft, Math.round(mins / 60))}`;
+}
+
+/**
+ * A message from the site: `{ focus }` to set it, `{ focus: null }` to clear
+ * it, or null when there is no (readable) message — which changes nothing.
+ */
+export function parseFocusInbox(
+  raw: string | null | undefined,
+  now = Date.now(),
+): { focus: Focus | null } | null {
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw) as { focus?: unknown };
+    if (!v || typeof v !== "object" || !("focus" in v)) return null;
+    if (v.focus === null) return { focus: null };
+    const focus = parseFocus(JSON.stringify(v.focus), now);
+    return focus ? { focus } : null;
+  } catch {
+    return null;
+  }
 }

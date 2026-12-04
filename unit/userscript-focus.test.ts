@@ -25,6 +25,25 @@ describe("scope", () => {
     });
   }
 
+  it("writeFocus touches userscript storage only: the panel runs on other sites", () => {
+    // Review of #1193: it used to mirror into the current website's localStorage.
+    const body = SRC.slice(
+      SRC.indexOf("function writeFocus("),
+      SRC.indexOf("function drainFocusInbox("),
+    );
+    expect(body).toMatch(/GM_setValue/);
+    expect(body).not.toMatch(/localStorage/);
+  });
+
+  it("only an explicit inbox message changes the focus from the site", () => {
+    const body = SRC.slice(
+      SRC.indexOf("function drainFocusInbox("),
+      SRC.indexOf("function drainFocusInbox(") + 1200,
+    );
+    expect(body).toMatch(/parseFocusInbox\(localStorage\.getItem\(FOCUS_INBOX_KEY\)\)/);
+    expect(body).toMatch(/if \(msg\) writeFocus\(msg\.focus\)/);
+  });
+
   it("is drained beside the purge queue, the other site → userscript hand-off", () => {
     expect(SRC).toMatch(/drainPurgeQueue\(cs\);\s*\n(?:\s*\/\/[^\n]*\n)*\s*drainFocusInbox\(\);/);
   });

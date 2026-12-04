@@ -49,11 +49,11 @@ export function buildNextDueQuery(
   excludeDomains: string[],
   excludeUrl?: string,
   /**
-   * Review focus: only cards whose url or title match. Per-device, so it
-   * arrives as a request parameter rather than from stored preferences — see
-   * @lianki/core/reviewFocus for why it is not an account setting.
+   * Review focus: one regex per word, each to be found in the url or the
+   * title (focusTermRegexes). Per-device, so it arrives as a request parameter
+   * rather than from stored preferences — see @lianki/core/reviewFocus.
    */
-  include?: RegExp,
+  include?: RegExp[],
 ) {
   const query: any = {
     "card.due": { $lte: new Date() },
@@ -68,11 +68,14 @@ export function buildNextDueQuery(
       $not: excludeDomainsRegExp(excludeDomains),
     };
   }
-  if (include) {
-    // `$or` across url and title, which both backends must honour: Mongo
-    // natively, and the D1 shim through applyQuery. Matching the title is the
-    // point — "piano" lives there far more often than in a youtube url.
-    query.$or = [{ url: { $regex: include } }, { title: { $regex: include } }];
+  if (include?.length) {
+    // Every word, each in the url or the title — the rule focusMatches applies
+    // locally. Both backends must honour it: Mongo natively, the D1 shim
+    // through applyQuery. Matching the title is the point — "piano" lives
+    // there far more often than in a youtube url.
+    query.$and = include.map((re) => ({
+      $or: [{ url: { $regex: re } }, { title: { $regex: re } }],
+    }));
   }
   return query;
 }
