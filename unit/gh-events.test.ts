@@ -278,6 +278,50 @@ describe("the stream state machine", () => {
     expect(st.cursor).toBe(3);
   });
 
+  test("a cursor older than the hub's oldest kept event is a gap, said once per connection", () => {
+    const st = initialState(10);
+    helloFrame(st, "k"); // asks since 10
+    for (let s = 116; s < 116 + REPLAY_PAGE; s++) onFrame(st, ev(s));
+    expect(onFrame(st, { type: "hello", last: 1115, first: 116, more: true })).toEqual({
+      do: "next-page",
+      gap: { from: 11, to: 115 },
+    });
+    onReconnect(st);
+    helloFrame(st, "k"); // asks since 615: inside what the hub keeps
+    expect(onFrame(st, { type: "hello", last: 1115, first: 116, more: false })).toEqual({
+      do: "live",
+      last: 1115,
+      reset: false,
+    });
+  });
+
+  test("no gap: since right before first, an empty log, or no replay asked", () => {
+    const st = initialState(115);
+    helloFrame(st, undefined);
+    expect(onFrame(st, { type: "hello", last: 200, first: 116, more: false })).not.toHaveProperty(
+      "gap",
+    );
+    const empty = initialState(0);
+    helloFrame(empty, undefined);
+    expect(onFrame(empty, { type: "hello", last: 0, first: 0, more: false })).not.toHaveProperty(
+      "gap",
+    );
+    const fresh = initialState();
+    helloFrame(fresh, undefined);
+    expect(
+      onFrame(fresh, { type: "hello", last: 900, first: 116, more: false }),
+    ).not.toHaveProperty("gap");
+  });
+
+  test("a gap on the live hello", () => {
+    const st = initialState(3);
+    helloFrame(st, undefined);
+    expect(onFrame(st, { type: "hello", last: 50, first: 40, more: false })).toMatchObject({
+      do: "live",
+      gap: { from: 4, to: 39 },
+    });
+  });
+
   test("anything else is ignored", () => {
     const st = initialState();
     expect(onFrame(st, { type: "nope" })).toEqual({ do: "skip" });
@@ -302,7 +346,13 @@ test("backoff doubles to 30 s", () => {
  * `more`; the old hub only fills the page.
  */
 describe("gh-events.ts against a fixture hub", () => {
-  async function hub(opts: { events: number; newHub: boolean; key?: string; keyless?: boolean }) {
+  async function hub(opts: {
+    events: number;
+    newHub: boolean;
+    key?: string;
+    keyless?: boolean;
+    first?: number;
+  }) {
     const frames: { since: number; all?: boolean; auth?: string }[] = [];
     const server = Bun.serve({
       port: 0,
@@ -315,15 +365,16 @@ describe("gh-events.ts against a fixture hub", () => {
           frames.push(f);
           if (f.auth ? f.auth !== opts.key : !opts.keyless) return ws.close(4001, "unauthorized");
           const rows = [];
-          for (let s = f.since + 1; s <= opts.events && rows.length < REPLAY_PAGE; s++)
-            rows.push(s);
+          const first = opts.first ?? 1;
+          const from = Math.max(f.since + 1, first);
+          for (let s = from; s <= opts.events && rows.length < REPLAY_PAGE; s++) rows.push(s);
           for (const s of rows)
             ws.send(JSON.stringify({ type: "event", seq: s, event: pr({ number: s }) }));
           const more = rows.length === REPLAY_PAGE && rows.at(-1)! < opts.events;
           ws.send(
             JSON.stringify(
               opts.newHub
-                ? { type: "hello", last: opts.events, more }
+                ? { type: "hello", last: opts.events, first: opts.first ?? 1, more }
                 : { type: "hello", last: opts.events },
             ),
           );
@@ -392,6 +443,27 @@ describe("gh-events.ts against a fixture hub", () => {
       expect(r.code).toBe(0);
       expect(JSON.parse(r.out)).toMatchObject({ seq: 2, number: 2 });
       expect(frames[0]).toEqual({ since: 0, all: true });
+    } finally {
+      server.stop(true);
+    }
+  }, 30_000);
+
+  test("a cursor the hub no longer covers is reported as missed events", async () => {
+    const { server } = await hub({ events: 20, newHub: true, keyless: true, first: 11 });
+    try {
+      const r = await subscribe(
+        server.port!,
+        {},
+        "--since",
+        "2",
+        "--pr",
+        "99",
+        "--once",
+        "--timeout",
+        "2",
+      );
+      expect(r.code).toBe(124); // nothing matched: it waited past the hello
+      expect(r.err).toContain("events 3..10 are no longer kept by the hub");
     } finally {
       server.stop(true);
     }
