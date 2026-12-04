@@ -86,7 +86,12 @@ function connect(): void {
           : formatLine(step.seq, step.event),
       );
       if (args.once) process.exit(EXIT.ok);
-    } else if (step.do === "next-page") {
+    }
+    if ((step.do === "next-page" || step.do === "live") && step.gap)
+      say(
+        `events ${step.gap.from}..${step.gap.to} are no longer kept by the hub: they were missed`,
+      );
+    if (step.do === "next-page") {
       // The replay stopped at a page: read the rest before going live, so a
       // live event can never move the cursor past events still unread.
       nextPage = true;
