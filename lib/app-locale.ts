@@ -63,6 +63,7 @@ export const APP_ROUTES = [
   "stats",
   // The day's goal, full screen (lib/today/goal.ts).
   "today",
+  "troubleshooting",
   "vibe",
   "words",
   "sites",
