@@ -1,7 +1,18 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import { join } from "path";
-import { LOCAL_DB_TIMEOUT_MS, LocalStoreTimeout, withTimeout } from "@/app/lib/localStore";
+import {
+  GM_COUNT_KEY,
+  LOCAL_DB_TIMEOUT_MS,
+  LocalStoreTimeout,
+  deleteLocalCards,
+  idbLoader,
+  readLocalStore,
+  readUserscriptStatus,
+  wipeLocalStore,
+  withTimeout,
+} from "@/app/lib/localStore";
+import { stubGlobals } from "./support/globals";
 
 /**
  * Why /list could load forever.
@@ -87,6 +98,160 @@ describe("the readers agree on one schema", () => {
 
   test("the open declares blocked handlers, so the stall is at least visible", () => {
     expect(store).toMatch(/blocked\(\)/);
-    expect(store).toMatch(/blocking\(\)/);
+    expect(store).toMatch(/blocking\(/);
+  });
+});
+
+/**
+ * The module against a fake `idb` (review of #1192): a connection that opens
+ * after the deadline must be closed, or it blocks the next upgrade for as long
+ * as the page lives; and a connection asked to make way for an upgrade closes.
+ */
+describe("the local store against a fake IndexedDB", () => {
+  type Store = Map<string, unknown>;
+  const realLoad = idbLoader.load;
+  let restoreGlobals: () => void = () => {};
+
+  function fakeDb(data: Store) {
+    const db = {
+      closed: 0,
+      close() {
+        db.closed++;
+      },
+      transaction() {
+        const store = {
+          getAll: async (range: { lower: string; upper: string }) =>
+            [...data.entries()]
+              .filter(([k]) => k >= range.lower && k <= range.upper)
+              .map(([, v]) => v),
+          get: async (k: string) => data.get(k),
+          getAllKeys: async () => [...data.keys()],
+          delete: async (k: string) => void data.delete(k),
+        };
+        return { objectStore: () => store, done: Promise.resolve() };
+      },
+    };
+    return db;
+  }
+
+  /** openDB that resolves when `release()` is called, and records the hooks it got. */
+  function install(open: (hooks: Record<string, (...a: unknown[]) => void>) => Promise<unknown>) {
+    idbLoader.load = (async () => ({
+      openDB: (_n: string, _v: number, hooks: Record<string, (...a: unknown[]) => void>) =>
+        open(hooks),
+    })) as unknown as typeof idbLoader.load;
+  }
+
+  beforeEach(() => {
+    restoreGlobals = stubGlobals({
+      IDBKeyRange: { bound: (lower: string, upper: string) => ({ lower, upper }) },
+    });
+  });
+  afterEach(() => {
+    idbLoader.load = realLoad;
+    restoreGlobals();
+  });
+
+  const card = (url: string, due: string) => ({ url, card: { due } });
+
+  test("reads cards due-first with the GM count, and closes the connection", async () => {
+    const db = fakeDb(
+      new Map<string, unknown>([
+        ["card:b", card("b", "2026-02-01")],
+        ["card:a", card("a", "2026-01-01")],
+        ["card:x", { url: "x" }], // no card: skipped
+        [GM_COUNT_KEY, 3],
+        ["other", 1],
+      ]),
+    );
+    install(async () => db);
+    const snap = await readLocalStore();
+    expect(snap.cards.map((c) => c.url)).toEqual(["a", "b"]);
+    expect(snap.gmCount).toBe(3);
+    expect(db.closed).toBe(1);
+  });
+
+  test("a missing GM count reads as null", async () => {
+    install(async () => fakeDb(new Map()));
+    expect((await readLocalStore()).gmCount).toBeNull();
+  });
+
+  test("deletes only the urls it holds; wipes cards and the count, nothing else", async () => {
+    const data = new Map<string, unknown>([
+      ["card:a", card("a", "2026-01-01")],
+      ["card:b", card("b", "2026-01-01")],
+      [GM_COUNT_KEY, 2],
+      ["other", 1],
+      [5 as unknown as string, 1], // a non-string key is left alone
+    ]);
+    install(async () => fakeDb(data));
+    expect(await deleteLocalCards([])).toBe(0);
+    expect(await deleteLocalCards(["a", "zzz"])).toBe(1);
+    expect(data.has("card:a")).toBe(false);
+    expect(await wipeLocalStore()).toBe(1);
+    expect([...data.keys()]).toEqual(["other", 5 as unknown as string]);
+  });
+
+  test("an open that succeeds after the deadline is closed, not leaked", async () => {
+    const db = fakeDb(new Map());
+    let release!: () => void;
+    install(() => new Promise((r) => (release = () => r(db))));
+    const restoreTimer = stubGlobals({
+      setTimeout: (fn: () => void) => (fn(), 0) as unknown as ReturnType<typeof setTimeout>,
+    });
+    let error: unknown;
+    try {
+      await readLocalStore().catch((e) => (error = e));
+    } finally {
+      restoreTimer();
+    }
+    expect(error).toBeInstanceOf(LocalStoreTimeout);
+    expect(db.closed).toBe(0);
+    release(); // the blocker went away: the pending open now succeeds…
+    await new Promise((r) => setTimeout(r, 0));
+    expect(db.closed).toBe(1); // …and that connection is closed at once
+  });
+
+  test("blocked warns; blocking closes this connection so the upgrade can proceed", async () => {
+    let hooks: Record<string, (...a: unknown[]) => void> = {};
+    const db = fakeDb(new Map());
+    install(async (h) => {
+      hooks = h;
+      return db;
+    });
+    await readLocalStore();
+    const warn = console.warn;
+    console.warn = () => {};
+    try {
+      hooks.blocked!();
+      const target = { close: () => db.close() };
+      hooks.blocking!(1, 2, { target });
+      const created: string[] = [];
+      hooks.upgrade!({
+        objectStoreNames: { contains: () => false },
+        createObjectStore: (n: string) => created.push(n),
+      });
+      hooks.upgrade!({ objectStoreNames: { contains: () => true }, createObjectStore: () => {} });
+      expect(created).toEqual(["keyval"]);
+    } finally {
+      console.warn = warn;
+    }
+    expect(db.closed).toBe(2); // once after the read, once for the upgrade
+  });
+
+  test("the userscript's status: parsed, absent, or unreadable", () => {
+    const store = new Map<string, string>();
+    const restore = stubGlobals({
+      localStorage: { getItem: (k: string) => store.get(k) ?? null },
+    });
+    try {
+      expect(readUserscriptStatus()).toBeNull();
+      store.set("lk:status", '{"version":"2.24.35","cardCount":1,"dueCount":0,"lastSync":1}');
+      expect(readUserscriptStatus()?.version).toBe("2.24.35");
+      store.set("lk:status", "{not json");
+      expect(readUserscriptStatus()).toBeNull();
+    } finally {
+      restore();
+    }
   });
 });

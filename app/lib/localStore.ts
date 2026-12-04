@@ -69,18 +69,30 @@ export class LocalStoreTimeout extends Error {
   }
 }
 
-/** Reject rather than hang, so a caller can show something. */
+/**
+ * Reject rather than hang, so a caller can show something.
+ *
+ * `onLate` gets a value that arrives after the deadline: nobody awaits it any
+ * more, so a resource in it (an open database connection) must be released
+ * there, or it outlives the page's interest in it and blocks the next upgrade.
+ */
 export function withTimeout<T>(
   work: Promise<T>,
   what: string,
   ms = LOCAL_DB_TIMEOUT_MS,
+  onLate?: (late: T) => void,
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new LocalStoreTimeout(what)), ms);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      reject(new LocalStoreTimeout(what));
+    }, ms);
     work.then(
       (v) => {
         clearTimeout(timer);
-        resolve(v);
+        if (timedOut) onLate?.(v);
+        else resolve(v);
       },
       (e) => {
         clearTimeout(timer);
@@ -103,8 +115,11 @@ export function cardKeyRange(): IDBKeyRange {
   return IDBKeyRange.bound(CARD_KEY_PREFIX, `${CARD_KEY_PREFIX}\uffff`);
 }
 
+/** How `idb` is loaded: a seam so tests can hand in a fake IndexedDB. */
+export const idbLoader = { load: () => import("idb") };
+
 async function openLocalDB() {
-  const { openDB } = await import("idb");
+  const { openDB } = await idbLoader.load();
   return withTimeout(
     openDB(LOCAL_DB_NAME, 1, {
       upgrade(db) {
@@ -115,11 +130,18 @@ async function openLocalDB() {
         // never resolves; the timeout above turns it into an error.
         console.warn("[Lianki] local database open is blocked by another connection");
       },
-      blocking() {
-        console.warn("[Lianki] this tab is blocking another connection's upgrade");
+      blocking(_current, _blocked, event) {
+        // Our reads are short; yield at once rather than hold up the
+        // userscript's (or another tab's) upgrade.
+        console.warn("[Lianki] closing the local database: another connection wants to upgrade it");
+        (event.target as IDBDatabase).close();
       },
     }),
     "opening the local database",
+    LOCAL_DB_TIMEOUT_MS,
+    // The open went through after we gave up on it: close it, or this page
+    // keeps a connection nobody uses and blocks the next upgrade.
+    (late) => late.close(),
   );
 }
 
