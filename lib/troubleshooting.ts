@@ -141,8 +141,9 @@ export function verdict(r: Readings, now = Date.now()): { state: CheckState; sum
   if (!r.signedIn) {
     return {
       state: "warn",
-      summary:
-        "The userscript is running and up to date. You are signed out, so cards stay in this browser and do not sync.",
+      summary: version
+        ? "The userscript is running and up to date. You are signed out, so cards stay in this browser and do not sync."
+        : "The userscript is running, but its version could not be read here. You are signed out, so cards stay in this browser and do not sync.",
     };
   }
   if (r.status && !r.status.lastSync) {
@@ -159,6 +160,7 @@ export function verdict(r: Readings, now = Date.now()): { state: CheckState; sum
     };
   }
   const unread = [
+    !version && "its version",
     !r.status && "its last sync",
     r.localCards === null && "the cards in this browser",
     r.cloudCards === null && "the cards in your account",
@@ -233,7 +235,9 @@ export function buildChecks(r: Readings, now = Date.now()): Check[] {
         label: "Version",
         value: "unknown",
         state: "unknown",
-        hint: "The userscript has never written its status on this site, which means it has not run here.",
+        hint: running
+          ? "The userscript is running but did not report its version on this page."
+          : "The userscript has never written its status on this site, which means it has not run here.",
       });
     checks.push({
       id: "lastSync",

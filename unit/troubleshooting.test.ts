@@ -155,6 +155,42 @@ describe("the verdict", () => {
     expect(v.state).toBe("ok");
   });
 
+  test("a live control with no version or status: running, version unknown, never 'up to date'", () => {
+    const r = {
+      ...base,
+      presence: { running: true, via: "control", version: null },
+      status: null,
+    } as const;
+    const out = verdict({ ...r, signedIn: false });
+    expect(out.state).toBe("warn");
+    expect(out.summary).toMatch(/running, but its version could not be read/);
+    expect(out.summary).not.toMatch(/up to date/);
+    const signedIn = verdict(r);
+    expect(signedIn.state).toBe("unknown");
+    expect(signedIn.summary).toMatch(/its version, its last sync/);
+
+    const checks = buildChecks({ ...r, signedIn: false });
+    expect(checks.find((c) => c.id === "running")?.value).toBe("yes");
+    const version = checks.find((c) => c.id === "version");
+    expect(version?.value).toBe("unknown");
+    expect(version?.state).toBe("unknown");
+    expect(version?.hint).toMatch(/running but did not report its version/);
+    expect(version?.hint).not.toMatch(/has not run here/);
+
+    const text = formatReport({ ...r, signedIn: false }, checks, "ua", new Date());
+    expect(text).toMatch(/Userscript running on this page: yes/);
+    expect(text).toMatch(/Version: unknown/);
+    expect(text).toMatch(
+      /verdict \(warn\): The userscript is running, but its version could not be read/,
+    );
+    expect(text).not.toMatch(/up to date|has not run here/);
+  });
+
+  test("not running and never ran: the version hint says it has not run here", () => {
+    const checks = buildChecks({ ...base, presence: NOT_RUNNING, status: null });
+    expect(checks.find((c) => c.id === "version")?.hint).toMatch(/has not run here/);
+  });
+
   test("never synced is not healthy", () => {
     const v = verdict({ ...base, status: { ...base.status!, lastSync: 0 } });
     expect(v.state).toBe("warn");

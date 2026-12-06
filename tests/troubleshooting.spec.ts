@@ -25,12 +25,21 @@ const runningValue = (page: Page) =>
     .filter({ has: page.getByText(RUNNING_LABEL, { exact: true }) })
     .locator("dd");
 const report = (page: Page) => page.locator("#lk-report").textContent();
-const runAgain = (page: Page) => page.getByRole("button", { name: /run again/i }).click();
+const runAgain = (page: Page) =>
+  page.getByRole("button", { name: "Run checks again", exact: true }).click();
+/** The on-screen headline only: never the collapsed report below it. */
+const headline = (page: Page) => page.locator("[data-lk-verdict]");
+const versionValue = (page: Page) =>
+  page
+    .locator("dl > div")
+    .filter({ has: page.getByText("Version", { exact: true }) })
+    .locator("dd");
 
 test("nothing running: the row and the report say no", async ({ page }) => {
   await page.goto(PAGE);
   await expect(runningValue(page)).toHaveText("no", { timeout: 20_000 });
-  await expect(page.getByText(/not running on this page/i)).toBeVisible();
+  await expect(headline(page)).toContainText(/not running on this page/i);
+  await expect(headline(page)).toHaveAttribute("data-lk-verdict", "bad");
   expect(await report(page)).toContain("seen running: no");
 });
 
@@ -46,6 +55,9 @@ test("first-party: the live version attribute counts as running", async ({ page 
   const text = await report(page);
   expect(text).toContain("seen running: first-party");
   expect(text).not.toContain("checks out"); // signed out here: never healthy
+  await expect(headline(page)).toContainText(/signed out/i);
+  await expect(headline(page)).not.toContainText(/checks out/i);
+  await expect(versionValue(page)).toHaveText("2.24.91");
 });
 
 test("the real userscript's control, unsaved 🔖 then saved 📗", async ({ page }) => {
@@ -79,6 +91,11 @@ test("the real userscript's control, unsaved 🔖 then saved 📗", async ({ pag
   await runAgain(page);
   await expect(runningValue(page)).toHaveText("yes", { timeout: 20_000 });
   expect(await report(page)).toContain("seen running: control");
+  // A control alone reports no version: running, version unknown, never "up to date".
+  await expect(versionValue(page)).toHaveText("unknown");
+  await expect(headline(page)).toContainText(/version could not be read/i);
+  await expect(headline(page)).not.toContainText(/up to date|checks out/i);
+  expect(await report(page)).toMatch(/verdict \(warn\): .*version could not be read/);
 
   // Save this page as a card: the control turns 📗, and is still found.
   await control.dispatchEvent("click");
