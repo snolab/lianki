@@ -12,7 +12,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ONBOARDING_SEEN_INIT } from "../scripts/qa/silent.mjs";
 
 const BASE = process.env.LIANKI_URL || "https://lianki.com";
 const PAGE = `${BASE}/troubleshooting`;
@@ -66,9 +65,6 @@ test("first-party: the live version attribute counts as running", async ({ page 
 });
 
 test("the real userscript's control, unsaved 🔖 then saved 📗", async ({ page }) => {
-  // A returning user: the first-visit "How do you want to start?" dialog would
-  // sit over the page and take the clicks below.
-  await page.addInitScript(ONBOARDING_SEEN_INIT);
   await page.addInitScript((version) => {
     const w = window as any;
     w.__gm = {};
@@ -91,6 +87,10 @@ test("the real userscript's control, unsaved 🔖 then saved 📗", async ({ pag
       );
   }, VERSION);
   await page.goto(PAGE);
+  // A fresh guest gets the first-run "How do you want to start?" dialog, which
+  // sits over the page and takes the clicks below: answer it as a person would.
+  await page.getByRole("button", { name: "Use it on this device", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "How do you want to start?" })).toBeHidden();
   await expect(runningValue(page)).toHaveText(/^(yes|no)$/, { timeout: 20_000 });
   await page.addScriptTag({ content: WRAPPED });
   const control = page.locator("[data-lianki-control]");
