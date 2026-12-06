@@ -20,6 +20,7 @@ import {
   onFrame,
   onReconnect,
   parseSubscribeArgs,
+  selectStreamCredential,
   type SubscribeArgs,
 } from "./gh-events-lib";
 
@@ -38,14 +39,11 @@ if (parsed instanceof Error) {
 }
 const args: SubscribeArgs = parsed;
 
-/** Optional: public repos stream without one. From the env or infra's file; never printed. */
-function streamKey(): string | undefined {
-  if (process.env.WEBHOOKS_STREAM_KEY) return process.env.WEBHOOKS_STREAM_KEY;
+/** Optional: public repos stream without one. Bound to its destination; never printed. */
+const { url, key, canonical } = selectStreamCredential(process.env, () => {
   const file = join(homedir(), ".config", "infra", "webhooks.env");
   return existsSync(file) ? keyFromEnvFile(readFileSync(file, "utf8")) : undefined;
-}
-const key = streamKey();
-const url = process.env.WEBHOOKS_STREAM_URL || "wss://webhooks.snomiao.dev/github/stream";
+});
 const st = initialState(args.since);
 const newKinds = args.filter.events
   .filter(needsNewHub)
@@ -118,7 +116,9 @@ function connect(): void {
         process.exit(EXIT.refused);
       }
       say(
-        "this hub wants a key (its keyless public stream is not on): set WEBHOOKS_STREAM_KEY, or STREAM_KEY in ~/.config/infra/webhooks.env",
+        canonical
+          ? "this hub wants a key (its keyless public stream is not on): set WEBHOOKS_STREAM_KEY, or STREAM_KEY in ~/.config/infra/webhooks.env"
+          : "this hub wants a key: a custom WEBHOOKS_STREAM_URL takes only WEBHOOKS_CUSTOM_STREAM_KEY (the default key stays with webhooks.snomiao.dev)",
       );
       process.exit(EXIT.notReady);
     }
