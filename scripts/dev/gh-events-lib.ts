@@ -412,21 +412,13 @@ export function keyFromEnvFile(text: string): string | undefined {
 /** The owner's hub: the one destination the default stream key is for. */
 export const CANONICAL_STREAM_URL = "wss://webhooks.snomiao.dev/github/stream";
 
-/** Exactly the owner's hub over TLS: scheme, host, default port and path; no userinfo. */
+/**
+ * Exactly the owner's hub, character for character: no query, fragment, empty
+ * "?" or "#", port, userinfo, trailing slash or other spelling. Anything else
+ * is a custom destination.
+ */
 export function isCanonicalStream(url: string): boolean {
-  let u: URL;
-  try {
-    u = new URL(url);
-  } catch {
-    return false;
-  }
-  return (
-    u.protocol === "wss:" &&
-    u.host === "webhooks.snomiao.dev" &&
-    u.pathname === "/github/stream" &&
-    !u.username &&
-    !u.password
-  );
+  return url === CANONICAL_STREAM_URL;
 }
 
 /**

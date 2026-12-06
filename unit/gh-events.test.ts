@@ -350,6 +350,13 @@ describe("the stream key is bound to its destination", () => {
       "wss://webhooks.snomiao.dev.evil.example/github/stream", // look-alike host
       "wss://user:pw@webhooks.snomiao.dev/github/stream", // userinfo
       "wss://127.0.0.1/github/stream",
+      "wss://webhooks.snomiao.dev/github/stream?x=1", // query
+      "wss://webhooks.snomiao.dev/github/stream?", // empty query delimiter
+      "wss://webhooks.snomiao.dev/github/stream#x", // fragment
+      "wss://webhooks.snomiao.dev/github/stream#", // empty fragment delimiter
+      "wss://webhooks.snomiao.dev/github/stream/", // trailing slash
+      "wss://WEBHOOKS.snomiao.dev/github/stream", // another spelling
+      "wss://webhooks.snomiao.dev:443/github/stream", // explicit port
       "not a url",
     ])
       expect(isCanonicalStream(url)).toBe(false);
@@ -372,6 +379,18 @@ describe("the stream key is bound to its destination", () => {
         noFile,
       );
       expect(got).toEqual({ url, key: undefined, canonical: false });
+    }
+  });
+
+  test("the canonical URL with a query or fragment is keyless and never reads the file", () => {
+    for (const suffix of ["?x=1", "?", "#x", "#"]) {
+      const url = CANONICAL_STREAM_URL + suffix;
+      expect(
+        selectStreamCredential(
+          { WEBHOOKS_STREAM_URL: url, WEBHOOKS_STREAM_KEY: INERT_DEFAULT },
+          noFile,
+        ),
+      ).toEqual({ url, key: undefined, canonical: false });
     }
   });
 

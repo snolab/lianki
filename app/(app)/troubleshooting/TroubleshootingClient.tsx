@@ -129,6 +129,8 @@ export default function TroubleshootingClient({ isLoggedIn }: { isLoggedIn: bool
 
       {v && (
         <div
+          role="status"
+          data-lk-verdict={v.state}
           className={`mb-6 rounded-lg p-4 text-sm font-medium ${
             v.state === "ok"
               ? "bg-green-50 text-green-900 dark:bg-green-950 dark:text-green-100"
