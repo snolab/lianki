@@ -21,6 +21,7 @@
 import type { D1Like } from "@/lib/d1/types";
 import {
   EVAL_MAX_DAYS,
+  expiryCapped,
   EXPIRY_DAYS,
   FORBIDDEN_SCOPES,
   MAX_EXPIRY_DAYS,
@@ -168,11 +169,10 @@ export async function tokenApi(req: Request, deps: TokenApiDeps): Promise<Respon
   const expiresAt = parseExpiry(body.expiry, now);
   if (!expiresAt)
     return json({ error: `expiry: pick a duration or a date up to ${MAX_EXPIRY_DAYS} days` }, 400);
-  const capped =
-    Array.isArray(body.scopes) && body.scopes.some((x) => x === "eval" || x === "recordings:read");
-  if (capped && expiresAt.getTime() > now + EVAL_MAX_DAYS * 86_400_000)
+  if (scopes.some(expiryCapped) && expiresAt.getTime() > now + EVAL_MAX_DAYS * 86_400_000)
     return json(
       {
+        code: "expiry-too-long",
         error: `expiry: a token with an owner permission (eval, recordings:read) lasts at most ${EVAL_MAX_DAYS} days`,
       },
       400,
