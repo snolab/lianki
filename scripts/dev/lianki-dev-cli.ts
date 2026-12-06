@@ -5,6 +5,7 @@
  * packages/lianki-cli), and doctor's one-line findings. No I/O here, so it is
  * unit-tested without the network (unit/lianki-dev-cli.test.ts).
  */
+import { SUBSCRIBE_USAGE } from "./gh-events-lib";
 
 /** Exit codes, the same for every subcommand (documented in --help). */
 export const EXIT = {
@@ -56,6 +57,7 @@ export const SUBCOMMANDS = [
   "serve",
   "ui",
   "progress",
+  "subscribe",
   "whoami",
   "doctor",
   "help",
@@ -84,6 +86,7 @@ export const USAGE: Record<Sub | "main", string> = {
   serve     hold an eval session (eval.ts serve)
   ui        change his chat's view, shown as it happens: ui fullscreen --on|--off
   progress  report to the state tree (progress.ts)
+  subscribe GitHub PR/issue events from webhooks.snomiao.dev, one line each (run under Monitor)
   whoami    lane, checkout, hub, which grant and token are present
   doctor    what is missing here, one line each
 
@@ -191,6 +194,7 @@ ${EXITS}`,
   Token: LIANKI_TOKEN, else ~/.config/lianki/lanes/<lane>.token (exit 2 without).
 ${GLOBAL}
 ${EXITS}`,
+  subscribe: SUBSCRIBE_USAGE,
   lanes: `usage: lianki-dev lanes [--once] [--dry-run]
   The lanes manager (scripts/dev/lanes-manager.ts, docs/lane-listen.md "Every
   agent joins"): each agent of \`ay ls --local\` under a repo in lanes.repos

@@ -39,6 +39,22 @@ function urlMatches(url: string | undefined, urlCond: unknown): boolean {
 }
 
 /** Apply the handler's query shapes to an in-memory note list. */
+type OrClauses = Array<Record<string, { $regex?: RegExp }>>;
+
+/** A `$or` of `{ url|title: { $regex } }` clauses; none given passes. */
+function orPasses(n: StoredNote, or: OrClauses | undefined): boolean {
+  if (!Array.isArray(or) || or.length === 0) return true;
+  return or.some((clause) => {
+    for (const [field, cond] of Object.entries(clause)) {
+      const re = cond?.$regex;
+      if (!(re instanceof RegExp)) continue;
+      const value = field === "url" ? n.url : field === "title" ? n.title : undefined;
+      if (typeof value === "string" && re.test(value)) return true;
+    }
+    return false;
+  });
+}
+
 function applyQuery(notes: StoredNote[], query: AnyQuery): StoredNote[] {
   const dueCond = query["card.due"] as { $lte?: Date } | undefined;
   const now = Date.now();
@@ -50,6 +66,14 @@ function applyQuery(notes: StoredNote[], query: AnyQuery): StoredNote[] {
       return false;
     }
     if ("url" in query && !urlMatches(n.url, query.url)) return false;
+    // Review focus (buildNextDueQuery's `include`): `$and` of `$or`s over url
+    // and title. Mongo evaluates them natively; this filter has to be taught
+    // each shape it is given, and the comment on urlMatches applies doubly
+    // here — an unhandled operator is silently dropped, which would make a
+    // focus filter work on Mongo and quietly match everything on D1.
+    const and = query.$and as Array<{ $or?: OrClauses }> | undefined;
+    if (Array.isArray(and) && !and.every((c) => orPasses(n, c.$or))) return false;
+    if (!orPasses(n, query.$or as OrClauses | undefined)) return false;
     return true;
   });
 }

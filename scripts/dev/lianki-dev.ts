@@ -366,6 +366,21 @@ async function main(): Promise<number> {
     else for (const x of findings) console.log(`${x.level.padEnd(7)} ${x.check}: ${x.line}`);
     return code;
   }
+  if (sub === "subscribe") {
+    // Read-only GitHub events from the owner's webhook hub: its own script,
+    // beside this one, so it needs no checkout (scripts/dev/gh-events.ts).
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        join(import.meta.dir, "gh-events.ts"),
+        ...rest,
+        ...(json ? ["--json"] : []),
+      ],
+      { stdin: "inherit", stdout: "inherit", stderr: "inherit" },
+    );
+    for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => child.kill(sig));
+    return await child.exited;
+  }
   const { repo } = findRepo(g);
   if (sub === "progress") return progress(g, rest, repo);
   if (!repo)

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { Window } from "happy-dom";
+import { USERSCRIPT_CONTROL_ATTRIBUTE } from "../lib/userscript-install";
 import { USERSCRIPT_STRINGS } from "../src/userscript-strings";
 
 // Exercise the actual shipped pill initializer, including both its observer
@@ -51,6 +52,7 @@ function mount(bodyPresent: boolean) {
     "addInterval",
     "GM_getValue",
     "GM_registerMenuCommand",
+    "USERSCRIPT_CONTROL_ATTRIBUTE",
     `let videoObserver; ${built.slice(start, end)}; return createUI();`,
   );
   try {
@@ -64,6 +66,7 @@ function mount(bodyPresent: boolean) {
       () => 0,
       (_key: string, fallback: unknown) => fallback,
       undefined,
+      USERSCRIPT_CONTROL_ATTRIBUTE,
     ) as InstanceType<typeof win.HTMLElement>;
     return {
       win,
@@ -113,5 +116,16 @@ test("keeps the existing body mount and media updates when body is already prese
     expect(r.container.querySelector("button")!.style.display).toBe("none");
   } finally {
     r.close();
+  }
+});
+
+test("the shipped card control carries its stable marker for /troubleshooting", () => {
+  const ui = mount(true);
+  try {
+    const control = ui.container.querySelector(`[${USERSCRIPT_CONTROL_ATTRIBUTE}]`);
+    expect(control?.tagName).toBe("BUTTON");
+    expect(control?.textContent).toBe("🔖");
+  } finally {
+    ui.close();
   }
 });

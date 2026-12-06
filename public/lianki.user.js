@@ -14,7 +14,7 @@
 // @grant       GM_info
 // @grant       unsafeWindow
 // @grant       GM_registerMenuCommand
-// @version     2.24.89
+// @version     2.24.91
 // @author      lianki.com
 // @description LiCards by Lianki: turn any web page into a spaced-repetition card and review it right on the page (Alt+F). Offline-first with IndexedDB sync. Press , or . (or media keys) to control video speed with difficulty markers.
 // @description:zh    链卡（Lianki）：把任意网页变成间隔重复卡片，直接在网页上复习（Alt+F）。离线优先，IndexedDB 同步。按 , 或 .（或媒体键）调节视频速度，并标记难度。
@@ -1560,6 +1560,67 @@
     return out;
   }
 
+  // packages/core/src/reviewFocus.ts
+  var FOCUS_INBOX_KEY = "lk:focus-inbox";
+  var DEFAULT_FOCUS_HOURS = 4;
+  function parseFocus(raw, now = Date.now()) {
+    if (!raw) return null;
+    try {
+      const v = JSON.parse(raw);
+      const query = typeof v?.query === "string" ? v.query.trim().slice(0, MAX_FOCUS_QUERY) : "";
+      if (!query) return null;
+      const until = typeof v.until === "number" && Number.isFinite(v.until) ? v.until : null;
+      if (until !== null && until <= now) return null;
+      return { query, until };
+    } catch {
+      return null;
+    }
+  }
+  function serializeFocus(focus) {
+    return JSON.stringify({ query: focus.query, until: focus.until });
+  }
+  function makeFocus(query, hours = DEFAULT_FOCUS_HOURS, now = Date.now()) {
+    const q = query.trim();
+    if (!q) return null;
+    return { query: q, until: hours === null ? null : now + hours * 3600000 };
+  }
+  function focusMatches(focus, card) {
+    if (!focus) return true;
+    const hay = `${card.url ?? ""} ${card.title ?? ""}`.toLowerCase();
+    return focus.query
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean)
+      .every((term) => hay.includes(term));
+  }
+  var MAX_FOCUS_QUERY = 200;
+  var EN_FOCUS_WORDS = {
+    off: "off",
+    untilCleared: "until cleared",
+    minsLeft: "{n}m left",
+    hoursLeft: "{n}h left",
+  };
+  function describeFocus(focus, now = Date.now(), words = EN_FOCUS_WORDS) {
+    if (!focus) return words.off;
+    if (focus.until === null) return `${focus.query} · ${words.untilCleared}`;
+    const mins = Math.max(0, Math.round((focus.until - now) / 60000));
+    const n = (w, v) => w.replace("{n}", String(v));
+    if (mins < 60) return `${focus.query} · ${n(words.minsLeft, mins)}`;
+    return `${focus.query} · ${n(words.hoursLeft, Math.round(mins / 60))}`;
+  }
+  function parseFocusInbox(raw, now = Date.now()) {
+    if (!raw) return null;
+    try {
+      const v = JSON.parse(raw);
+      if (!v || typeof v !== "object" || !("focus" in v)) return null;
+      if (v.focus === null) return { focus: null };
+      const focus = parseFocus(JSON.stringify(v.focus), now);
+      return focus ? { focus } : null;
+    } catch {
+      return null;
+    }
+  }
+
   // packages/core/src/difficulty.ts
   var RATE_FLOOR = 0.5;
   var RATE_CEIL = 2;
@@ -2408,7 +2469,7 @@
       copyError: "Copy error details",
       copied: "Copied!",
       delete: "Delete",
-      hints: "A/H=Again · S/J=Hard · W/K=Good · D/L=Easy · T/M=Delete · Esc=Close",
+      hints: "A/H=Again · S/J=Hard · W/K=Good · D/L=Easy · T/M=Delete · F=Focus · Esc=Close",
       notes: "Notes…",
       restore: "Restore it (R)",
       restoreHint: "Restoring keeps its review history.",
@@ -2437,6 +2498,12 @@ Update the card to the new address?`,
       gdocStop: "Stop streaming",
       gdocFailed: "Sync failed, retrying",
       gdocOpen: "Open in Lianki",
+      focusApply: "Focus",
+      focusPlaceholder: "Only cards matching… (empty clears)",
+      focusActive: "focus: {focus} (press F to change)",
+      focusUntilCleared: "until cleared",
+      focusMinsLeft: "{n}m left",
+      focusHoursLeft: "{n}h left",
     },
     zh: {
       again: "重来",
@@ -2462,7 +2529,7 @@ Update the card to the new address?`,
       copyError: "复制错误详情",
       copied: "已复制！",
       delete: "删除",
-      hints: "A/H=重来 · S/J=困难 · W/K=良好 · D/L=简单 · T/M=删除 · Esc=关闭",
+      hints: "A/H=重来 · S/J=困难 · W/K=良好 · D/L=简单 · T/M=删除 · F=聚焦 · Esc=关闭",
       notes: "笔记…",
       restore: "恢复（R）",
       restoreHint: "恢复后会保留它的复习记录。",
@@ -2491,6 +2558,12 @@ Update the card to the new address?`,
       gdocStop: "停止同步",
       gdocFailed: "同步失败，重试中",
       gdocOpen: "在 Lianki 中打开",
+      focusApply: "聚焦",
+      focusPlaceholder: "只看匹配的卡片…（留空则清除）",
+      focusActive: "聚焦：{focus}（按 F 更改）",
+      focusUntilCleared: "直到清除",
+      focusMinsLeft: "剩 {n} 分钟",
+      focusHoursLeft: "剩 {n} 小时",
     },
     hi: {
       again: "फिर से",
@@ -2516,7 +2589,7 @@ Update the card to the new address?`,
       copyError: "त्रुटि विवरण कॉपी करें",
       copied: "कॉपी हो गया!",
       delete: "हटाएँ",
-      hints: "A/H=फिर से · S/J=कठिन · W/K=अच्छा · D/L=आसान · T/M=हटाएँ · Esc=बंद करें",
+      hints: "A/H=फिर से · S/J=कठिन · W/K=अच्छा · D/L=आसान · T/M=हटाएँ · F=फ़ोकस · Esc=बंद करें",
       notes: "नोट्स…",
       restore: "वापस लाएँ (R)",
       restoreHint: "वापस लाने पर इसका दोहराव इतिहास बना रहता है।",
@@ -2545,6 +2618,12 @@ Update the card to the new address?`,
       gdocStop: "लाइव भेजना बंद करें",
       gdocFailed: "सिंक नहीं हुआ, फिर से कोशिश हो रही है",
       gdocOpen: "Lianki में खोलें",
+      focusApply: "फ़ोकस",
+      focusPlaceholder: "केवल मेल खाते कार्ड… (खाली छोड़ें तो हट जाएगा)",
+      focusActive: "फ़ोकस: {focus} (बदलने के लिए F दबाएँ)",
+      focusUntilCleared: "हटाने तक",
+      focusMinsLeft: "{n} मिनट बाकी",
+      focusHoursLeft: "{n} घंटे बाकी",
     },
     es: {
       again: "Otra vez",
@@ -2570,7 +2649,8 @@ Update the card to the new address?`,
       copyError: "Copiar detalles del error",
       copied: "¡Copiado!",
       delete: "Borrar",
-      hints: "A/H=Otra vez · S/J=Difícil · W/K=Bien · D/L=Fácil · T/M=Borrar · Esc=Cerrar",
+      hints:
+        "A/H=Otra vez · S/J=Difícil · W/K=Bien · D/L=Fácil · T/M=Borrar · F=Enfocar · Esc=Cerrar",
       notes: "Notas…",
       restore: "Restaurarla (R)",
       restoreHint: "Al restaurarla se conserva su historial de repasos.",
@@ -2599,6 +2679,12 @@ A:
       gdocStop: "Dejar de enviar",
       gdocFailed: "No se pudo sincronizar; reintentando",
       gdocOpen: "Abrir en Lianki",
+      focusApply: "Enfocar",
+      focusPlaceholder: "Solo tarjetas que contengan… (vacío lo quita)",
+      focusActive: "enfoque: {focus} (pulsa F para cambiar)",
+      focusUntilCleared: "hasta quitarlo",
+      focusMinsLeft: "quedan {n} min",
+      focusHoursLeft: "quedan {n} h",
     },
     fr: {
       again: "À revoir",
@@ -2625,7 +2711,8 @@ A:
       copyError: "Copier les détails de l'erreur",
       copied: "Copié !",
       delete: "Supprimer",
-      hints: "A/H=À revoir · S/J=Difficile · W/K=Correct · D/L=Facile · T/M=Supprimer · Esc=Fermer",
+      hints:
+        "A/H=À revoir · S/J=Difficile · W/K=Correct · D/L=Facile · T/M=Supprimer · F=Cibler · Esc=Fermer",
       notes: "Notes…",
       restore: "La restaurer (R)",
       restoreHint: "La restauration conserve son historique de révisions.",
@@ -2654,6 +2741,12 @@ Mettre à jour la carte avec la nouvelle adresse ?`,
       gdocStop: "Arrêter la diffusion",
       gdocFailed: "Échec de la synchro, nouvel essai",
       gdocOpen: "Ouvrir dans Lianki",
+      focusApply: "Cibler",
+      focusPlaceholder: "Seulement les cartes contenant… (vide pour effacer)",
+      focusActive: "ciblage : {focus} (F pour changer)",
+      focusUntilCleared: "jusqu'à effacement",
+      focusMinsLeft: "encore {n} min",
+      focusHoursLeft: "encore {n} h",
     },
     ar: {
       again: "مجددًا",
@@ -2679,7 +2772,7 @@ Mettre à jour la carte avec la nouvelle adresse ?`,
       copyError: "نسخ تفاصيل الخطأ",
       copied: "تم النسخ!",
       delete: "حذف",
-      hints: "A/H=مجددًا · S/J=صعب · W/K=جيد · D/L=سهل · T/M=حذف · Esc=إغلاق",
+      hints: "A/H=مجددًا · S/J=صعب · W/K=جيد · D/L=سهل · T/M=حذف · F=تركيز · Esc=إغلاق",
       notes: "ملاحظات…",
       restore: "استعادتها (R)",
       restoreHint: "الاستعادة تحتفظ بسجل مراجعاتها.",
@@ -2708,6 +2801,12 @@ Mettre à jour la carte avec la nouvelle adresse ?`,
       gdocStop: "إيقاف البث",
       gdocFailed: "تعذّرت المزامنة، تجري إعادة المحاولة",
       gdocOpen: "فتح في Lianki",
+      focusApply: "تركيز",
+      focusPlaceholder: "البطاقات المطابقة فقط… (اتركه فارغًا للإلغاء)",
+      focusActive: "التركيز: {focus} (اضغط F للتغيير)",
+      focusUntilCleared: "حتى الإلغاء",
+      focusMinsLeft: "متبقٍ {n} د",
+      focusHoursLeft: "متبقٍ {n} س",
     },
     bn: {
       again: "আবার",
@@ -2733,7 +2832,7 @@ Mettre à jour la carte avec la nouvelle adresse ?`,
       copyError: "ত্রুটির বিবরণ কপি করুন",
       copied: "কপি হয়েছে!",
       delete: "মুছুন",
-      hints: "A/H=আবার · S/J=কঠিন · W/K=ভালো · D/L=সহজ · T/M=মুছুন · Esc=বন্ধ",
+      hints: "A/H=আবার · S/J=কঠিন · W/K=ভালো · D/L=সহজ · T/M=মুছুন · F=ফোকাস · Esc=বন্ধ",
       notes: "নোট…",
       restore: "ফিরিয়ে আনুন (R)",
       restoreHint: "ফিরিয়ে আনলে এর পুনরালোচনার ইতিহাস থাকে।",
@@ -2762,6 +2861,12 @@ Mettre à jour la carte avec la nouvelle adresse ?`,
       gdocStop: "লাইভ পাঠানো বন্ধ করুন",
       gdocFailed: "সিঙ্ক হয়নি, আবার চেষ্টা চলছে",
       gdocOpen: "Lianki-তে খুলুন",
+      focusApply: "ফোকাস",
+      focusPlaceholder: "শুধু মিলে যাওয়া কার্ড… (খালি রাখলে মুছে যাবে)",
+      focusActive: "ফোকাস: {focus} (বদলাতে F চাপুন)",
+      focusUntilCleared: "মুছে না ফেলা পর্যন্ত",
+      focusMinsLeft: "আর {n} মিনিট",
+      focusHoursLeft: "আর {n} ঘণ্টা",
     },
     pt: {
       again: "De novo",
@@ -2787,7 +2892,7 @@ Mettre à jour la carte avec la nouvelle adresse ?`,
       copyError: "Copiar detalhes do erro",
       copied: "Copiado!",
       delete: "Excluir",
-      hints: "A/H=De novo · S/J=Difícil · W/K=Bom · D/L=Fácil · T/M=Excluir · Esc=Fechar",
+      hints: "A/H=De novo · S/J=Difícil · W/K=Bom · D/L=Fácil · T/M=Excluir · F=Focar · Esc=Fechar",
       notes: "Notas…",
       restore: "Restaurar (R)",
       restoreHint: "Restaurar mantém o histórico de revisões.",
@@ -2816,6 +2921,12 @@ Atualizar o cartão para o novo endereço?`,
       gdocStop: "Parar a transmissão",
       gdocFailed: "Falha na sincronização, tentando de novo",
       gdocOpen: "Abrir no Lianki",
+      focusApply: "Focar",
+      focusPlaceholder: "Só cartões que contenham… (vazio limpa)",
+      focusActive: "foco: {focus} (pressione F para mudar)",
+      focusUntilCleared: "até limpar",
+      focusMinsLeft: "faltam {n} min",
+      focusHoursLeft: "faltam {n} h",
     },
     ru: {
       again: "Снова",
@@ -2841,7 +2952,8 @@ Atualizar o cartão para o novo endereço?`,
       copyError: "Скопировать подробности ошибки",
       copied: "Скопировано!",
       delete: "Удалить",
-      hints: "A/H=Снова · S/J=Трудно · W/K=Хорошо · D/L=Легко · T/M=Удалить · Esc=Закрыть",
+      hints:
+        "A/H=Снова · S/J=Трудно · W/K=Хорошо · D/L=Легко · T/M=Удалить · F=Фокус · Esc=Закрыть",
       notes: "Заметки…",
       restore: "Восстановить (R)",
       restoreHint: "При восстановлении история повторений сохраняется.",
@@ -2870,6 +2982,12 @@ Atualizar o cartão para o novo endereço?`,
       gdocStop: "Остановить трансляцию",
       gdocFailed: "Не удалось синхронизировать, пробуем снова",
       gdocOpen: "Открыть в Lianki",
+      focusApply: "Фокус",
+      focusPlaceholder: "Только карточки с текстом… (пусто — сбросить)",
+      focusActive: "фокус: {focus} (F — изменить)",
+      focusUntilCleared: "до сброса",
+      focusMinsLeft: "осталось {n} мин",
+      focusHoursLeft: "осталось {n} ч",
     },
     ur: {
       again: "دوبارہ",
@@ -2895,7 +3013,7 @@ Atualizar o cartão para o novo endereço?`,
       copyError: "خرابی کی تفصیل کاپی کریں",
       copied: "کاپی ہو گیا!",
       delete: "حذف کریں",
-      hints: "A/H=دوبارہ · S/J=مشکل · W/K=اچھا · D/L=آسان · T/M=حذف · Esc=بند",
+      hints: "A/H=دوبارہ · S/J=مشکل · W/K=اچھا · D/L=آسان · T/M=حذف · F=فوکس · Esc=بند",
       notes: "نوٹس…",
       restore: "بحال کریں (R)",
       restoreHint: "بحال کرنے سے اس کی دہرائی کی تاریخ برقرار رہتی ہے۔",
@@ -2924,6 +3042,12 @@ Atualizar o cartão para o novo endereço?`,
       gdocStop: "لائیو بھیجنا بند کریں",
       gdocFailed: "ہم آہنگی نہیں ہوئی، دوبارہ کوشش جاری ہے",
       gdocOpen: "Lianki میں کھولیں",
+      focusApply: "فوکس",
+      focusPlaceholder: "صرف ملتے جلتے کارڈ… (خالی چھوڑیں تو ہٹ جائے گا)",
+      focusActive: "فوکس: {focus} (بدلنے کے لیے F دبائیں)",
+      focusUntilCleared: "ہٹانے تک",
+      focusMinsLeft: "{n} منٹ باقی",
+      focusHoursLeft: "{n} گھنٹے باقی",
     },
     id: {
       again: "Lagi",
@@ -2949,7 +3073,7 @@ Atualizar o cartão para o novo endereço?`,
       copyError: "Salin detail kesalahan",
       copied: "Disalin!",
       delete: "Hapus",
-      hints: "A/H=Lagi · S/J=Sulit · W/K=Baik · D/L=Mudah · T/M=Hapus · Esc=Tutup",
+      hints: "A/H=Lagi · S/J=Sulit · W/K=Baik · D/L=Mudah · T/M=Hapus · F=Fokus · Esc=Tutup",
       notes: "Catatan…",
       restore: "Pulihkan (R)",
       restoreHint: "Memulihkan tetap menyimpan riwayat ulasannya.",
@@ -2978,6 +3102,12 @@ Perbarui kartu ke alamat baru?`,
       gdocStop: "Berhenti mengirim",
       gdocFailed: "Gagal sinkron, mencoba lagi",
       gdocOpen: "Buka di Lianki",
+      focusApply: "Fokus",
+      focusPlaceholder: "Hanya kartu yang cocok… (kosongkan untuk menghapus)",
+      focusActive: "fokus: {focus} (tekan F untuk mengubah)",
+      focusUntilCleared: "sampai dihapus",
+      focusMinsLeft: "sisa {n} mnt",
+      focusHoursLeft: "sisa {n} jam",
     },
     de: {
       again: "Nochmal",
@@ -3003,7 +3133,8 @@ Perbarui kartu ke alamat baru?`,
       copyError: "Fehlerdetails kopieren",
       copied: "Kopiert!",
       delete: "Löschen",
-      hints: "A/H=Nochmal · S/J=Schwer · W/K=Gut · D/L=Einfach · T/M=Löschen · Esc=Schließen",
+      hints:
+        "A/H=Nochmal · S/J=Schwer · W/K=Gut · D/L=Einfach · T/M=Löschen · F=Fokus · Esc=Schließen",
       notes: "Notizen…",
       restore: "Wiederherstellen (R)",
       restoreHint: "Beim Wiederherstellen bleibt der Wiederholungsverlauf erhalten.",
@@ -3033,6 +3164,12 @@ Karte auf die neue Adresse ändern?`,
       gdocStop: "Senden beenden",
       gdocFailed: "Synchronisieren fehlgeschlagen, neuer Versuch",
       gdocOpen: "In Lianki öffnen",
+      focusApply: "Fokus",
+      focusPlaceholder: "Nur Karten mit… (leer = aufheben)",
+      focusActive: "Fokus: {focus} (F zum Ändern)",
+      focusUntilCleared: "bis zum Aufheben",
+      focusMinsLeft: "noch {n} Min.",
+      focusHoursLeft: "noch {n} Std.",
     },
     ja: {
       again: "もう一度",
@@ -3058,7 +3195,7 @@ Karte auf die neue Adresse ändern?`,
       copyError: "エラーの詳細をコピー",
       copied: "コピーしました！",
       delete: "削除",
-      hints: "A/H=もう一度 · S/J=難しい · W/K=正解 · D/L=簡単 · T/M=削除 · Esc=閉じる",
+      hints: "A/H=もう一度 · S/J=難しい · W/K=正解 · D/L=簡単 · T/M=削除 · F=絞り込み · Esc=閉じる",
       notes: "メモ…",
       restore: "元に戻す（R）",
       restoreHint: "元に戻すと復習の記録も残ります。",
@@ -3087,6 +3224,12 @@ Karte auf die neue Adresse ändern?`,
       gdocStop: "送信を止める",
       gdocFailed: "同期に失敗、再試行中",
       gdocOpen: "Lianki で開く",
+      focusApply: "絞り込み",
+      focusPlaceholder: "一致するカードだけ…（空欄で解除）",
+      focusActive: "絞り込み: {focus}（F で変更）",
+      focusUntilCleared: "解除するまで",
+      focusMinsLeft: "残り {n} 分",
+      focusHoursLeft: "残り {n} 時間",
     },
     sw: {
       again: "Tena",
@@ -3112,7 +3255,7 @@ Karte auf die neue Adresse ändern?`,
       copyError: "Nakili maelezo ya hitilafu",
       copied: "Imenakiliwa!",
       delete: "Futa",
-      hints: "A/H=Tena · S/J=Ngumu · W/K=Vizuri · D/L=Rahisi · T/M=Futa · Esc=Funga",
+      hints: "A/H=Tena · S/J=Ngumu · W/K=Vizuri · D/L=Rahisi · T/M=Futa · F=Lenga · Esc=Funga",
       notes: "Maelezo…",
       restore: "Irejeshe (R)",
       restoreHint: "Kuirejesha huhifadhi historia yake ya marudio.",
@@ -3141,6 +3284,12 @@ Sasisha kadi kwa anwani mpya?`,
       gdocStop: "Acha kutuma",
       gdocFailed: "Usawazishaji umeshindwa, inajaribu tena",
       gdocOpen: "Fungua kwenye Lianki",
+      focusApply: "Lenga",
+      focusPlaceholder: "Kadi zinazolingana tu… (acha tupu kuondoa)",
+      focusActive: "lengo: {focus} (bonyeza F kubadilisha)",
+      focusUntilCleared: "hadi uondoe",
+      focusMinsLeft: "dakika {n} zimebaki",
+      focusHoursLeft: "saa {n} zimebaki",
     },
     mr: {
       again: "पुन्हा",
@@ -3166,7 +3315,7 @@ Sasisha kadi kwa anwani mpya?`,
       copyError: "त्रुटीचा तपशील कॉपी करा",
       copied: "कॉपी झाले!",
       delete: "हटवा",
-      hints: "A/H=पुन्हा · S/J=कठीण · W/K=चांगले · D/L=सोपे · T/M=हटवा · Esc=बंद",
+      hints: "A/H=पुन्हा · S/J=कठीण · W/K=चांगले · D/L=सोपे · T/M=हटवा · F=फोकस · Esc=बंद",
       notes: "नोंदी…",
       restore: "परत आणा (R)",
       restoreHint: "परत आणल्यास उजळणी इतिहास कायम राहतो.",
@@ -3195,6 +3344,12 @@ Sasisha kadi kwa anwani mpya?`,
       gdocStop: "थेट पाठवणे थांबवा",
       gdocFailed: "सिंक झाले नाही, पुन्हा प्रयत्न करत आहे",
       gdocOpen: "Lianki मध्ये उघडा",
+      focusApply: "फोकस",
+      focusPlaceholder: "फक्त जुळणारी कार्डे… (रिकामे ठेवल्यास काढले जाईल)",
+      focusActive: "फोकस: {focus} (बदलण्यासाठी F दाबा)",
+      focusUntilCleared: "काढेपर्यंत",
+      focusMinsLeft: "{n} मिनिटे बाकी",
+      focusHoursLeft: "{n} तास बाकी",
     },
     ko: {
       again: "다시",
@@ -3220,7 +3375,7 @@ Sasisha kadi kwa anwani mpya?`,
       copyError: "오류 세부 정보 복사",
       copied: "복사됨!",
       delete: "삭제",
-      hints: "A/H=다시 · S/J=어려움 · W/K=알맞음 · D/L=쉬움 · T/M=삭제 · Esc=닫기",
+      hints: "A/H=다시 · S/J=어려움 · W/K=알맞음 · D/L=쉬움 · T/M=삭제 · F=집중 · Esc=닫기",
       notes: "메모…",
       restore: "복원 (R)",
       restoreHint: "복원하면 복습 기록이 유지됩니다.",
@@ -3249,6 +3404,12 @@ Sasisha kadi kwa anwani mpya?`,
       gdocStop: "보내기 중지",
       gdocFailed: "동기화 실패, 다시 시도 중",
       gdocOpen: "Lianki에서 열기",
+      focusApply: "집중",
+      focusPlaceholder: "일치하는 카드만… (비우면 해제)",
+      focusActive: "집중: {focus} (F로 변경)",
+      focusUntilCleared: "해제할 때까지",
+      focusMinsLeft: "{n}분 남음",
+      focusHoursLeft: "{n}시간 남음",
     },
   };
   var userscriptStrings = (lang) => USERSCRIPT_STRINGS[pillChatLang(lang)];
@@ -3492,6 +3653,7 @@ Sasisha kadi kwa anwani mpya?`,
 
   // lib/userscript-install.ts
   var USERSCRIPT_VERSION_ATTRIBUTE = "data-lianki-userscript-version";
+  var USERSCRIPT_CONTROL_ATTRIBUTE = "data-lianki-control";
   var versionParts = (value) =>
     typeof value === "string" && /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(value)
       ? value.split(".").map(Number)
@@ -72870,19 +73032,31 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         })
         .filter(Boolean);
     }
-    getDueCards(limit = 10, preferOrigin = null, order = "newest") {
+    getDueCards(limit = 10, preferOrigin = null, order = "newest", focus = null) {
       const now = new Date();
       const onOrigin = (e) => (preferOrigin !== null && originOf(e.url) === preferOrigin ? 1 : 0);
       const dir = order === "newest" ? -1 : 1;
-      return this._index()
+      const candidates = this._index()
         .filter((e) => !e.del && new Date(e.due) <= now)
-        .sort((a, b) => onOrigin(b) - onOrigin(a) || dir * (new Date(a.due) - new Date(b.due)))
-        .slice(0, limit)
-        .map((e) => {
-          const raw = GM_getValue(CARD_PREFIX + e.hash, "");
-          return raw ? { url: e.url, ...JSON.parse(raw) } : null;
-        })
-        .filter(Boolean);
+        .sort((a, b) => onOrigin(b) - onOrigin(a) || dir * (new Date(a.due) - new Date(b.due)));
+      const out = [];
+      for (const e of candidates) {
+        if (out.length >= limit) break;
+        const raw = GM_getValue(CARD_PREFIX + e.hash, "");
+        if (!raw) continue;
+        let parsed;
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          continue;
+        }
+        const card = { url: e.url, ...parsed };
+        if (focus && !focusMatches(focus, { url: e.url, title: card.note?.title ?? card.title })) {
+          continue;
+        }
+        out.push(card);
+      }
+      return out;
     }
   }
 
@@ -72927,6 +73101,32 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       );
     }
   }
+  var FOCUS_GM_KEY = "lk:focus";
+  function readFocus() {
+    try {
+      return parseFocus(GM_getValue(FOCUS_GM_KEY, ""));
+    } catch {
+      return null;
+    }
+  }
+  function writeFocus(focus) {
+    try {
+      if (focus) GM_setValue(FOCUS_GM_KEY, serializeFocus(focus));
+      else GM_deleteValue(FOCUS_GM_KEY);
+    } catch (e) {
+      console.error("[Lianki] could not store the review focus:", e);
+    }
+  }
+  function drainFocusInbox() {
+    try {
+      const msg = parseFocusInbox(localStorage.getItem(FOCUS_INBOX_KEY));
+      localStorage.removeItem(FOCUS_INBOX_KEY);
+      if (msg) writeFocus(msg.focus);
+      const now = readFocus();
+      if (now) localStorage.setItem(FOCUS_GM_KEY, serializeFocus(now));
+      else localStorage.removeItem(FOCUS_GM_KEY);
+    } catch {}
+  }
   function drainPurgeQueue(cs) {
     let req;
     try {
@@ -72957,6 +73157,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
   async function syncToSiteDB() {
     const cs = new GMCardStorage();
     drainPurgeQueue(cs);
+    drainFocusInbox();
     cs.purgeExpiredTombstones();
     const index = cs._index().filter((e) => !e.del);
     const now = new Date();
@@ -73411,6 +73612,10 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
           body: JSON.stringify({ url, title }),
         }),
       );
+    const buildFocusParam = () => {
+      const focus = readFocus();
+      return focus ? `&include=${encodeURIComponent(focus.query)}` : "";
+    };
     const buildExcludeDomainsParam = () => {
       const patterns = deviceFilters(
         GM_getValue(REVIEW_FILTERS_KEY, ""),
@@ -73433,7 +73638,10 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       });
     const getOptions = (id) => api(`/api/fsrs/options?id=${encodeURIComponent(id)}`);
     const submitReview = (id, rating) =>
-      api(`/api/fsrs/review/${rating}/?id=${encodeURIComponent(id)}${buildExcludeDomainsParam()}`);
+      api(
+        `/api/fsrs/review/${rating}/?id=${encodeURIComponent(id)}` +
+          `${buildExcludeDomainsParam()}${buildFocusParam()}`,
+      );
     const restoreNote = (url, title) =>
       api("/api/fsrs/add", {
         method: "POST",
@@ -73447,7 +73655,9 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       );
     const getNextUrl = () => {
       const excludeUrl = `&excludeUrl=${encodeURIComponent(normalizeUrl(location.href))}`;
-      return api(`/api/fsrs/next-url?${buildExcludeDomainsParam().slice(1)}${excludeUrl}`);
+      return api(
+        `/api/fsrs/next-url?${buildExcludeDomainsParam().slice(1)}${excludeUrl}${buildFocusParam()}`,
+      );
     };
     const btn = (bg, extra = "") =>
       `all:initial;display:inline-block;box-sizing:border-box;background:${bg};color:${bg === "transparent" ? "var(--lk-fg)" : "#eee"};border:none;border-radius:8px;padding:8px 14px;cursor:pointer;font-size:13px;font-family:system-ui,sans-serif;min-width:60px;line-height:1.5;text-align:center;${extra}`;
@@ -73514,6 +73724,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       const liankiBtn = makeBtn("\uD83D\uDD16", US.liCards, () =>
         dialog ? closeDialog() : openDialog(),
       );
+      liankiBtn.setAttribute(USERSCRIPT_CONTROL_ATTRIBUTE, "card");
       const fasterBtn = makeBtn("⏩", US.faster, () => pardon(0, 1.2));
       const makeSeparator = () => {
         const sep = document.createElement("div");
@@ -73877,8 +74088,22 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       const badge = document.createElement("span");
       const { icon, title } = storeBadge(cardStore);
       const due = offlineReady ? dueCountFromIndex(cardStorage._index(), new Date()) : null;
-      badge.textContent = due === null ? icon : `${icon} ${fillUs(US.due, { n: due })}`;
-      badge.title = due === null ? title : `${title} · ${fillUs(US.due, { n: due })}`;
+      const activeFocus = readFocus();
+      const focusText = activeFocus ? ` · \uD83C\uDFAF ${activeFocus.query}` : "";
+      badge.textContent =
+        (due === null ? icon : `${icon} ${fillUs(US.due, { n: due })}`) + focusText;
+      badge.title =
+        (due === null ? title : `${title} · ${fillUs(US.due, { n: due })}`) +
+        (activeFocus
+          ? ` · ${fillUs(US.focusActive, {
+              focus: describeFocus(activeFocus, Date.now(), {
+                off: "",
+                untilCleared: US.focusUntilCleared,
+                minsLeft: US.focusMinsLeft,
+                hoursLeft: US.focusHoursLeft,
+              }),
+            })}`
+          : "");
       Object.assign(badge.style, {
         marginLeft: "8px",
         fontSize: "12px",
@@ -74004,14 +74229,16 @@ ${state.errorDetails}`);
           Object.assign(small.style, { color: "rgba(255,255,255,0.9)", fontSize: "11px" });
           small.textContent = o.due;
           b.appendChild(small);
-          b.addEventListener("click", () => doReview(Number(o.rating)));
+          b.setAttribute(CHOICE_ATTR, String(o.rating));
+          b.addEventListener("click", () => rate(Number(o.rating)));
           btnRow.appendChild(b);
         }
         dialog.appendChild(btnRow);
         const deleteBtn = document.createElement("button");
         deleteBtn.setAttribute("style", btn("#7a2a2a"));
         deleteBtn.textContent = US.delete;
-        deleteBtn.addEventListener("click", doDelete);
+        deleteBtn.setAttribute(CHOICE_ATTR, "delete");
+        deleteBtn.addEventListener("click", () => chooseDelete());
         dialog.appendChild(deleteBtn);
         const hints = document.createElement("div");
         Object.assign(hints.style, { marginTop: "14px", opacity: ".6", fontSize: "11px" });
@@ -74075,7 +74302,11 @@ ${state.errorDetails}`);
         const restoreBtn = document.createElement("button");
         restoreBtn.textContent = US.restore;
         restoreBtn.setAttribute("style", btn("#2d6a4f"));
-        restoreBtn.addEventListener("click", doRestore);
+        restoreBtn.setAttribute(CHOICE_ATTR, "restore");
+        restoreBtn.addEventListener("click", () => {
+          flashChoice("restore");
+          doRestore();
+        });
         dialog.appendChild(restoreBtn);
         const hint = document.createElement("div");
         Object.assign(hint.style, {
@@ -74216,7 +74447,12 @@ ${state.errorDetails}`);
         gmCacheInvalidate(noteKey(url));
         if (offlineReady) {
           try {
-            const dueCards = cardStorage.getDueCards(2, location.origin, reviewOrder());
+            const dueCards = cardStorage.getDueCards(
+              2,
+              location.origin,
+              reviewOrder(),
+              readFocus(),
+            );
             const nextCard = dueCards.find((c) => c.url !== url);
             prefetchedNextUrl = nextCard?.url ?? null;
             if (prefetchedNextUrl) prefetchNextPage(prefetchedNextUrl);
@@ -74323,23 +74559,92 @@ ${state.errorDetails}`);
         setTimeout(closeDialog, 2000);
       }
     }
+    function promptForFocus() {
+      if (!dialog || dialog.querySelector("[data-lk-focus-input]")) return;
+      const current = readFocus();
+      const row = document.createElement("div");
+      Object.assign(row.style, { display: "flex", gap: "6px", margin: "8px 0" });
+      const input = document.createElement("input");
+      input.setAttribute("data-lk-focus-input", "1");
+      input.placeholder = US.focusPlaceholder;
+      input.value = current?.query ?? "";
+      Object.assign(input.style, {
+        flex: "1",
+        padding: "6px 8px",
+        fontSize: "13px",
+        borderRadius: "6px",
+        border: "1px solid var(--lk-muted)",
+        background: "rgba(0,0,0,0.25)",
+        color: "inherit",
+      });
+      const apply = () => {
+        const next = makeFocus(input.value);
+        writeFocus(next);
+        row.remove();
+        renderDialog();
+      };
+      input.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") apply();
+        if (e.key === "Escape") row.remove();
+      });
+      const ok = document.createElement("button");
+      ok.textContent = US.focusApply;
+      ok.setAttribute("style", btn("#2a5f8f"));
+      ok.addEventListener("click", apply);
+      row.appendChild(input);
+      row.appendChild(ok);
+      dialog.insertBefore(row, dialog.children[1] ?? null);
+      input.focus();
+      input.select();
+    }
+    const CHOICE_ATTR = "data-lk-choice";
+    function flashChoice(choice) {
+      if (!dialog) return;
+      const el = dialog.querySelector(`[${CHOICE_ATTR}="${choice}"]`);
+      if (!el) return;
+      el.setAttribute("aria-pressed", "true");
+      Object.assign(el.style, {
+        transition: "transform 90ms ease, box-shadow 140ms ease, filter 140ms ease",
+        boxShadow: "0 0 0 3px rgba(255,255,255,0.9)",
+        filter: "brightness(1.45)",
+        transform: "scale(0.95)",
+      });
+      setTimeout(() => {
+        if (!el.isConnected) return;
+        Object.assign(el.style, { transform: "scale(1)", filter: "brightness(1.15)" });
+      }, 140);
+    }
+    function rate(rating) {
+      flashChoice(rating);
+      return doReview(rating);
+    }
+    function chooseDelete() {
+      flashChoice("delete");
+      return doDelete();
+    }
     const KEYS = {
-      Digit1: () => doReview(1),
-      KeyA: () => doReview(1),
-      KeyH: () => doReview(1),
-      Digit2: () => doReview(2),
-      KeyS: () => doReview(2),
-      KeyJ: () => doReview(2),
-      Digit3: () => doReview(3),
-      KeyW: () => doReview(3),
-      KeyK: () => doReview(3),
-      Digit4: () => doReview(4),
-      KeyD: () => doReview(4),
-      KeyL: () => doReview(4),
-      KeyR: () => (state.phase === "deleted" ? doRestore() : undefined),
-      Digit5: () => doDelete(),
-      KeyT: () => doDelete(),
-      KeyM: () => doDelete(),
+      Digit1: () => rate(1),
+      KeyA: () => rate(1),
+      KeyH: () => rate(1),
+      Digit2: () => rate(2),
+      KeyS: () => rate(2),
+      KeyJ: () => rate(2),
+      Digit3: () => rate(3),
+      KeyW: () => rate(3),
+      KeyK: () => rate(3),
+      Digit4: () => rate(4),
+      KeyD: () => rate(4),
+      KeyL: () => rate(4),
+      KeyF: () => promptForFocus(),
+      KeyR: () => {
+        if (state.phase !== "deleted") return;
+        flashChoice("restore");
+        return doRestore();
+      },
+      Digit5: () => chooseDelete(),
+      KeyT: () => chooseDelete(),
+      KeyM: () => chooseDelete(),
       Escape: () => closeDialog(),
     };
     function keyAction(k) {
@@ -74350,9 +74655,23 @@ ${state.errorDetails}`);
       if (k.altKey || k.ctrlKey || k.metaKey || k.shiftKey) return null;
       return KEYS[k.code] ?? null;
     }
+    function typingField(e) {
+      const el = (e.composedPath?.()[0] ?? e.target) || null;
+      if (!el || el.nodeType !== 1) return null;
+      const tag = el.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable
+        ? el
+        : null;
+    }
     document.addEventListener(
       "keydown",
       (e) => {
+        const field = typingField(e);
+        if (field) {
+          const toggle = e.altKey && e.code === "KeyF";
+          const close = e.code === "Escape" && !field.hasAttribute("data-lk-focus-input");
+          if (!toggle && !close) return;
+        }
         const action = keyAction(e);
         if (!action) return;
         e.preventDefault();
@@ -75234,7 +75553,12 @@ ${state.errorDetails}`);
               newHlc,
             );
             try {
-              const dueCards = cardStorage.getDueCards(2, location.origin, reviewOrder());
+              const dueCards = cardStorage.getDueCards(
+                2,
+                location.origin,
+                reviewOrder(),
+                readFocus(),
+              );
               const normalizedCurrent = normalizeUrl(location.href);
               const nextCard = dueCards.find((c) => c.url !== url && c.url !== normalizedCurrent);
               prefetchedNextUrl = nextCard?.url ?? null;
@@ -75435,7 +75759,7 @@ ${state.errorDetails}`);
     async function prefetchNextCachedCard() {
       if (!offlineReady) return;
       try {
-        const dueCards = cardStorage.getDueCards(2, location.origin, reviewOrder());
+        const dueCards = cardStorage.getDueCards(2, location.origin, reviewOrder(), readFocus());
         const normalizedCurrent = normalizeUrl(location.href);
         const nextCard = dueCards.find((c) => c.url !== normalizedCurrent);
         if (nextCard) {

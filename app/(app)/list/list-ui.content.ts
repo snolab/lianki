@@ -64,6 +64,24 @@ const dictionary = {
         mr: "या ब्राउझरमध्ये जतन केलेली कार्डे वाचता आली नाहीत.",
         ko: "이 브라우저에 저장된 카드를 읽지 못했습니다.",
       }),
+      loadBusy: t({
+        en: "Another Lianki tab is holding the cards saved in this browser. Close the other Lianki tabs and reload.",
+        zh: "另一个 Lianki 标签页正占用此浏览器中保存的卡片。请关闭其他 Lianki 标签页后重新加载。",
+        hi: "Lianki का दूसरा टैब इस ब्राउज़र में सहेजे कार्ड रोके हुए है। Lianki के दूसरे टैब बंद करके पेज फिर से लोड करें।",
+        es: "Otra pestaña de Lianki está usando las tarjetas guardadas en este navegador. Cierra las demás pestañas de Lianki y recarga.",
+        fr: "Un autre onglet Lianki utilise les cartes enregistrées dans ce navigateur. Fermez les autres onglets Lianki et rechargez.",
+        ar: "علامة تبويب أخرى من Lianki تستخدم البطاقات المحفوظة في هذا المتصفح. أغلق علامات تبويب Lianki الأخرى وأعد التحميل.",
+        bn: "Lianki-র অন্য একটি ট্যাব এই ব্রাউজারে রাখা কার্ড আটকে রেখেছে। Lianki-র অন্য ট্যাবগুলি বন্ধ করে আবার লোড করুন।",
+        pt: "Outra aba do Lianki está usando os cartões salvos neste navegador. Feche as outras abas do Lianki e recarregue.",
+        ru: "Другая вкладка Lianki занимает карточки, сохранённые в этом браузере. Закройте другие вкладки Lianki и перезагрузите страницу.",
+        ur: "Lianki کا دوسرا ٹیب اس براؤزر میں محفوظ کارڈ روکے ہوئے ہے۔ Lianki کے دوسرے ٹیب بند کر کے دوبارہ لوڈ کریں۔",
+        id: "Tab Lianki lain sedang memakai kartu yang tersimpan di browser ini. Tutup tab Lianki lainnya lalu muat ulang.",
+        de: "Ein anderer Lianki-Tab belegt die in diesem Browser gespeicherten Karten. Schließen Sie die anderen Lianki-Tabs und laden Sie neu.",
+        ja: "別の Lianki タブがこのブラウザに保存されたカードを使用中です。ほかの Lianki タブを閉じてから再読み込みしてください。",
+        sw: "Kichupo kingine cha Lianki kinashikilia kadi zilizohifadhiwa kwenye kivinjari hiki. Funga vichupo vingine vya Lianki kisha pakia upya.",
+        mr: "Lianki चा दुसरा टॅब या ब्राउझरमध्ये जतन केलेली कार्डे अडवून ठेवत आहे. Lianki चे इतर टॅब बंद करून पुन्हा लोड करा.",
+        ko: "다른 Lianki 탭이 이 브라우저에 저장된 카드를 사용하고 있습니다. 다른 Lianki 탭을 닫고 새로고침하세요.",
+      }),
       title: t({
         en: "Guest mode",
         zh: "访客模式",
@@ -734,6 +752,8 @@ const context: KeyContext<typeof dictionary.content> = {
       "/list for a signed-out visitor: shown while the cards saved in this browser load. A progressive phrase with an ellipsis.",
     loadFailed:
       "/list for a signed-out visitor: error when the cards saved in this browser could not be read. One sentence.",
+    loadBusy:
+      "/list for a signed-out visitor: error when reading the cards saved in this browser timed out because another Lianki tab (or the browser add-on script) holds the browser's local database open. Tells them to close the other Lianki tabs and reload. Two short sentences; keep Lianki.",
     title:
       "/list for a signed-out visitor: heading of the notice box. A short noun phrase naming the state (not signed in).",
     installHint:
