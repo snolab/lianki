@@ -2,7 +2,16 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useIntlayer, useLocale } from "next-intlayer";
 import { longDate, longDateTime } from "@/lib/dates";
-import { DEFAULT_TOKEN_SCOPES, MAX_NAME, MINT_CHILD, type ScopeId } from "@/lib/api-tokens";
+import {
+  DEFAULT_TOKEN_SCOPES,
+  EVAL_MAX_DAYS,
+  MAX_EXPIRY_DAYS,
+  MAX_NAME,
+  MINT_CHILD,
+  expiryCapped,
+  parseExpiry,
+  type ScopeId,
+} from "@/lib/api-tokens";
 import {
   ExpiryPicker,
   PermissionPicker,
@@ -113,6 +122,24 @@ export default function TokenManager({
     setExpiry({ days: p.days });
   }, []);
 
+  const maxDays = scopes.some(expiryCapped) ? EVAL_MAX_DAYS : MAX_EXPIRY_DAYS;
+  const expiryError =
+    maxDays === EVAL_MAX_DAYS
+      ? s("limitedExpiry").replace("{days}", String(EVAL_MAX_DAYS))
+      : s("errExpiry");
+
+  function changeScopes(next: ScopeId[]) {
+    if (
+      maxDays !== EVAL_MAX_DAYS &&
+      next.some(expiryCapped) &&
+      expiry &&
+      !parseExpiry(expiry, Date.now(), EVAL_MAX_DAYS)
+    )
+      setExpiry(null);
+    setScopes(next);
+    setError(null);
+  }
+
   function invalid(message: string, selector: string) {
     setError(message);
     form.current?.querySelector<HTMLElement>(selector)?.focus();
@@ -125,9 +152,9 @@ export default function TokenManager({
       return invalid(s("errName"), "[data-testid=token-name]");
     if (scopes.length === 0)
       return invalid(s("errScopes"), "[data-token-picker=permissions] input");
-    if (!exp)
+    if (!parseExpiry(exp, Date.now(), maxDays))
       return invalid(
-        s("errExpiry"),
+        expiryError,
         "[data-token-picker=expiry] input, [data-token-picker=expiry] button",
       );
     setError(null);
@@ -144,9 +171,12 @@ export default function TokenManager({
         scopes?: ScopeId[];
         expiresAt?: string;
         error?: string;
+        code?: string;
       };
       if (!r.ok || !j.token) {
-        setError(j.error?.startsWith("expiry") ? s("errExpiry") : s("errFailed"));
+        if (j.code === "expiry-too-long")
+          setError(s("limitedExpiry").replace("{days}", String(EVAL_MAX_DAYS)));
+        else setError(j.error?.startsWith("expiry") ? expiryError : s("errFailed"));
         return;
       }
       setSecret({
@@ -372,18 +402,26 @@ export default function TokenManager({
         disabled={busy}
         // A preset that fills the permissions below, not a switch: the
         // picker shows the result (switch-guard: no lit-up pill).
-        onClick={() => setScopes([...INVITE_PREFILL.scopes])}
+        onClick={() => changeScopes([...INVITE_PREFILL.scopes])}
         className="min-h-10 rounded border border-current/30 px-3 py-1.5 text-sm font-medium text-primary disabled:opacity-50"
       >
         {s("chatOnly")}
       </button>
       <PermissionPicker
         value={scopes}
-        onChange={setScopes}
+        onChange={changeScopes}
         disabled={busy}
         offered={list?.scopes?.map((x) => x.id)}
       />
-      <ExpiryPicker value={expiry} onChange={setExpiry} disabled={busy} />
+      <ExpiryPicker
+        value={expiry}
+        maxDays={maxDays}
+        onChange={(value) => {
+          setExpiry(value);
+          setError(null);
+        }}
+        disabled={busy}
+      />
       {error && (
         <p id={`${formId}-error`} role="alert" className="text-sm text-red-600 dark:text-red-400">
           {error}

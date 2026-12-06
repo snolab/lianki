@@ -4,12 +4,12 @@ import { useIntlayer } from "next-intlayer";
 import {
   EXPIRY_DAYS,
   MAX_EXPIRY_DAYS,
+  MIN_EXPIRY_MS,
   OWNER_SCOPES,
   SCOPES,
   cliTokenScopes,
   type ScopeId,
 } from "@/lib/api-tokens";
-import { isoDay } from "@/lib/dates";
 import { SCOPE_TEXT } from "./token-scope-text";
 
 /**
@@ -66,13 +66,16 @@ export function PermissionPicker(p: {
 export function ExpiryPicker(p: {
   value: Expiry;
   onChange: (v: Expiry) => void;
+  maxDays?: number;
   disabled?: boolean;
 }) {
   const c = useIntlayer("api-tokens") as unknown as Record<string, unknown>;
   const s = (k: string) => textOf(c[k]);
   const today = Date.now();
-  const min = isoDay(today + 86_400_000);
-  const max = isoDay(today + (MAX_EXPIRY_DAYS - 1) * 86_400_000);
+  const maxDays = p.maxDays ?? MAX_EXPIRY_DAYS;
+  // parseExpiry interprets each date as the last millisecond of that UTC day.
+  const min = new Date(today + MIN_EXPIRY_MS).toISOString().slice(0, 10);
+  const max = new Date(today + (maxDays - 1) * 86_400_000 + 1).toISOString().slice(0, 10);
   const isDate = p.value !== null && "date" in p.value;
   return (
     <fieldset data-token-picker="expiry" className="space-y-2" disabled={p.disabled}>
@@ -85,8 +88,9 @@ export function ExpiryPicker(p: {
               key={n}
               type="button"
               aria-pressed={on}
+              disabled={n > maxDays}
               onClick={() => p.onChange({ days: n })}
-              className={`px-3 py-1.5 rounded-full text-sm border ${
+              className={`px-3 py-1.5 rounded-full text-sm border disabled:opacity-45 ${
                 on
                   ? "bg-blue-600 border-blue-600 text-white"
                   : "border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-800"
@@ -120,7 +124,11 @@ export function ExpiryPicker(p: {
           aria-label={s("customDate")}
         />
       )}
-      <p className="text-xs opacity-70">{s("expiryHint")}</p>
+      <p className="text-xs opacity-70" aria-live="polite">
+        {maxDays < MAX_EXPIRY_DAYS
+          ? s("limitedExpiry").replace("{days}", String(maxDays))
+          : s("expiryHint")}
+      </p>
     </fieldset>
   );
 }

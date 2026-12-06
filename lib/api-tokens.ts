@@ -112,6 +112,10 @@ export const CHILD_FLAG = "tokens.child";
 /** A token holding `eval` or `recordings:read` lives at most this long (owner's decision, 2026-11-07); `progress` alone is not capped. */
 export const EVAL_MAX_DAYS = 30;
 
+export function expiryCapped(scope: ScopeId) {
+  return scope === "eval" || scope === "recordings:read";
+}
+
 /** What a row from before scopes may do. */
 export const LEGACY_SCOPES: readonly ScopeId[] = ["study"];
 /** New interactive token forms start with chat only; study and owner powers are explicit. */
@@ -195,7 +199,11 @@ export function rowScopes(raw: string | null | undefined): ScopeId[] {
  * the end of that day in UTC. Anything else, or none, is null: there is no
  * default.
  */
-export function parseExpiry(raw: unknown, now = Date.now()): Date | null {
+export function parseExpiry(
+  raw: unknown,
+  now = Date.now(),
+  maxDays = MAX_EXPIRY_DAYS,
+): Date | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as { days?: unknown; date?: unknown };
   let at: number;
@@ -207,7 +215,7 @@ export function parseExpiry(raw: unknown, now = Date.now()): Date | null {
     at = Date.parse(d);
     if (!Number.isFinite(at)) return null;
   } else return null;
-  if (at < now + MIN_EXPIRY_MS || at > now + MAX_EXPIRY_DAYS * DAY) return null;
+  if (at < now + MIN_EXPIRY_MS || at > now + Math.min(maxDays, MAX_EXPIRY_DAYS) * DAY) return null;
   return new Date(at);
 }
 
