@@ -12,12 +12,17 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { ONBOARDING_SEEN_INIT } from "../scripts/qa/silent.mjs";
 
 const BASE = process.env.LIANKI_URL || "https://lianki.com";
 const PAGE = `${BASE}/troubleshooting`;
 const RUNNING_LABEL = "Userscript running on this page";
 const SCRIPT = readFileSync(join(process.cwd(), "public/lianki.user.js"), "utf8");
 const WRAPPED = `(function() {\n${SCRIPT}\n})();`;
+/** The release's current version, from the metadata userscript managers read. */
+const META = readFileSync(join(process.cwd(), "public/lianki.meta.js"), "utf8");
+const VERSION = /\/\/ @version\s+(\S+)/.exec(META)?.[1];
+if (!VERSION) throw new Error("no @version in public/lianki.meta.js");
 
 const runningValue = (page: Page) =>
   page
@@ -45,11 +50,11 @@ test("nothing running: the row and the report say no", async ({ page }) => {
 
 test("first-party: the live version attribute counts as running", async ({ page }) => {
   // What publishUserscriptVersion does on lianki.com (lib/userscript-install.ts).
-  await page.addInitScript(() => {
+  await page.addInitScript((version) => {
     document.addEventListener("DOMContentLoaded", () =>
-      document.documentElement.setAttribute("data-lianki-userscript-version", "2.24.91"),
+      document.documentElement.setAttribute("data-lianki-userscript-version", version),
     );
-  });
+  }, VERSION);
   await page.goto(PAGE);
   await expect(runningValue(page)).toHaveText("yes (Lianki site mode)", { timeout: 20_000 });
   const text = await report(page);
@@ -57,18 +62,21 @@ test("first-party: the live version attribute counts as running", async ({ page 
   expect(text).not.toContain("checks out"); // signed out here: never healthy
   await expect(headline(page)).toContainText(/signed out/i);
   await expect(headline(page)).not.toContainText(/checks out/i);
-  await expect(versionValue(page)).toHaveText("2.24.91");
+  await expect(versionValue(page)).toHaveText(VERSION);
 });
 
 test("the real userscript's control, unsaved 🔖 then saved 📗", async ({ page }) => {
-  await page.addInitScript(() => {
+  // A returning user: the first-visit "How do you want to start?" dialog would
+  // sit over the page and take the clicks below.
+  await page.addInitScript(ONBOARDING_SEEN_INIT);
+  await page.addInitScript((version) => {
     const w = window as any;
     w.__gm = {};
     w.GM_getValue = (k: string, d: unknown = "") => w.__gm[k] ?? d;
     w.GM_setValue = (k: string, v: unknown) => void (w.__gm[k] = v);
     w.GM_deleteValue = (k: string) => void delete w.__gm[k];
     w.GM_info = {
-      script: { version: "2.24.91", downloadURL: "https://lianki.com/lianki.user.js" },
+      script: { version, downloadURL: "https://lianki.com/lianki.user.js" },
     };
     w.GM_xmlhttpRequest = ({ onload }: any) =>
       setTimeout(
@@ -81,7 +89,7 @@ test("the real userscript's control, unsaved 🔖 then saved 📗", async ({ pag
           }),
         20,
       );
-  });
+  }, VERSION);
   await page.goto(PAGE);
   await expect(runningValue(page)).toHaveText(/^(yes|no)$/, { timeout: 20_000 });
   await page.addScriptTag({ content: WRAPPED });
