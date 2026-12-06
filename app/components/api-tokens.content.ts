@@ -932,6 +932,24 @@ const dictionary = {
       mr: "ठरावीक तारखेला",
       ko: "날짜 지정",
     }),
+    limitedExpiry: t({
+      en: "With eval or recordings:read selected, choose an expiry of {days} days or less.",
+      zh: "勾选 eval 或 recordings:read 时，请选择 {days} 天以内的有效期。",
+      hi: "eval या recordings:read चुना है तो {days} दिन या उससे कम की अवधि चुनें।",
+      es: "Si seleccionas eval o recordings:read, elige una duración máxima de {days} días.",
+      fr: "Avec eval ou recordings:read, choisissez une durée de validité de {days} jours maximum.",
+      ar: "عند اختيار eval أو recordings:read، اختر مدة صلاحية لا تتجاوز {days} يومًا.",
+      bn: "eval বা recordings:read বেছে নিলে সর্বোচ্চ {days} দিনের মেয়াদ বেছে নিন।",
+      pt: "Com eval ou recordings:read, escolha uma validade de até {days} dias.",
+      ru: "Если выбрано eval или recordings:read, укажите срок не более {days} дней.",
+      ur: "اگر eval یا recordings:read منتخب ہے تو زیادہ سے زیادہ {days} دن کی میعاد چنیں۔",
+      id: "Jika eval atau recordings:read dipilih, pilih masa berlaku paling lama {days} hari.",
+      de: "Wenn eval oder recordings:read ausgewählt ist, wähle eine Laufzeit von höchstens {days} Tagen.",
+      ja: "eval または recordings:read を選択した場合、有効期間は {days} 日以内にしてください。",
+      sw: "Ukichagua eval au recordings:read, chagua muda usiozidi siku {days}.",
+      mr: "eval किंवा recordings:read निवडले असल्यास जास्तीत जास्त {days} दिवसांची मुदत निवडा.",
+      ko: "eval 또는 recordings:read를 선택한 경우 유효 기간을 {days}일 이내로 설정하세요.",
+    }),
     expiryHint: t({
       en: "Required: at most one year from today.",
       zh: "必填：最长为今天起一年。",
@@ -1417,6 +1435,8 @@ const context: Record<keyof typeof dictionary.content, string> = {
   days: "One option of the token expiry choice: a number of days from today (7, 30, 90, 365). {n} is the number; keep {n}. Use the plural form that fits these numbers.",
   customDate:
     "Option of the token expiry choice that shows a date field: the token expires on a date the user picks. Short phrase.",
+  limitedExpiry:
+    "Hint and validation error for token creation when a selected permission shortens its lifetime. Keep the permission IDs eval and recordings:read literal. {days} is the maximum duration.",
   expiryHint:
     "Small text under the token expiry choice: picking an expiry is required, and it can be at most one year from today. One short sentence.",
   create:

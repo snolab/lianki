@@ -1,4 +1,4 @@
-import { beforeEach, expect, test } from "bun:test";
+import { beforeEach, expect, spyOn, test } from "bun:test";
 import { Window } from "happy-dom";
 import { mockIntlayer } from "./intlayer-mock";
 mockIntlayer("en");
@@ -8,7 +8,7 @@ const { default: TokenScopeClient, TokenScopeApproval } =
 const { PermissionPicker, ExpiryPicker, expiryBody, textOf } =
   await import("../app/components/TokenPickers");
 import { stubGlobals } from "./support/globals";
-import { DEFAULT_TOKEN_SCOPES, EVAL_MAX_DAYS } from "../lib/api-tokens";
+import { DEFAULT_TOKEN_SCOPES, EVAL_MAX_DAYS, parseExpiry } from "../lib/api-tokens";
 
 const id = "a".repeat(64);
 const other = "b".repeat(64);
@@ -155,10 +155,11 @@ async function withUi(
     act: typeof import("react").act;
   }) => Promise<void>,
 ) {
-  const win = new Window();
+  const win = new Window({ url: "https://test.invalid/my/mcp" });
   const restore = stubGlobals({
     window: win,
     document: win.document,
+    location: win.location,
     fetch: fetcher,
     IS_REACT_ACT_ENVIRONMENT: true,
   });
@@ -389,4 +390,84 @@ test("expiry picker switches durations and custom dates and serializes only sele
   expect(textOf("plain")).toBe("plain");
   expect(textOf({ value: "node" })).toBe("node");
   expect(textOf(null)).toBe("");
+});
+
+test("the preferences token form updates duration choices when permissions change", async () => {
+  const { default: TokenManager } = await import("../app/(app)/my/preferences/TokenManager");
+  const scopes = [...DEFAULT_TOKEN_SCOPES, "progress", "eval", "recordings:read"].map((id) => ({
+    id,
+  }));
+  const posts: unknown[] = [];
+  await withUi(
+    (async (_url, init) => {
+      if (init?.method === "POST") {
+        posts.push(JSON.parse(String(init.body)));
+        return Response.json({ error: "expiry", code: "expiry-too-long" }, { status: 400 });
+      }
+      return Response.json({ account: "fixture", scopes, tokens: [] });
+    }) as Fetcher,
+    async ({ host, render, click, act, win }) => {
+      win.history.replaceState({}, "", "/my/preferences?new-token=chat-agent");
+      await render(<TokenManager />);
+      const picker = '[data-token-picker="expiry"]';
+      const durations = () =>
+        Array.from(host.querySelectorAll<HTMLButtonElement>(picker + " button")).slice(0, 4);
+      const submit = () =>
+        act(async () => {
+          host
+            .querySelector("form")!
+            .dispatchEvent(new win.Event("submit", { bubbles: true, cancelable: true }) as never);
+        });
+      await click('[data-scope="progress"]');
+      expect(durations().map((b) => b.disabled)).toEqual([false, false, false, false]);
+      await click(picker + " button:nth-child(4)");
+      for (const id of ["eval", "recordings:read"]) {
+        await click('[data-scope="' + id + '"]');
+        expect(durations().map((b) => b.disabled)).toEqual([false, false, true, true]);
+        expect(durations().some((b) => b.getAttribute("aria-pressed") === "true")).toBe(false);
+        expect(host.querySelector(picker)?.textContent).toContain("30 days or less");
+        await submit();
+        expect(host.querySelector('[role="alert"]')?.textContent).toContain("30 days or less");
+        expect(posts).toHaveLength(0);
+        await click('[data-scope="' + id + '"]');
+        expect(durations().every((b) => !b.disabled)).toBe(true);
+        await click(picker + " button:nth-child(3)");
+      }
+      await submit();
+      expect(posts).toEqual([
+        { name: "agent", scopes: [...DEFAULT_TOKEN_SCOPES, "progress"], expiry: { days: 90 } },
+      ]);
+      expect(host.querySelector('[role="alert"]')?.textContent).toContain("30 days or less");
+    },
+  );
+});
+
+test("custom date bounds match the API at UTC midnight and its inclusive day-end cap", async () => {
+  await withUi(fetch, async ({ host, render }) => {
+    for (const [time, first, last] of [
+      ["2026-12-06T23:15:00.000Z", "2026-12-07", "2027-01-04"],
+      ["2026-12-06T23:59:59.999Z", "2026-12-07", "2027-01-05"],
+      ["2026-12-07T00:00:00.000Z", "2026-12-07", "2027-01-05"],
+    ] as const) {
+      const now = Date.parse(time);
+      const clock = spyOn(Date, "now").mockReturnValue(now);
+      try {
+        await render(<ExpiryPicker value={{ date: "" }} maxDays={30} onChange={() => {}} />);
+        const date = host.querySelector("input")!;
+        expect(date.min).toBe(first);
+        expect(date.max).toBe(last);
+        expect(parseExpiry({ date: first }, now, 30)).not.toBeNull();
+        expect(parseExpiry({ date: last }, now, 30)).not.toBeNull();
+        expect(
+          parseExpiry(
+            { date: new Date(Date.parse(last) + 86_400_000).toISOString().slice(0, 10) },
+            now,
+            30,
+          ),
+        ).toBeNull();
+      } finally {
+        clock.mockRestore();
+      }
+    }
+  });
 });
