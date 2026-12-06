@@ -1,5 +1,7 @@
 /** Live, non-secret presence hint. Never use this marker as an authorization gate. */
 export const USERSCRIPT_VERSION_ATTRIBUTE = "data-lianki-userscript-version";
+/** On the userscript's floating card control (any site), whatever its icon (🔖, 📗, a rating). */
+export const USERSCRIPT_CONTROL_ATTRIBUTE = "data-lianki-control";
 export const USERSCRIPT_INSTALL_URL = "/lianki.user.js";
 export const USERSCRIPT_TRY_URL = "https://example.com/";
 export type UserscriptInstallState = {

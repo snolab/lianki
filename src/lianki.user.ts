@@ -14,7 +14,7 @@
 // @grant       GM_info
 // @grant       unsafeWindow
 // @grant       GM_registerMenuCommand
-// @version     2.24.90
+// @version     2.24.91
 // @author      lianki.com
 // @description LiCards by Lianki: turn any web page into a spaced-repetition card and review it right on the page (Alt+F). Offline-first with IndexedDB sync. Press , or . (or media keys) to control video speed with difficulty markers.
 // @description:zh    链卡（Lianki）：把任意网页变成间隔重复卡片，直接在网页上复习（Alt+F）。离线优先，IndexedDB 同步。按 , 或 .（或媒体键）调节视频速度，并标记难度。
@@ -64,7 +64,7 @@ import { heatmapBuckets, rateColor, videoDifficulty } from "@lianki/core/difficu
 import { dueWindow, isProvablyDeleted } from "@lianki/core/duePrune";
 import { activeTitleRules, cleanTitle } from "@lianki/core/titleClean";
 import { startGdocStream } from "./gdoc-stream";
-import { publishUserscriptVersion } from "../lib/userscript-install";
+import { USERSCRIPT_CONTROL_ATTRIBUTE, publishUserscriptVersion } from "../lib/userscript-install";
 import { startPortableLi } from "./portable-li";
 import { pageChatHttpClient } from "./page-chat-http-client";
 import { pageChatFetch } from "./page-chat-fetch";
@@ -1579,6 +1579,8 @@ function main() {
 
     const slowerBtn = makeBtn("⏪", US.slower, () => pardon(-3, 0.7));
     const liankiBtn = makeBtn("🔖", US.liCards, () => (dialog ? closeDialog() : openDialog()));
+    // A stable marker for /troubleshooting: the icon changes (🔖, 📗, a rating), this does not.
+    liankiBtn.setAttribute(USERSCRIPT_CONTROL_ATTRIBUTE, "card");
     const fasterBtn = makeBtn("⏩", US.faster, () => pardon(0, 1.2));
 
     // Add separators between buttons

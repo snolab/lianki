@@ -148,6 +148,20 @@ export const SUITES = [
     sensitive: false,
   },
   {
+    name: "TROUBLESHOOTING (page sees the script)",
+    cmd: "bunx",
+    args: ["playwright", "test", "tests/troubleshooting.spec.ts"],
+    url: true,
+    id: "troubleshooting",
+    paths: [
+      ...USERSCRIPT,
+      "app/(app)/troubleshooting/**",
+      "lib/troubleshooting.ts",
+      "lib/userscript-install.ts",
+    ],
+    sensitive: false,
+  },
+  {
     name: "USERSCRIPT (redirect)",
     cmd: "bunx",
     args: ["playwright", "test", "tests/userscript-redirect.spec.ts"],
