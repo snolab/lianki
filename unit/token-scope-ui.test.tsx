@@ -1,4 +1,4 @@
-import { beforeEach, expect, test } from "bun:test";
+import { beforeEach, expect, spyOn, test } from "bun:test";
 import { Window } from "happy-dom";
 import { mockIntlayer } from "./intlayer-mock";
 mockIntlayer("en");
@@ -8,7 +8,7 @@ const { default: TokenScopeClient, TokenScopeApproval } =
 const { PermissionPicker, ExpiryPicker, expiryBody, textOf } =
   await import("../app/components/TokenPickers");
 import { stubGlobals } from "./support/globals";
-import { DEFAULT_TOKEN_SCOPES, EVAL_MAX_DAYS } from "../lib/api-tokens";
+import { DEFAULT_TOKEN_SCOPES, EVAL_MAX_DAYS, parseExpiry } from "../lib/api-tokens";
 
 const id = "a".repeat(64);
 const other = "b".repeat(64);
@@ -155,10 +155,11 @@ async function withUi(
     act: typeof import("react").act;
   }) => Promise<void>,
 ) {
-  const win = new Window();
+  const win = new Window({ url: "https://test.invalid/my/mcp" });
   const restore = stubGlobals({
     window: win,
     document: win.document,
+    location: win.location,
     fetch: fetcher,
     IS_REACT_ACT_ENVIRONMENT: true,
   });
@@ -389,4 +390,182 @@ test("expiry picker switches durations and custom dates and serializes only sele
   expect(textOf("plain")).toBe("plain");
   expect(textOf({ value: "node" })).toBe("node");
   expect(textOf(null)).toBe("");
+});
+
+test("the preferences token form updates duration choices when permissions change", async () => {
+  const { default: TokenManager } = await import("../app/(app)/my/preferences/TokenManager");
+  const scopes = [...DEFAULT_TOKEN_SCOPES, "progress", "eval", "recordings:read"].map((id) => ({
+    id,
+  }));
+  const posts: unknown[] = [];
+  await withUi(
+    (async (_url, init) => {
+      if (init?.method === "POST") {
+        posts.push(JSON.parse(String(init.body)));
+        if (posts.length > 1) return new Response("Unavailable", { status: 503 });
+        return Response.json({ error: "expiry", code: "expiry-too-long" }, { status: 400 });
+      }
+      return Response.json({ account: "fixture", scopes, tokens: [] });
+    }) as Fetcher,
+    async ({ host, render, click, act, win }) => {
+      win.history.replaceState({}, "", "/my/preferences?new-token=chat-agent");
+      await render(<TokenManager />);
+      const picker = '[data-token-picker="expiry"]';
+      const durations = () =>
+        Array.from(host.querySelectorAll<HTMLButtonElement>(picker + " button")).slice(0, 4);
+      const submit = () =>
+        act(async () => {
+          host
+            .querySelector("form")!
+            .dispatchEvent(new win.Event("submit", { bubbles: true, cancelable: true }) as never);
+        });
+      await click('[data-scope="progress"]');
+      expect(durations().map((b) => b.disabled)).toEqual([false, false, false, false]);
+      await click(picker + " button:nth-child(4)");
+      for (const id of ["eval", "recordings:read"]) {
+        await click('[data-scope="' + id + '"]');
+        expect(durations().map((b) => b.disabled)).toEqual([false, false, true, true]);
+        expect(durations().some((b) => b.getAttribute("aria-pressed") === "true")).toBe(false);
+        expect(host.querySelector(picker)?.textContent).toContain("30 days or less");
+        await submit();
+        expect(host.querySelector('[role="alert"]')?.textContent).toContain("30 days or less");
+        expect(posts).toHaveLength(0);
+        await click('[data-scope="' + id + '"]');
+        expect(durations().every((b) => !b.disabled)).toBe(true);
+        await click(picker + " button:nth-child(3)");
+      }
+      await submit();
+      expect(posts).toEqual([
+        { name: "agent", scopes: [...DEFAULT_TOKEN_SCOPES, "progress"], expiry: { days: 90 } },
+      ]);
+      expect(host.querySelector('[role="alert"]')?.textContent).toContain("30 days or less");
+      await submit();
+      expect(host.querySelector('[role="alert"]')?.textContent).toContain("Try again");
+    },
+  );
+});
+
+test("custom date bounds match the API at UTC midnight and its inclusive day-end cap", async () => {
+  await withUi(fetch, async ({ host, render }) => {
+    for (const [time, first, last] of [
+      ["2026-12-06T23:15:00.000Z", "2026-12-07", "2027-01-04"],
+      ["2026-12-06T23:59:59.999Z", "2026-12-07", "2027-01-05"],
+      ["2026-12-07T00:00:00.000Z", "2026-12-07", "2027-01-05"],
+    ] as const) {
+      const now = Date.parse(time);
+      const clock = spyOn(Date, "now").mockReturnValue(now);
+      try {
+        await render(<ExpiryPicker value={{ date: "" }} maxDays={30} onChange={() => {}} />);
+        const date = host.querySelector("input")!;
+        expect(date.min).toBe(first);
+        expect(date.max).toBe(last);
+        expect(parseExpiry({ date: first }, now, 30)).not.toBeNull();
+        expect(parseExpiry({ date: last }, now, 30)).not.toBeNull();
+        expect(
+          parseExpiry(
+            { date: new Date(Date.parse(last) + 86_400_000).toISOString().slice(0, 10) },
+            now,
+            30,
+          ),
+        ).toBeNull();
+      } finally {
+        clock.mockRestore();
+      }
+    }
+  });
+});
+
+test("a valid short expiry creates the requested fixture token; the saved row only shares a public guide", async () => {
+  const { default: TokenManager } = await import("../app/(app)/my/preferences/TokenManager");
+  const fixtureValue = "fixture-only";
+  const scopes = [...DEFAULT_TOKEN_SCOPES, "eval"];
+  const expiry = "2027-01-01T00:00:00.000Z";
+  const row = {
+    id,
+    name: "agent",
+    scopes,
+    expiresAt: expiry,
+    createdAt: "2026-12-02",
+    lastUsedAt: null,
+    expired: false,
+  };
+  const requests: string[] = [];
+  let created = false;
+  let deleteOnline = false;
+  await withUi(
+    (async (_url, init) => {
+      const method = init?.method ?? "GET";
+      requests.push(method);
+      if (method === "POST") {
+        expect(JSON.parse(String(init?.body))).toEqual({
+          name: "agent",
+          scopes,
+          expiry: { days: 30 },
+        });
+        created = true;
+        return Response.json({ token: fixtureValue, name: "agent", scopes, expiresAt: expiry });
+      }
+      if (method === "DELETE") {
+        if (!deleteOnline) throw new Error("fixture offline");
+        return Response.json({ ok: true });
+      }
+      return Response.json({
+        account: "fixture",
+        scopes: scopes.map((id) => ({ id })),
+        tokens: created ? [row] : [],
+      });
+    }) as Fetcher,
+    async ({ host, win, render, click, act }) => {
+      const copies: string[] = [];
+      const restoreClipboard = stubGlobals({
+        navigator: {
+          clipboard: {
+            writeText: async (text: string) => {
+              copies.push(text);
+            },
+          },
+        },
+      });
+      try {
+        win.history.replaceState({}, "", "/my/preferences?new-token=chat-agent");
+        await render(<TokenManager />);
+        await click('[data-testid="token-chat-only"]');
+        await click('[data-scope="eval"]');
+        await click('[data-token-picker="expiry"] button:nth-child(2)');
+        await act(async () => {
+          host
+            .querySelector("form")!
+            .dispatchEvent(new win.Event("submit", { bubbles: true, cancelable: true }) as never);
+        });
+        expect(requests).toEqual(["GET", "POST", "GET"]);
+        expect(host.querySelector('[data-testid="new-token"]')?.textContent).toBe(fixtureValue);
+        const region = '[role="region"]';
+        await click('[data-testid="token-share-copy"]');
+        expect(copies.at(-1)).toContain(fixtureValue);
+        await click(region + " button:nth-child(2)");
+        expect(copies.at(-1)).toBe(fixtureValue);
+        await click(region + " button:nth-child(3)");
+        expect(host.querySelector('[data-testid="new-token"]')).toBeNull();
+        expect(host.querySelector('[data-testid="token-guide-text"]')?.textContent).not.toContain(
+          fixtureValue,
+        );
+        await click('[data-testid="token-guide-copy"]');
+        expect(copies.at(-1)).toContain("https://lianki.com");
+        expect(copies.at(-1)).not.toContain(fixtureValue);
+        await click('[data-testid="token-revoke"]');
+        await click('[data-testid="token-revoke-cancel"]');
+        expect(requests).not.toContain("DELETE");
+        await click('[data-testid="token-revoke"]');
+        await click('[data-testid="token-revoke-yes"]');
+        expect(host.querySelector('[role="alert"]')?.textContent).toBeTruthy();
+        expect(host.querySelector('[data-testid="token-row"]')).not.toBeNull();
+        deleteOnline = true;
+        await click('[data-testid="token-revoke-yes"]');
+        expect(requests.at(-1)).toBe("DELETE");
+        expect(host.querySelector('[data-testid="token-row"]')).toBeNull();
+      } finally {
+        restoreClipboard();
+      }
+    },
+  );
 });

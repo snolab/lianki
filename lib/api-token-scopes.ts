@@ -6,6 +6,7 @@ import {
   tagOf,
   OWNER_SCOPES,
   EVAL_MAX_DAYS,
+  expiryCapped,
   parseScopes,
 } from "./api-tokens";
 import type { TokenApiDeps } from "./api-token-api";
@@ -43,10 +44,6 @@ export async function ownLiveToken(
     )
     .bind(owner.userId, owner.email, id, new Date(now).toISOString())
     .first<Row>();
-}
-
-function expiryCapped(scope: ScopeId) {
-  return scope === "eval" || scope === "recordings:read";
 }
 
 /** Every approval is a single atomic union, so concurrent grants and revocation cannot be overwritten. */

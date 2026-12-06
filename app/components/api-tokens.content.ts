@@ -932,6 +932,24 @@ const dictionary = {
       mr: "ठरावीक तारखेला",
       ko: "날짜 지정",
     }),
+    limitedExpiry: t({
+      en: "If this token can run code on your pages or read your mic recordings, choose an expiry of {days} days or less.",
+      zh: "如果令牌可以在你的页面上运行代码或读取你的麦克风录音，请选择 {days} 天以内的有效期。",
+      hi: "अगर यह टोकन आपके पेजों पर कोड चला सकता है या आपकी माइक रिकॉर्डिंग पढ़ सकता है, तो अधिकतम {days} दिन की अवधि चुनें।",
+      es: "Si este token puede ejecutar código en tus páginas o leer tus grabaciones de micrófono, elige una duración máxima de {days} días.",
+      fr: "Si ce jeton peut exécuter du code sur vos pages ou accéder aux enregistrements de votre micro, choisissez une durée maximale de {days} jours.",
+      ar: "إذا كان الرمز يسمح بتشغيل التعليمات البرمجية على صفحاتك أو قراءة تسجيلات الميكروفون، فاختر مدة صلاحية لا تتجاوز {days} يومًا.",
+      bn: "এই টোকেন আপনার পাতায় কোড চালাতে বা আপনার মাইকের রেকর্ডিং পড়তে পারলে সর্বোচ্চ {days} দিনের মেয়াদ বেছে নিন।",
+      pt: "Se este token puder executar código nas suas páginas ou ler as gravações do seu microfone, escolha uma validade de até {days} dias.",
+      ru: "Если токен позволяет запускать код на ваших страницах или читать записи микрофона, выберите срок не более {days} дней.",
+      ur: "اگر یہ ٹوکن آپ کے صفحات پر کوڈ چلا سکتا ہے یا مائیک کی ریکارڈنگ پڑھ سکتا ہے تو زیادہ سے زیادہ {days} دن کی میعاد چنیں۔",
+      id: "Jika token ini dapat menjalankan kode di halaman Anda atau membaca rekaman mikrofon Anda, pilih masa berlaku paling lama {days} hari.",
+      de: "Wenn dieses Token Code auf deinen Seiten ausführen oder deine Mikrofonaufnahmen lesen darf, wähle eine Laufzeit von höchstens {days} Tagen.",
+      ja: "ページ上でのコードの実行またはマイク録音の読み取りを許可する場合、有効期間は {days} 日以内にしてください。",
+      sw: "Ikiwa tokeni hii inaweza kuendesha msimbo kwenye kurasa zako au kusoma rekodi za maikrofoni yako, chagua muda usiozidi siku {days}.",
+      mr: "हे टोकन तुमच्या पानांवर कोड चालवू शकत असल्यास किंवा तुमची माइक रेकॉर्डिंग वाचू शकत असल्यास जास्तीत जास्त {days} दिवसांची मुदत निवडा.",
+      ko: "이 토큰이 내 페이지에서 코드를 실행하거나 내 마이크 녹음에 접근할 수 있는 경우 유효 기간을 {days}일 이내로 설정하세요.",
+    }),
     expiryHint: t({
       en: "Required: at most one year from today.",
       zh: "必填：最长为今天起一年。",
@@ -1417,6 +1435,8 @@ const context: Record<keyof typeof dictionary.content, string> = {
   days: "One option of the token expiry choice: a number of days from today (7, 30, 90, 365). {n} is the number; keep {n}. Use the plural form that fits these numbers.",
   customDate:
     "Option of the token expiry choice that shows a date field: the token expires on a date the user picks. Short phrase.",
+  limitedExpiry:
+    "Hint and validation error for token creation when a selected permission shortens its lifetime. Use the same plain language as the two permission checkboxes. {days} is the maximum duration.",
   expiryHint:
     "Small text under the token expiry choice: picking an expiry is required, and it can be at most one year from today. One short sentence.",
   create:
