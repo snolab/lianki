@@ -12,7 +12,7 @@
 // @grant       GM_info
 // @grant       unsafeWindow
 // @grant       GM_registerMenuCommand
-// @version     2.24.36
+// @version     2.24.37
 // @author      lianki.com
 // @description LiCards by Lianki: turn any web page into a spaced-repetition card and review it right on the page (Alt+F). Offline-first with IndexedDB sync. Press , or . (or media keys) to control video speed with difficulty markers.
 // @description:zh    链卡（Lianki）：把任意网页变成间隔重复卡片，直接在网页上复习（Alt+F）。离线优先，IndexedDB 同步。按 , 或 .（或媒体键）调节视频速度，并标记难度。
@@ -1625,7 +1625,7 @@
   function rateSegments(markers, duration) {
     if (!Number.isFinite(duration) || duration <= 0) return [];
     const points = Object.entries(markers ?? {})
-      .map(([t, rate2]) => ({ t: Number(t), rate: Number(rate2) }))
+      .map(([t, rate]) => ({ t: Number(t), rate: Number(rate) }))
       .filter((p) => Number.isFinite(p.t) && p.t >= 0 && Number.isFinite(p.rate) && p.rate > 0)
       .sort((a, b) => a.t - b.t);
     const segments = [];
@@ -3355,7 +3355,7 @@ Sasisha kadi kwa anwani mpya?`,
       failed: us.gdocFailed,
       open: us.gdocOpen,
     };
-    let on2 = false;
+    let on = false;
     let last = null;
     let suspect = null;
     let quiet;
@@ -3405,7 +3405,7 @@ Sasisha kadi kwa anwani mpya?`,
       return true;
     };
     const sendLive = async () => {
-      if (liveBusy || !bookId || !liveQueue.length || !on2) return;
+      if (liveBusy || !bookId || !liveQueue.length || !on) return;
       if (Date.now() < blockedUntil) return;
       liveBusy = true;
       const ops = liveQueue;
@@ -3427,7 +3427,7 @@ Sasisha kadi kwa anwani mpya?`,
       clearTimeout(quiet);
       clearTimeout(deadline);
       deadline = undefined;
-      if (!on2) return;
+      if (!on) return;
       if (busy) {
         dirty = true;
         return;
@@ -3462,7 +3462,7 @@ Sasisha kadi kwa anwani mpya?`,
       }
     };
     const signal = () => {
-      if (!on2) return;
+      if (!on) return;
       lastSignal = Date.now();
       clearTimeout(quiet);
       quiet = setTimeout(() => void check(), quietMs);
@@ -3482,10 +3482,10 @@ Sasisha kadi kwa anwani mpya?`,
       const xhr = page.XMLHttpRequest.prototype;
       const text = Object.getOwnPropertyDescriptor(xhr, "responseText");
       if (!text?.get) return;
-      const read2 = new WeakMap();
+      const read = new WeakMap();
       const open = xhr.open;
       xhr.open = function (...args) {
-        read2.set(this, 0);
+        read.set(this, 0);
         return open.apply(this, args);
       };
       Object.defineProperty(xhr, "responseText", {
@@ -3493,10 +3493,10 @@ Sasisha kadi kwa anwani mpya?`,
         get() {
           const v = text.get.call(this);
           try {
-            if (on2 && v && /\/bind(\?|$)/.test(this.responseURL)) {
-              const from = read2.get(this) ?? v.length;
+            if (on && v && /\/bind(\?|$)/.test(this.responseURL)) {
+              const from = read.get(this) ?? v.length;
               const { ops, consumed } = parseBindOps(v.slice(from));
-              read2.set(this, from + consumed);
+              read.set(this, from + consumed);
               if (ops.length) {
                 liveQueue.push(...ops);
                 signal();
@@ -3509,7 +3509,7 @@ Sasisha kadi kwa anwani mpya?`,
       });
     };
     const setOn = (next) => {
-      on2 = next;
+      on = next;
       deps.setValue(key, next);
       if (button) button.textContent = next ? label.stop : label.start;
       if (next) {
@@ -3537,8 +3537,8 @@ Sasisha kadi kwa anwani mpya?`,
         "font: 12px system-ui, sans-serif; padding: 6px 10px; border-radius: 999px; cursor: pointer; " +
         "border: 1px solid oklch(0.8 0 0); background: oklch(1 0 0); color: oklch(0.25 0 0);";
       button.addEventListener("click", () => {
-        if (!on2) pending = window.open("", "_blank");
-        setOn(!on2);
+        if (!on) pending = window.open("", "_blank");
+        setOn(!on);
       });
       link = document.createElement("a");
       link.textContent = label.open;
@@ -3560,6 +3560,9 @@ Sasisha kadi kwa anwani mpya?`,
       })
       .catch(() => {});
   }
+
+  // lib/userscript-install.ts
+  var USERSCRIPT_CONTROL_ATTRIBUTE = "data-lianki-control";
 
   // packages/debug-chat/src/embed/guard.ts
   function own(o) {
@@ -4099,8 +4102,8 @@ Sasisha kadi kwa anwani mpya?`,
       mounted = null;
     };
   }
-  var styleAll = (el, css2) => {
-    for (const [k, v] of css2) el.style.setProperty(k, v, "important");
+  var styleAll = (el, css) => {
+    for (const [k, v] of css) el.style.setProperty(k, v, "important");
   };
   function pageRealmNote(doc, origin, hideHere) {
     const lang = embedLang();
@@ -4581,9 +4584,9 @@ Sasisha kadi kwa anwani mpya?`,
   async function mirrorPillChatFlag(d) {
     const now = d.now?.() ?? Date.now();
     if (!flagRecheckDue(d.getValue(PILLCHAT_ON_KEY, null), now)) return null;
-    const on2 = await askFlag(d);
-    d.setValue(PILLCHAT_ON_KEY, JSON.stringify({ on: on2, at: now }));
-    return on2;
+    const on = await askFlag(d);
+    d.setValue(PILLCHAT_ON_KEY, JSON.stringify({ on, at: now }));
+    return on;
   }
   async function askFlag(d) {
     try {
@@ -4723,8 +4726,8 @@ Sasisha kadi kwa anwani mpya?`,
       return null;
     }
   }
-  function deviceFilters(own2, isMobile, accountCopy) {
-    return parseFilters(own2) ?? (isMobile ? (accountCopy ?? []) : []);
+  function deviceFilters(own, isMobile, accountCopy) {
+    return parseFilters(own) ?? (isMobile ? (accountCopy ?? []) : []);
   }
   function mirrorReviewFilters(store, setValue) {
     try {
@@ -4984,8 +4987,8 @@ Sasisha kadi kwa anwani mpya?`,
       let removed = 0;
       for (const e of idx) {
         if (e.del) {
-          const rec2 = this.getEntry(e.url);
-          if (!rec2 || now - (rec2.deletedAt ?? 0) > maxAgeMs) {
+          const rec = this.getEntry(e.url);
+          if (!rec || now - (rec.deletedAt ?? 0) > maxAgeMs) {
             GM_deleteValue(CARD_PREFIX + e.hash);
             removed++;
             continue;
@@ -5640,9 +5643,9 @@ Sasisha kadi kwa anwani mpya?`,
         "padding:10px 14px;font-size:15px;font-weight:bold;touch-action:manipulation;" +
         "transition:background 0.2s;";
       const BTN_HOVER = "background:rgba(255,255,255,0.1);";
-      const makeBtn = (text2, title, action) => {
+      const makeBtn = (text, title, action) => {
         const b = document.createElement("button");
-        b.textContent = text2;
+        b.textContent = text;
         b.title = title;
         b.style.cssText = BTN_BASE;
         b.addEventListener("mouseenter", () => {
@@ -5665,6 +5668,7 @@ Sasisha kadi kwa anwani mpya?`,
       const liankiBtn = makeBtn("\uD83D\uDD16", US.liCards, () =>
         dialog ? closeDialog() : openDialog(),
       );
+      liankiBtn.setAttribute(USERSCRIPT_CONTROL_ATTRIBUTE, "card");
       const fasterBtn = makeBtn("⏩", US.faster, () => pardon(0, 1.2));
       const makeSeparator = () => {
         const sep = document.createElement("div");
@@ -5840,11 +5844,11 @@ Sasisha kadi kwa anwani mpya?`,
         }
         if (!moved) {
           moved = true;
-          const r2 = container.getBoundingClientRect();
+          const r = container.getBoundingClientRect();
           container.style.right = "auto";
           container.style.bottom = "auto";
-          startLeft = clientX - r2.width / 2;
-          startTop = clientY - r2.height / 2;
+          startLeft = clientX - r.width / 2;
+          startTop = clientY - r.height / 2;
           startX = clientX;
           startY = clientY;
         }
@@ -6119,11 +6123,11 @@ Sasisha kadi kwa anwani mpya?`,
             parts.push(`
 Response:
 ${state.errorDetails}`);
-          const text2 = parts.join(`
+          const text = parts.join(`
 `);
-          navigator.clipboard?.writeText(text2).catch(() => {
+          navigator.clipboard?.writeText(text).catch(() => {
             const ta = document.createElement("textarea");
-            ta.value = text2;
+            ta.value = text;
             ta.style.cssText = "position:fixed;opacity:0";
             document.body.appendChild(ta);
             ta.select();
@@ -6438,10 +6442,10 @@ ${state.errorDetails}`);
     }
     function markUnreachable(url) {
       try {
-        const rec2 = cardStorage?.getCard?.(url);
-        if (!rec2?.note) return;
-        const note = { ...rec2.note, unreachableAt: Date.now() };
-        cardStorage.setCard(url, note, rec2.hlc, rec2.dirty ?? false);
+        const rec = cardStorage?.getCard?.(url);
+        if (!rec?.note) return;
+        const note = { ...rec.note, unreachableAt: Date.now() };
+        cardStorage.setCard(url, note, rec.hlc, rec.dirty ?? false);
       } catch {}
     }
     async function afterReview(doneMessage) {
@@ -7234,12 +7238,12 @@ ${state.errorDetails}`);
         return false;
       };
       const width = video.duration / buckets.length;
-      buckets.forEach((rate2, i) => {
+      buckets.forEach((rate, i) => {
         const cell = document.createElement("div");
         const mid = i * width + width / 2;
         const seen =
           seenAt(i * width) || seenAt(mid) || seenAt(Math.min(video.duration, (i + 1) * width));
-        cell.style.cssText = `flex:1;background:${rateColor(rate2, seen ? (marked > 0 ? 0.92 : 0.3) : 0.1)}`;
+        cell.style.cssText = `flex:1;background:${rateColor(rate, seen ? (marked > 0 ? 0.92 : 0.3) : 0.1)}`;
         bar.appendChild(cell);
       });
       if (marked > 0) {
