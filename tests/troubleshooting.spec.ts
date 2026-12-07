@@ -2,10 +2,14 @@
  * /troubleshooting against what a browser actually shows (docs: lib/troubleshooting.ts).
  *
  * - Nothing running: says so.
- * - First-party (lianki.com): the script shows no floating control there, only
- *   the live version attribute on <html>; that alone counts as running.
+ * - First-party (lianki.com): the real compiled userscript shows no floating
+ *   control there; it publishes its version on <html>, which alone counts as
+ *   running, and removes it on unload. lianki.com is served from LIANKI_URL by
+ *   routing, so this runs against any build.
+ * - Site mode on an origin outside the allowlist: the script runs, no marker.
  * - Any other page mode: the real compiled userscript's floating control, both
- *   unsaved (🔖) and saved (📗), is found by its stable marker.
+ *   unsaved (🔖) and saved (📗), is found by its stable marker, and <html>
+ *   carries no version.
  *
  * The copied report (#lk-report) must say the same as the rows.
  */
@@ -47,54 +51,96 @@ test("nothing running: the row and the report say no", async ({ page }) => {
   expect(await report(page)).toContain("seen running: no");
 });
 
-test("first-party: the live version attribute counts as running", async ({ page }) => {
-  // What publishUserscriptVersion does on lianki.com (lib/userscript-install.ts).
-  await page.addInitScript((version) => {
-    document.addEventListener("DOMContentLoaded", () =>
-      document.documentElement.setAttribute("data-lianki-userscript-version", version),
-    );
-  }, VERSION);
-  await page.goto(PAGE);
+/** GM_* stubs a userscript manager would provide; signed out (every request 401). */
+const gmStubs = (version: string, downloadURL: string) => `
+  window.__gm = {};
+  window.GM_getValue = (k, d = "") => window.__gm[k] ?? d;
+  window.GM_setValue = (k, v) => void (window.__gm[k] = v);
+  window.GM_deleteValue = (k) => void delete window.__gm[k];
+  window.GM_info = { script: { version: ${JSON.stringify(version)}, downloadURL: ${JSON.stringify(downloadURL)} } };
+  window.GM_xmlhttpRequest = ({ onload }) =>
+    setTimeout(() => onload({ status: 401, ok: false, responseText: "Unauthorized",
+      responseHeaders: "content-type: text/plain\\r\\n" }), 20);
+`;
+/** Run the real bundle as a manager would: after the DOM is parsed. */
+const runAtDocumentEnd = (page: Page, version: string, downloadURL: string) =>
+  page.addInitScript({
+    content: `${gmStubs(version, downloadURL)}
+document.addEventListener("DOMContentLoaded", () => { ${WRAPPED} });`,
+  });
+/** Serve LIANKI_URL's pages under `origin`, so the page's own origin is the one tested. */
+async function serveAs(page: Page, origin: string) {
+  const base = new URL(BASE).origin;
+  if (origin === base) return;
+  await page.route(`${origin}/**`, async (route) => {
+    const url = base + route.request().url().slice(origin.length);
+    await route.fulfill({ response: await route.fetch({ url }) });
+  });
+}
+// Requests still in flight when a test ends must not fail it from a dead route.
+test.afterEach(({ page }) => page.unrouteAll({ behavior: "ignoreErrors" }));
+
+const answerFirstRun = async (page: Page) => {
+  await page.getByRole("button", { name: "Use it on this device", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "How do you want to start?" })).toBeHidden();
+};
+
+test("first-party: the real userscript publishes its version on lianki.com and removes it on unload", async ({
+  page,
+}) => {
+  const site = "https://lianki.com";
+  await serveAs(page, site);
+  await runAtDocumentEnd(page, VERSION, `${site}/lianki.user.js`);
+  await page.goto(`${site}/troubleshooting`);
+  await expect(page.locator("html")).toHaveAttribute("data-lianki-userscript-version", VERSION);
   await expect(runningValue(page)).toHaveText("yes (Lianki site mode)", { timeout: 20_000 });
+  await expect(page.locator("[data-lianki-control]")).toHaveCount(0);
   const text = await report(page);
   expect(text).toContain("seen running: first-party");
   expect(text).not.toContain("checks out"); // signed out here: never healthy
-  await expect(headline(page)).toContainText(/signed out/i);
-  await expect(headline(page)).not.toContainText(/checks out/i);
+  // Signed out; or, run against a server releasing a newer script than this
+  // build (this branch's bundle checked on lianki.com), honestly older. Never healthy.
+  await expect(headline(page)).toContainText(/signed out|is older than/i);
+  await expect(headline(page)).not.toContainText(/checks out|up to date/i);
   await expect(versionValue(page)).toHaveText(VERSION);
+
+  // Unloading the script takes its marker with it.
+  await answerFirstRun(page);
+  await page.evaluate(() => (globalThis as any).unload_Lianki());
+  await expect(page.locator("html")).not.toHaveAttribute("data-lianki-userscript-version", /.*/);
+  await runAgain(page);
+  await expect(runningValue(page)).toHaveText("no", { timeout: 20_000 });
+});
+
+test("site mode outside the allowlist publishes no version", async ({ page }) => {
+  const site = "https://lianki-mirror.test";
+  await serveAs(page, site);
+  await runAtDocumentEnd(page, VERSION, `${site}/lianki.user.js`);
+  await page.goto(`${site}/troubleshooting`);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).LIANKI_USERSCRIPT_INSTALLED === true))
+    .toBe(true);
+  await expect(runningValue(page)).toHaveText(/^(yes|no)$/, { timeout: 20_000 });
+  await expect(page.locator("html")).not.toHaveAttribute("data-lianki-userscript-version", /.*/);
+  await expect(page.locator("[data-lianki-control]")).toHaveCount(0);
+  expect(await report(page)).toContain("seen running: no");
 });
 
 test("the real userscript's control, unsaved 🔖 then saved 📗", async ({ page }) => {
-  await page.addInitScript((version) => {
-    const w = window as any;
-    w.__gm = {};
-    w.GM_getValue = (k: string, d: unknown = "") => w.__gm[k] ?? d;
-    w.GM_setValue = (k: string, v: unknown) => void (w.__gm[k] = v);
-    w.GM_deleteValue = (k: string) => void delete w.__gm[k];
-    w.GM_info = {
-      script: { version, downloadURL: "https://lianki.com/lianki.user.js" },
-    };
-    w.GM_xmlhttpRequest = ({ onload }: any) =>
-      setTimeout(
-        () =>
-          onload({
-            status: 401,
-            ok: false,
-            responseText: "Unauthorized",
-            responseHeaders: "content-type: text/plain\r\n",
-          }),
-        20,
-      );
-  }, VERSION);
+  // Installed from another origin: this page is then an ordinary page for it
+  // (page mode, floating control), whichever LIANKI_URL serves it.
+  await page.addInitScript({
+    content: gmStubs(VERSION, "https://lianki-mirror.test/lianki.user.js"),
+  });
   await page.goto(PAGE);
   // A fresh guest gets the first-run "How do you want to start?" dialog, which
   // sits over the page and takes the clicks below: answer it as a person would.
-  await page.getByRole("button", { name: "Use it on this device", exact: true }).click();
-  await expect(page.getByRole("dialog", { name: "How do you want to start?" })).toBeHidden();
+  await answerFirstRun(page);
   await expect(runningValue(page)).toHaveText(/^(yes|no)$/, { timeout: 20_000 });
   await page.addScriptTag({ content: WRAPPED });
   const control = page.locator("[data-lianki-control]");
   await expect(control).toHaveText("🔖");
+  await expect(page.locator("html")).not.toHaveAttribute("data-lianki-userscript-version", /.*/);
 
   await runAgain(page);
   await expect(runningValue(page)).toHaveText("yes", { timeout: 20_000 });

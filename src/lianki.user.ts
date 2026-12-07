@@ -12,7 +12,7 @@
 // @grant       GM_info
 // @grant       unsafeWindow
 // @grant       GM_registerMenuCommand
-// @version     2.24.37
+// @version     2.24.38
 // @author      lianki.com
 // @description LiCards by Lianki: turn any web page into a spaced-repetition card and review it right on the page (Alt+F). Offline-first with IndexedDB sync. Press , or . (or media keys) to control video speed with difficulty markers.
 // @description:zh    链卡（Lianki）：把任意网页变成间隔重复卡片，直接在网页上复习（Alt+F）。离线优先，IndexedDB 同步。按 , 或 .（或媒体键）调节视频速度，并标记难度。
@@ -62,7 +62,7 @@ import { heatmapBuckets, rateColor, videoDifficulty } from "@lianki/core/difficu
 import { dueWindow, isProvablyDeleted } from "@lianki/core/duePrune";
 import { activeTitleRules, cleanTitle } from "@lianki/core/titleClean";
 import { startGdocStream } from "./gdoc-stream";
-import { USERSCRIPT_CONTROL_ATTRIBUTE } from "../lib/userscript-install";
+import { USERSCRIPT_CONTROL_ATTRIBUTE, publishUserscriptVersion } from "../lib/userscript-install";
 import { mirrorPartnerSwitch, startPartner } from "./partner";
 import { mirrorPillChatFlag, pillChat } from "./pill-chat";
 import { fillUs, friendlyError, userscriptStrings } from "./userscript-strings";
@@ -1050,6 +1050,13 @@ function main() {
     location.hostname === "www." + originHost ||
     location.hostname === "preview." + originHost
   ) {
+    // Site mode shows no floating control, so /troubleshooting sees this script by
+    // its version on <html>: published on lianki.com's own origins only.
+    const clearPresence = publishUserscriptVersion(
+      document.documentElement,
+      location.origin,
+      GM_info?.script?.version,
+    );
     // This browser's debug-mode switch is the partner's opt-in on other sites.
     mirrorPartnerSwitch(localStorage, GM_setValue);
     // Li chat from the pill (docs/userscript-li-chat.md): this account's flag, kept for other sites.
@@ -1063,8 +1070,12 @@ function main() {
     const mirrorFilters = () => mirrorReviewFilters(localStorage, GM_setValue);
     mirrorFilters();
     window.addEventListener(REVIEW_FILTERS_EVENT, mirrorFilters);
-    setTimeout(() => syncToSiteDB(), 500);
-    return () => {};
+    const syncTimer = setTimeout(() => syncToSiteDB(), 500);
+    return () => {
+      clearPresence();
+      clearTimeout(syncTimer);
+      window.removeEventListener(REVIEW_FILTERS_EVENT, mirrorFilters);
+    };
   }
 
   const ac = new AbortController();
