@@ -98,10 +98,19 @@ test("first-party: the real userscript publishes its version on lianki.com and r
   const text = await report(page);
   expect(text).toContain("seen running: first-party");
   expect(text).not.toContain("checks out"); // signed out here: never healthy
-  // Signed out; or, run against a server releasing a newer script than this
-  // build (this branch's bundle checked on lianki.com), honestly older. Never healthy.
-  await expect(headline(page)).toContainText(/signed out|is older than/i);
-  await expect(headline(page)).not.toContainText(/checks out|up to date/i);
+  // A confirmed version, signed out: warn, never healthy. Which warn depends on
+  // what the server releases: this build's own Worker expects VERSION ("up to
+  // date. You are signed out"); a server already on a newer script says older.
+  const meta = await (await page.request.get(`${BASE}/lianki.meta.js`)).text();
+  const served = /\/\/ @version\s+(\S+)/.exec(meta)?.[1];
+  await expect(headline(page)).toHaveAttribute("data-lk-verdict", "warn");
+  if (served === VERSION) {
+    await expect(headline(page)).toContainText(/up to date/i);
+    await expect(headline(page)).toContainText(/signed out/i);
+  } else {
+    await expect(headline(page)).toContainText(`version ${VERSION} is older than ${served}`);
+  }
+  await expect(headline(page)).not.toContainText(/checks out|could not be read/i);
   await expect(versionValue(page)).toHaveText(VERSION);
 
   // Unloading the script takes its marker with it.
