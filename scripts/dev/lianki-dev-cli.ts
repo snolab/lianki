@@ -199,7 +199,7 @@ ${EXITS}`,
        lianki-dev support history <email|userId> [--limit N]
   Developer-side support channel for a user's Li chat thread (saved owner chat grant only; never uses LIANKI_TOKEN).
   connect  streams eval.ts chat into lianki chat bridge (--reply-transport grant,
-           authority: friend-chat-only). Matches by email or userId, or --all.
+           --ai off, authority: friend-chat-only). Matches by email or userId, or --all.
            Without --deliver/--cwd, defaults to --dry-run (prints handoff JSON).
   watch    streams filtered eval.ts chat JSON lines for that user (or --all friends).
   say/ask  posts to that user's thread via the chat grant, labelled 【<lane>】 (or 【Support】).

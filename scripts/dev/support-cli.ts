@@ -49,7 +49,7 @@ export const SUPPORT_USAGE = `usage: lianki-dev support connect (<email|userId> 
        lianki-dev support history <email|userId> [--limit N]
   Developer-side support channel for a user's Li chat thread (saved owner chat grant only; never uses LIANKI_TOKEN).
   connect  streams eval.ts chat into lianki chat bridge (--reply-transport grant,
-           authority: friend-chat-only). Matches by email or userId, or --all.
+           --ai off, authority: friend-chat-only). Matches by email or userId, or --all.
            Without --deliver/--cwd, defaults to --dry-run (prints handoff JSON).
   watch    streams filtered eval.ts chat JSON lines for that user (or --all friends).
   say/ask  posts to that user's thread via the chat grant, labelled 【<lane>】 (or 【Support】).
@@ -81,7 +81,7 @@ export function parseSupportArgs(rest: string[], g: Global, stdin?: string): Sup
     let all = false;
     let deliver: string | undefined;
     let cwd: string | undefined;
-    let aiOff = false;
+    let aiOff = true;
     let dryRun = false;
     for (let i = 0; i < args.length; i++) {
       const a = args[i]!;
@@ -198,8 +198,9 @@ export function supportBridgeArgv(cmd: SupportConnect, repo: string): string[] {
     "grant",
     "--grant-repo",
     repo,
+    "--ai",
+    "off",
   ];
-  if (cmd.aiOff) argv.push("--ai", "off");
   if (cmd.dryRun) argv.push("--dry-run");
   else {
     argv.push("--deliver", cmd.deliver ?? ".");

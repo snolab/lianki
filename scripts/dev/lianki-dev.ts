@@ -442,8 +442,20 @@ async function main(): Promise<number> {
       fail(EXIT.usage, `${cmd.message}\n${json ? "" : USAGE.support}`.trim());
     if (cmd.op === "history") return runSupportHistory(cmd, json);
     const f = await facts(g, rest, false);
-    if (!g.pair && !f.chatGrant && !f.evalGrant)
-      fail(EXIT.notReady, doctorFindings(f).find((x) => x.check === "grant")!.line);
+    if (!g.pair) {
+      if (cmd.op === "connect" || cmd.op === "watch") {
+        if (!f.chatGrant) {
+          fail(
+            EXIT.notReady,
+            f.evalGrant
+              ? `support ${cmd.op} needs a saved chat grant (.debug-chat-token.json), not an eval-only grant (eval.ts chat only loads the chat grant): a human runs \`lianki-dev listen --pair\` once and the owner taps Allow`
+              : doctorFindings(f).find((x) => x.check === "grant")!.line,
+          );
+        }
+      } else if (!f.chatGrant && !f.evalGrant) {
+        fail(EXIT.notReady, doctorFindings(f).find((x) => x.check === "grant")!.line);
+      }
+    }
     if (cmd.op === "connect") return runSupportConnect(cmd, repo, g.pair);
     if (cmd.op === "watch") return runSupportWatch(cmd, repo, g.pair);
     return runEval(cmd.op, repo, cmd.evalArgv);

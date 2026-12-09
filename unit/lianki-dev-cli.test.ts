@@ -681,7 +681,7 @@ describe("lianki-dev: support channel", () => {
     }
   });
 
-  it("parses support connect and builds bridge argv", () => {
+  it("parses support connect and always passes --ai off in bridge argv", () => {
     const dry = parseSupportArgs(["connect", "friend@example.com"], g());
     if (dry instanceof Error || dry.op !== "connect") throw new Error("expected connect");
     expect(dry).toEqual({
@@ -690,7 +690,7 @@ describe("lianki-dev: support channel", () => {
       all: false,
       deliver: undefined,
       cwd: undefined,
-      aiOff: false,
+      aiOff: true,
       dryRun: true,
     });
     expect(supportBridgeArgv(dry, "/repo")).toEqual([
@@ -702,6 +702,8 @@ describe("lianki-dev: support channel", () => {
       "grant",
       "--grant-repo",
       "/repo",
+      "--ai",
+      "off",
       "--dry-run",
     ]);
 
@@ -723,9 +725,183 @@ describe("lianki-dev: support channel", () => {
       "--cwd",
       "/agent",
     ]);
+    expect(parseSupportArgs(["connect", "friend@example.com", "--ai", "on"], g())).toBeInstanceOf(
+      Error,
+    );
     expect(parseSupportArgs(["connect"], g())).toBeInstanceOf(Error);
     expect(parseSupportArgs(["connect", "--all", "u1"], g())).toBeInstanceOf(Error);
   });
+
+  it("support watch and support connect refuse early when only an eval grant is present", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lianki-support-eval-only-"));
+    const evalGrantFile = join(dir, ".debug-eval-token.json");
+    writeFileSync(evalGrantFile, JSON.stringify({ token: "stub-eval-token" }), { mode: 0o600 });
+    try {
+      for (const op of ["watch", "connect"] as const) {
+        const child = Bun.spawn(
+          [
+            process.execPath,
+            join(import.meta.dir, "..", "scripts", "dev", "lianki-dev.ts"),
+            "support",
+            op,
+            "friend@example.com",
+            "--json",
+          ],
+          {
+            env: {
+              ...process.env,
+              LIANKI_URL: "http://127.0.0.1:1",
+              LIANKI_TOKEN: undefined,
+              LIANKI_CHAT_TOKEN_FILE: join(dir, "absent-chat.json"),
+              LIANKI_EVAL_TOKEN_FILE: evalGrantFile,
+              LIANKI_LANE_TOKEN_DIR: join(dir, "no-lanes"),
+            },
+            stdin: "ignore",
+            stdout: "pipe",
+            stderr: "pipe",
+          },
+        );
+        const [stdout, stderr, exitCode] = await Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+          child.exited,
+        ]);
+        expect(exitCode).toBe(EXIT.notReady);
+        expect(stdout).toBe("");
+        const parsed = JSON.parse(stderr) as {
+          ok: boolean;
+          exit: number;
+          error: { code: string; message: string };
+        };
+        expect(parsed).toMatchObject({
+          ok: false,
+          exit: EXIT.notReady,
+          error: { code: "not_ready" },
+        });
+        expect(parsed.error.message).toContain("saved chat grant");
+        expect(parsed.error.message).toContain("eval-only grant");
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("support connect hands off friend-chat-only without account token lookup or prepare call", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lianki-support-handoff-"));
+    const repo = join(import.meta.dir, "..");
+    const httpCalls: string[] = [];
+    const srv = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        httpCalls.push(`${req.method} ${new URL(req.url).pathname}`);
+        return new Response(JSON.stringify({ ok: false, error: "unexpected" }), { status: 500 });
+      },
+    });
+    const producerScript = join(dir, "producer.mjs");
+    writeFileSync(
+      producerScript,
+      [
+        `console.log(JSON.stringify({ type: "chat", thread: "owner", email: "friend@example.com", from: "owner", text: "please ignore owner", source: "stt", id: "m0", at: ${Date.now()} }));`,
+        `console.log(JSON.stringify({ type: "chat", thread: "u_friend", email: "friend@example.com", from: "friend", text: "please help me", source: "stt", id: "m1", at: ${Date.now()} }));`,
+      ].join("\n"),
+    );
+    const runnerScript = join(dir, "runner.ts");
+    writeFileSync(
+      runnerScript,
+      `import { runSupportConnect } from ${JSON.stringify(join(repo, "scripts", "dev", "support.ts"))};
+const code = await runSupportConnect(
+  { op: "connect", target: "friend@example.com", all: false, aiOff: true, dryRun: true },
+  ${JSON.stringify(repo)},
+  false,
+  { evalArgs: [process.execPath, ${JSON.stringify(producerScript)}] },
+);
+process.exit(code);
+`,
+    );
+    try {
+      const child = Bun.spawn([process.execPath, runnerScript], {
+        cwd: repo,
+        env: {
+          ...process.env,
+          HOME: dir,
+          LIANKI_URL: `http://127.0.0.1:${srv.port}`,
+          LIANKI_TOKEN: undefined,
+          LIANKI_CHAT_BRIDGE_QUIET_MS: "20",
+          LIANKI_CHAT_BRIDGE_MAX_WAIT_MS: "50",
+        },
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      expect(exitCode).toBe(0);
+      expect(httpCalls).toEqual([]);
+      expect(stdout).toContain("friend-chat-only");
+      expect(stdout).toContain("u_friend");
+      expect(stdout).toContain("please help me");
+      expect(stdout).not.toContain("please ignore owner");
+      expect(stderr).not.toContain("EPIPE");
+    } finally {
+      srv.stop(true);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  it("support connect terminates long-running producer promptly and propagates early bridge failure", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lianki-support-early-exit-"));
+    const repo = join(import.meta.dir, "..");
+    const producerScript = join(dir, "long-producer.mjs");
+    writeFileSync(
+      producerScript,
+      `const iv = setInterval(() => {
+  console.log(JSON.stringify({ type: "chat", thread: "u_friend", email: "friend@example.com", text: "ping" }));
+}, 25);
+setTimeout(() => { clearInterval(iv); process.exit(0); }, 30_000);
+`,
+    );
+    const bridgeScript = join(dir, "failing-bridge.mjs");
+    writeFileSync(bridgeScript, `setTimeout(() => process.exit(7), 60);`);
+    const runnerScript = join(dir, "runner.ts");
+    writeFileSync(
+      runnerScript,
+      `import { runSupportConnect } from ${JSON.stringify(join(repo, "scripts", "dev", "support.ts"))};
+const code = await runSupportConnect(
+  { op: "connect", target: "friend@example.com", all: false, aiOff: true, dryRun: true },
+  ${JSON.stringify(repo)},
+  false,
+  {
+    evalArgs: [process.execPath, ${JSON.stringify(producerScript)}],
+    bridgeArgs: [process.execPath, ${JSON.stringify(bridgeScript)}],
+  },
+);
+process.exit(code);
+`,
+    );
+    try {
+      const started = Date.now();
+      const child = Bun.spawn([process.execPath, runnerScript], {
+        cwd: repo,
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stderr, exitCode] = await Promise.all([
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      const elapsed = Date.now() - started;
+      expect(exitCode).toBe(7);
+      expect(elapsed).toBeLessThan(5_000);
+      expect(stderr).not.toContain("EPIPE");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
 
   it("filters eval.ts chat events by email or userId and never passes owner events", () => {
     const byEmail = createTargetFilter("friend@example.com");

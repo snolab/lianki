@@ -56,18 +56,24 @@ export async function runSupportWatch(
   return await evalChild.exited;
 }
 
+export type SupportConnectOpts = {
+  evalArgs?: string[];
+  bridgeArgs?: string[];
+};
+
 export async function runSupportConnect(
   cmd: SupportConnect,
   repo: string,
   pair: boolean,
+  opts?: SupportConnectOpts,
 ): Promise<number> {
-  const evalArgs = [
+  const evalArgs = opts?.evalArgs ?? [
     process.execPath,
     join(repo, "scripts", "dev", "eval.ts"),
     "chat",
     ...(pair ? [] : ["--no-pair"]),
   ];
-  const bridgeArgs = [
+  const bridgeArgs = opts?.bridgeArgs ?? [
     process.execPath,
     join(repo, "packages", "lianki-cli", "lianki.mjs"),
     ...supportBridgeArgv(cmd, repo),
@@ -86,11 +92,41 @@ export async function runSupportConnect(
     stderr: "inherit",
   });
 
+  let bridgeExited = false;
+  let evalExited = false;
+  let bridgeExitedFirst = false;
+
   const stop = (sig: NodeJS.Signals) => {
-    evalChild.kill(sig);
-    bridgeChild.kill(sig);
+    if (!evalExited) {
+      try {
+        evalChild.kill(sig);
+      } catch {}
+    }
+    if (!bridgeExited) {
+      try {
+        bridgeChild.kill(sig);
+      } catch {}
+    }
   };
-  for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => stop(sig));
+  const onSigint = () => stop("SIGINT");
+  const onSigterm = () => stop("SIGTERM");
+  process.on("SIGINT", onSigint);
+  process.on("SIGTERM", onSigterm);
+
+  const evalDone = evalChild.exited.then((code) => {
+    evalExited = true;
+    return code;
+  });
+  const bridgeDone = bridgeChild.exited.then((code) => {
+    bridgeExited = true;
+    if (!evalExited) {
+      bridgeExitedFirst = true;
+      try {
+        evalChild.kill("SIGTERM");
+      } catch {}
+    }
+    return code;
+  });
 
   const keep = createTargetFilter(cmd.all ? undefined : cmd.target);
   const dec = new TextDecoder();
@@ -99,25 +135,45 @@ export async function runSupportConnect(
   const pump = (async () => {
     try {
       for await (const chunk of evalChild.stdout as ReadableStream<Uint8Array>) {
+        if (bridgeExited) break;
         buf += dec.decode(chunk, { stream: true });
         let nl: number;
         while ((nl = buf.indexOf("\n")) >= 0) {
           const line = buf.slice(0, nl).trim();
           buf = buf.slice(nl + 1);
-          if (!line) continue;
+          if (!line || bridgeExited) continue;
           try {
             const ev = JSON.parse(line) as Record<string, unknown>;
-            if (keep(ev)) bridgeChild.stdin.write(`${line}\n`);
+            if (keep(ev) && !bridgeExited) {
+              try {
+                bridgeChild.stdin.write(`${line}\n`);
+              } catch {
+                // Bridge exited early / closed stdin: stop pumping cleanly (no unhandled EPIPE).
+                return;
+              }
+            }
           } catch {
             // Non-JSON line from eval.ts: ignore on the bridge pipe.
           }
         }
       }
+    } catch {
+      // Ignore stream cancellation when evalChild is terminated after early bridge exit.
     } finally {
-      bridgeChild.stdin.end();
+      if (!bridgeExited) {
+        try {
+          bridgeChild.stdin.end();
+        } catch {}
+      }
     }
   })();
 
-  const [evalCode, bridgeCode] = await Promise.all([evalChild.exited, bridgeChild.exited, pump]);
-  return evalCode !== 0 ? evalCode : bridgeCode;
+  try {
+    const [evalCode, bridgeCode] = await Promise.all([evalDone, bridgeDone, pump]);
+    if (bridgeExitedFirst) return bridgeCode;
+    return evalCode !== 0 ? evalCode : bridgeCode;
+  } finally {
+    process.off("SIGINT", onSigint);
+    process.off("SIGTERM", onSigterm);
+  }
 }
