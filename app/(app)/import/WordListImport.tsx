@@ -22,6 +22,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ColumnMapper, CardPreview } from "./ColumnMapper";
 import { SealSwitch } from "@/app/components/SealSwitch";
+import { FixedCsvError, type FixedMode } from "@/lib/import/fixed-csv";
 import type { ColumnMapping } from "@/lib/import/column-map";
 import { useIntlayer, useLocale } from "next-intlayer";
 import {
@@ -45,7 +46,7 @@ const fill = (s: unknown, vars: Record<string, string | number>) =>
   Object.entries(vars).reduce((out, [k, v]) => out.replaceAll(`{${k}}`, String(v)), text(s));
 
 type Source = { text: string; fileName: string };
-type Done = { listId: string; added: number; name: string };
+type Done = { reused?: boolean; listId: string; added: number; name: string };
 type ErrorKey =
   | "errEmpty"
   | "errBinary"
@@ -141,6 +142,9 @@ export default function WordListImport({
   /** The table's columns (null for a plain list) and the user's mapping of them. */
   const [shape, setShape] = useState<TableShape | null>(null);
   const [mapping, setMapping] = useState<ColumnMapping | null>(null);
+  const [mode, setMode] = useState<FixedMode | "custom">("custom");
+  const [fixedError, setFixedError] = useState("");
+  const zh = locale.startsWith("zh");
   const [headerOn, setHeaderOn] = useState(false);
   /** What the preview counts were asked for, so a moved chip asks again. */
   const asked = useRef("");
@@ -168,6 +172,7 @@ export default function WordListImport({
   }, [seed?.rev, signedIn]);
 
   const reset = () => {
+    setFixedError("");
     setShape(null);
     setMapping(null);
     asked.current = "";
@@ -191,7 +196,9 @@ export default function WordListImport({
     return b;
   };
 
-  const check = async (src: Source) => {
+  const check = async (src: Source, selected = mode) => {
+    setFixedError("");
+    setSource(src);
     setError(null);
     setDone(null);
     setPreview(null);
@@ -199,7 +206,26 @@ export default function WordListImport({
     let sh: TableShape;
     try {
       sh = tableShape(src.text, src.fileName);
+      if (selected !== "custom") parseWordList(src.text, src.fileName, { mode: selected });
     } catch (e) {
+      if (e instanceof FixedCsvError) {
+        const reason =
+          e.reason === "header"
+            ? zh
+              ? "表头必须恰好出现一次"
+              : "header must occur exactly once"
+            : e.reason === "empty"
+              ? zh
+                ? "不能为空"
+                : "is empty"
+              : zh
+                ? "超过长度限制"
+                : "is too long";
+        setFixedError(
+          zh ? `第 ${e.line} 行，${e.field}：${reason}` : `Line ${e.line}, ${e.field}: ${reason}`,
+        );
+        return;
+      }
       setError(e instanceof WordListError ? (ERROR_OF[e.code] ?? "errFailed") : "errFailed");
       return;
     }
@@ -210,12 +236,17 @@ export default function WordListImport({
     setSource(src);
     setBusy("checking");
     try {
-      const how = table ? { mapping: sh.defaults, header: sh.header } : {};
+      const how =
+        selected !== "custom"
+          ? { mode: selected }
+          : table
+            ? { mapping: sh.defaults, header: sh.header }
+            : {};
       asked.current = JSON.stringify(how);
       const p = (await post({ step: "preview", ...src, ...how })) as PreviewAnswer;
       setPreview(p);
       setName(listNameFrom(src.fileName) || text(t.pastedName));
-      setLang(p.lang);
+      setLang(selected === "custom" ? p.lang : "en");
     } catch (e) {
       setError(ERROR_OF[(e as Error).message] ?? "errFailed");
     } finally {
@@ -242,11 +273,12 @@ export default function WordListImport({
   };
 
   /** The mapping step's answer, as the server takes it; nothing for a plain list. */
-  const how = () => (shape && mapping ? { mapping, header: headerOn } : {});
+  const how = () =>
+    mode !== "custom" ? { mode } : shape && mapping ? { mapping, header: headerOn } : {};
 
   // A moved chip or the header switch: the counts again, once the chips rest.
   useEffect(() => {
-    if (!source || !shape || !mapping || busy) return;
+    if (mode !== "custom" || !source || !shape || !mapping || busy) return;
     const key = JSON.stringify({ mapping, header: headerOn });
     if (key === asked.current) return;
     const timer = setTimeout(async () => {
@@ -261,7 +293,7 @@ export default function WordListImport({
     }, 400);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- post and source are stable per file
-  }, [mapping, headerOn, source, shape, busy]);
+  }, [mode, mapping, headerOn, source, shape, busy]);
 
   /** The first rows as the cards will hold them, from this page's own parse. */
   const cards = useMemo(() => {
@@ -270,21 +302,21 @@ export default function WordListImport({
       return parseWordList(
         source.text,
         source.fileName,
-        shape && mapping ? { mapping, header: headerOn } : {},
+        mode !== "custom" ? { mode } : shape && mapping ? { mapping, header: headerOn } : {},
       ).rows.slice(0, 4);
     } catch {
       return [];
     }
-  }, [source, shape, mapping, headerOn]);
+  }, [source, shape, mapping, headerOn, mode]);
 
   const commit = async () => {
     if (!source || !preview || !lang || !name.trim()) return;
-    if (mapping && !mapping.term.length) return;
+    if (mode === "custom" && mapping && !mapping.term.length) return;
     setBusy("adding");
     setError(null);
     try {
       const b = await post({ step: "commit", ...source, ...how(), name: name.trim(), lang });
-      setDone({ listId: b.listId, added: b.added, name: name.trim() });
+      setDone({ reused: b.reused, listId: b.listId, added: b.added, name: name.trim() });
       setPreview(null);
       onAdded?.(b.listId);
       // This device's copy of the list's words, so /words opens with them.
@@ -356,6 +388,34 @@ export default function WordListImport({
         </div>
       </div>
 
+      {signedIn && !done && !seed && (
+        <label className="mb-3 grid gap-1 text-sm">
+          {zh ? "导入格式" : "Import format"}
+          <select
+            data-qa="wordlist-mode"
+            disabled={busy !== null}
+            value={mode}
+            onChange={(e) => {
+              const selected = e.target.value as typeof mode;
+              setMode(selected);
+              if (source) void check(source, selected);
+            }}
+          >
+            <option value="custom">{zh ? "自定义列映射" : "Custom column mapping"}</option>
+            <option value="bilingual">{zh ? "双语例句" : "Bilingual examples"}</option>
+            <option value="word-only">{zh ? "仅词条和释义" : "Word and gloss only"}</option>
+          </select>
+          {mode !== "custom" && (
+            <small>
+              {zh ? "必填列" : "Required headers"} ·{" "}
+              {mode === "bilingual"
+                ? "英文词条 · 中文词义 · 英文例句 · 中文句译"
+                : "英文词条 · 中文词义"}
+            </small>
+          )}
+        </label>
+      )}
+      {fixedError && <p role="alert">{fixedError}</p>}
       {!signedIn ? (
         <p className="text-sm p-3 rounded-lg bg-amber-50 text-amber-900 dark:bg-amber-950 dark:text-amber-100">
           {t.errSignIn}
@@ -363,7 +423,11 @@ export default function WordListImport({
       ) : done ? (
         <div className="p-4 rounded-lg bg-green-50 text-green-900 dark:bg-green-950 dark:text-green-100">
           <p className="font-medium" data-qa="wordlist-done">
-            {fill(t.done, { n: n(done.added), name: done.name })}
+            {done.reused
+              ? zh
+                ? "这份词表已导入，可打开原词表继续复习。"
+                : "Already imported. Open your existing list to continue."
+              : fill(t.done, { n: n(done.added), name: done.name })}
           </p>
           <div className="mt-3 flex flex-wrap gap-3">
             <a
@@ -496,7 +560,7 @@ export default function WordListImport({
                 : t.headerNone}
           </p>
 
-          {shape && mapping && (
+          {mode === "custom" && shape && mapping && (
             <>
               <div className="mt-4 flex min-h-11 items-center gap-2 text-sm">
                 <span id="wordlist-header-label">{t.firstRowHeader}</span>
@@ -518,7 +582,7 @@ export default function WordListImport({
               />
             </>
           )}
-          <CardPreview rows={cards} lang={lang || undefined} />
+          <CardPreview bilingual={mode === "bilingual"} rows={cards} lang={lang || undefined} />
 
           {preview.fresh > 0 ? (
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
@@ -551,7 +615,10 @@ export default function WordListImport({
                 type="button"
                 data-qa="wordlist-add"
                 disabled={
-                  busy !== null || !lang || !name.trim() || (!!mapping && !mapping.term.length)
+                  busy !== null ||
+                  !lang ||
+                  !name.trim() ||
+                  (mode === "custom" && !!mapping && !mapping.term.length)
                 }
                 onClick={commit}
                 className="sm:col-span-2 py-3 rounded-lg bg-blue-700 text-white hover:bg-blue-800 font-medium disabled:opacity-50"

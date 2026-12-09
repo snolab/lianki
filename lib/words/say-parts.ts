@@ -150,7 +150,7 @@ export function exampleParts(ex: string, lang: string, uiLocale: string): SayPar
  * empty parts and repeats left out.
  */
 export function sayParts(
-  it: SpokenCard & { ex?: string },
+  it: SpokenCard & { ex?: string; exTr?: string },
   lang: string,
   readingOnBack: boolean,
   uiLocale: string,
@@ -164,7 +164,14 @@ export function sayParts(
         ? [{ kind: "meaning", text: meaning, lang: meaningLang(meaning, uiLocale) }]
         : [],
     // Past the server's limit (400) a part is left to the browser's speech.
-    example: ex && ex !== word ? exampleParts(ex, lang, uiLocale) : [],
+    example:
+      ex && ex !== word
+        ? it.exTr &&
+          lang === "en" &&
+          !/[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u.test(ex)
+          ? [{ kind: "example", text: ex, lang }]
+          : exampleParts(ex, lang, uiLocale)
+        : [],
   };
   const parts: SayPart[] = [];
   if (word) parts.push({ kind: "word", text: word, lang });
