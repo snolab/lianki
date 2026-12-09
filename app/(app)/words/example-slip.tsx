@@ -37,7 +37,7 @@ export function ExampleSlip({
     <div className="slip-example-content" ref={face}>
       <div className="flex items-baseline gap-2">
         {stamp}
-        <strong>{term}</strong>
+        <strong className="slip-term">{term}</strong>
         <small className="ml-auto shrink-0 opacity-60">{status}</small>
       </div>
       <div className={back}>{meaning}</div>

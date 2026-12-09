@@ -2,6 +2,10 @@ import { emptyMapping, type Slot } from "./column-map";
 import { MAX_LEN } from "@/lib/words/anki";
 
 export type FixedMode = "bilingual" | "word-only";
+export const FIXED_SLOTS: Record<FixedMode, readonly Slot[]> = {
+  bilingual: ["term", "back", "ex", "exTr"],
+  "word-only": ["term", "back"],
+};
 const fields = {
   term: "英文词条",
   back: "中文词义",
@@ -21,10 +25,8 @@ export class FixedCsvError extends Error {
 
 export function fixedColumns(header: string[], mode: FixedMode) {
   const mapping = emptyMapping();
-  const slots: (keyof typeof fields)[] =
-    mode === "bilingual" ? ["term", "back", "ex", "exTr"] : ["term", "back"];
-  for (const slot of slots) {
-    const name = fields[slot];
+  for (const slot of FIXED_SLOTS[mode]) {
+    const name = fields[slot as keyof typeof fields];
     const cols = header.map((v, n) => (v.trim() === name ? n : -1)).filter((n) => n >= 0);
     if (cols.length !== 1) throw new FixedCsvError(name, 1, "header");
     mapping[slot] = cols;

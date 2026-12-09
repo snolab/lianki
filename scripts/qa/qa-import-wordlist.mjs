@@ -532,6 +532,170 @@ try {
       await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
       "/words: no sideways scroll at phone width",
     );
+
+    // Fixed bilingual CSV: 16-locale labels, validation before dedup, 390px wrapped layout, and reuse.
+    // Open a clean page in the same iPhone context (Chromium clears touch emulation after fullPage screenshots).
+    const bPage = await ctx.newPage();
+    bPage.on("pageerror", (e) => errs.push(e.message));
+    const fixedBadDup = [
+      "原序号,中文句译,英文词条,中文词义,英文例句,原词条",
+      "1,它发光。,lamp,灯,It glows in the dark room.,Lamp",
+      "2,,Lamp,灯,It glows again.,Lamp",
+    ].join("\n");
+    const fixedLongEx =
+      "She practiced reading long sentences every evening beside the bright window before falling asleep.";
+    const fixedLongTr =
+      "她每天傍晚都会在明亮的窗边认真地练习朗读很长很长的英文句子，直到夜深困倦睡着为止。";
+    const fixedGood = [
+      "原序号,中文句译,英文词条,中文词义,英文例句,原词条",
+      `1,${fixedLongTr},lantern,灯笼,${fixedLongEx},Lantern`,
+      "2,微光闪烁。,glimmer,微光,A faint glimmer appeared.,Glimmer",
+    ].join("\n");
+
+    const gotoImport = async (url) => {
+      await Promise.all([
+        bPage.waitForResponse((r) => r.url().includes("/api/import/jobs") && r.ok()),
+        bPage.goto(url),
+      ]);
+      await bPage.locator('[data-qa="wordlist-mode"]').waitFor({ timeout: 15000 });
+    };
+
+    await gotoImport("/import?lang=ja");
+    const jaMode = bPage.locator('[data-qa="wordlist-mode"]');
+    const jaText = await bPage.locator('[data-qa="wordlist-import"]').innerText();
+    check(
+      !/\b(Import format|Bilingual examples|Word-only)\b/.test(jaText),
+      "/import?lang=ja: no leaked English fixed-mode labels",
+    );
+    await jaMode.selectOption("bilingual");
+    await bPage
+      .locator('[data-qa="wordlist-import"] small')
+      .filter({ hasText: "英文词条" })
+      .waitFor({ timeout: 5000 })
+      .catch(() => {});
+    const jaHint = await bPage.locator('[data-qa="wordlist-import"]').innerText();
+    check(
+      jaHint.includes("英文词条 · 中文词义 · 英文例句 · 中文句译") &&
+        !/Required headers/i.test(jaHint),
+      "/import?lang=ja: localized header hint keeps literal Chinese header names",
+    );
+    await bPage.locator('[data-qa="wordlist-file"]').setInputFiles({
+      name: `bad-dup-${scheme}.csv`,
+      mimeType: "text/csv",
+      buffer: Buffer.from(fixedBadDup),
+    });
+    const jaAlert = bPage
+      .locator('[data-qa="wordlist-import"] [role="alert"]')
+      .filter({ hasText: "中文句译" });
+    await jaAlert.waitFor({ timeout: 10000 });
+    const jaAlertText = await jaAlert.innerText();
+    check(
+      jaAlertText.includes("3") &&
+        jaAlertText.includes("中文句译") &&
+        !/Line \d+/i.test(jaAlertText),
+      `/import?lang=ja: duplicate row missing required field fails on line 3 (${jaAlertText})`,
+    );
+
+    await gotoImport("/import?lang=en");
+    await bPage.locator('[data-qa="wordlist-mode"]').selectOption("bilingual");
+    await bPage.locator('[data-qa="wordlist-file"]').setInputFiles({
+      name: `bilingual-${scheme}.csv`,
+      mimeType: "text/csv",
+      buffer: Buffer.from(fixedGood),
+    });
+    await bPage.locator('[data-qa="wordlist-preview-box"]').waitFor({ timeout: 15000 });
+    check(
+      /2 new/.test(await bPage.locator('[data-qa="wordlist-preview-box"]').innerText()),
+      `fixed bilingual preview (${scheme}): 2 new`,
+    );
+    await bPage.locator('[data-qa="wordlist-add"]').click();
+    await bPage.locator('[data-qa="wordlist-done"]').waitFor({ timeout: 15000 });
+    const firstDone = await bPage.locator('[data-qa="wordlist-done"]').innerText();
+    const listHref = await bPage
+      .locator('[data-qa="wordlist-import"] a[href^="/words?list="]')
+      .first()
+      .getAttribute("href");
+    check(
+      /Added 2 words/.test(firstDone) && !!listHref,
+      `fixed bilingual commit (${scheme}): added 2 words (${firstDone})`,
+    );
+
+    // Re-importing the exact same fixed CSV opens the existing list instead of duplicating it.
+    await bPage.getByRole("button", { name: /import another/i }).click();
+    await bPage.locator('[data-qa="wordlist-file"]').setInputFiles({
+      name: `bilingual-${scheme}.csv`,
+      mimeType: "text/csv",
+      buffer: Buffer.from(fixedGood),
+    });
+    await bPage.locator('[data-qa="wordlist-preview-box"]').waitFor({ timeout: 15000 });
+    await bPage.locator('[data-qa="wordlist-add"]').click();
+    await bPage.locator('[data-qa="wordlist-done"]').waitFor({ timeout: 15000 });
+    const reusedText = await bPage.locator('[data-qa="wordlist-done"]').innerText();
+    const reusedHref = await bPage
+      .locator('[data-qa="wordlist-import"] a[href^="/words?list="]')
+      .first()
+      .getAttribute("href");
+    check(
+      /Already imported/i.test(reusedText) && reusedHref === listHref,
+      `fixed bilingual re-import (${scheme}): reuses existing list (${reusedText})`,
+    );
+
+    // 390px iPhone layout on /words: full sentence + translation wrap cleanly without clipping or sideways scroll.
+    const wordsUrl = new URL(listHref, BASE);
+    wordsUrl.searchParams.set("lang", "en");
+    await bPage.goto(wordsUrl.pathname + wordsUrl.search);
+    const slips = bPage.locator('[role="listitem"] .slip-example-content');
+    await slips.first().waitFor({ timeout: 15000 });
+    // Let ResizeObserver settle after first paint before measuring row rects.
+    await bPage.waitForTimeout(200);
+    const layout = await bPage.evaluate(() => {
+      const items = [...document.querySelectorAll('[role="listitem"]')].filter((el) =>
+        el.querySelector(".slip-example-content"),
+      );
+      const first = items[0];
+      const second = items[1];
+      const content = first?.querySelector(".slip-example-content");
+      const contentRect = content?.getBoundingClientRect();
+      const firstRect = first?.getBoundingClientRect();
+      const secondRect = second?.getBoundingClientRect();
+      const exampleEl = content?.querySelector("[data-row-example]");
+      const trEl = content?.querySelector("[data-row-ex-tr]");
+      const lines = (el) => {
+        if (!el) return 0;
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return range.getClientRects().length;
+      };
+      return {
+        count: items.length,
+        text: content?.textContent ?? "",
+        scrollW: document.documentElement.scrollWidth,
+        innerW: window.innerWidth,
+        firstH: firstRect?.height ?? 0,
+        contentH: contentRect?.height ?? 0,
+        noOverlap: !secondRect || !firstRect || secondRect.top >= firstRect.bottom - 1,
+        exampleLines: lines(exampleEl),
+        trLines: lines(trEl),
+      };
+    });
+    check(
+      layout.count === 2 &&
+        layout.text.includes("lantern") &&
+        layout.text.includes(fixedLongEx) &&
+        layout.text.includes(fixedLongTr),
+      `390px bilingual slip (${scheme}): full wrapped text present (${layout.count} slips)`,
+    );
+    check(
+      layout.contentH > 80 &&
+        layout.firstH >= layout.contentH - 1 &&
+        layout.exampleLines >= 2 &&
+        layout.trLines >= 2 &&
+        layout.noOverlap &&
+        layout.scrollW <= layout.innerW + 1,
+      `390px bilingual layout (${scheme}): wrapped ${layout.exampleLines}/${layout.trLines} lines (h=${Math.round(layout.contentH)}/${Math.round(layout.firstH)}, scroll=${layout.scrollW}/${layout.innerW})`,
+    );
+    await bPage.close();
+
     check(errs.length === 0, `no page errors (${errs.join(" | ")})`);
     await ctx.close();
   }

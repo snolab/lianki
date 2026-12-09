@@ -2,11 +2,13 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { testSchema } from "@/lib/d1/testSchema";
 import { createTestD1, type TestD1Database } from "@/lib/d1/testDb";
 import {
+  STALE_WRITING_MS,
   handleImportJobs,
   handleWordImport,
   importAnyOn,
   type WordImportDeps,
 } from "@/lib/import/words-handler";
+import { termKey } from "@/lib/import/wordlist";
 import { isEntrySource } from "@/lib/words/entry-list";
 import { FLAGS } from "@/lib/flags";
 
@@ -289,5 +291,399 @@ describe("explicit CSV formats", () => {
     expect(await d1.prepare("SELECT count(*) AS n FROM word_lists").first<{ n: number }>()).toEqual(
       { n: 0 },
     );
+  });
+
+  test("bilingual lists keep the import:bilingual: source prefix for ExampleSlip isolation", async () => {
+    const a = await (await commit("bilingual")).json();
+    const b = await (await commit("word-only")).json();
+    const rowA = await d1
+      .prepare("SELECT source FROM word_lists WHERE id=?")
+      .bind(a.listId)
+      .first<{ source: string }>();
+    const rowB = await d1
+      .prepare("SELECT source FROM word_lists WHERE id=?")
+      .bind(b.listId)
+      .first<{ source: string }>();
+    expect(rowA?.source.startsWith("import:bilingual:")).toBe(true);
+    expect(isEntrySource(rowA?.source)).toBe(true);
+    expect(rowB?.source.startsWith("import:")).toBe(true);
+    expect(rowB?.source.startsWith("import:bilingual:")).toBe(false);
+  });
+
+  test("invalid duplicate row fails preview and commit before duplicate skipping or writing", async () => {
+    const badDup = `${text}\n2,,Lamp,灯,It glows again.,Lamp`;
+    for (const step of ["preview", "commit"] as const) {
+      const r = await handleWordImport(
+        post({ step, text: badDup, name: "dup", lang: "en", mode: "bilingual" }),
+        deps,
+      );
+      expect(r.status).toBe(400);
+      expect(await r.json()).toMatchObject({
+        error: "invalid-fixed-csv",
+        field: "中文句译",
+        line: 3,
+        reason: "empty",
+      });
+    }
+    const validDup = `${text}\n2,另一种译文。,Lamp,灯光,It glows brightly.,Lamp`;
+    const ok = await commit("bilingual", validDup);
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({ added: 1, skipped: 1 });
+    expect(await d1.prepare("SELECT count(*) AS n FROM word_lists").first<{ n: number }>()).toEqual(
+      { n: 1 },
+    );
+  });
+
+  test("active writing rejects concurrency while stale writing recovers post-createList without double writes", async () => {
+    const multi = `${text}\n2,它闪耀。,shine,闪耀,It shines.,shine`;
+    const t0 = new Date("2026-12-10T00:00:00.000Z");
+
+    // 1) Simulate a worker crash after createList with result_ref missing (partial entry present).
+    let pauseFirst!: () => void;
+    const firstAtBatch = new Promise<void>((resolve) => {
+      pauseFirst = resolve;
+    });
+    let releaseFirst!: () => void;
+    const gateFirst = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let failFirst = false;
+    const racingDb: Pick<TestD1Database, "prepare" | "batch" | "exec"> = {
+      prepare: (q) => d1.prepare(q),
+      exec: (q) => d1.exec(q),
+      batch: async (stmts) => {
+        pauseFirst();
+        await gateFirst;
+        if (failFirst) throw new Error("simulated late crash");
+        return d1.batch(stmts);
+      },
+    };
+
+    const firstReq = handleWordImport(
+      post({ step: "commit", text: multi, name: "recover", lang: "en", mode: "bilingual" }),
+      { ...deps, db: racingDb, now: () => t0 },
+    );
+    await firstAtBatch;
+
+    // Fresh retry within STALE_WRITING_MS must see 409 import-in-progress.
+    const withinWindow = await handleWordImport(
+      post({ step: "commit", text: multi, name: "recover", lang: "en", mode: "bilingual" }),
+      { ...deps, now: () => new Date(t0.getTime() + STALE_WRITING_MS - 1000) },
+    );
+    expect(withinWindow.status).toBe(409);
+    expect(await withinWindow.json()).toEqual({ error: "import-in-progress" });
+
+    // Remove result_ref + insert one partial entry to mimic interruption mid-sync with null result_ref.
+    const created = await d1
+      .prepare("SELECT id, source FROM word_lists WHERE email=?")
+      .bind(EMAIL)
+      .first<{ id: string; source: string }>();
+    expect(created?.id).toBeTruthy();
+    await d1.prepare("UPDATE import_jobs SET result_ref=NULL WHERE email=?").bind(EMAIL).run();
+
+    // Retry past STALE_WRITING_MS recovers via source, reuses the single list, and finishes cleanly.
+    const tStale = new Date(t0.getTime() + STALE_WRITING_MS + 1000);
+    const recovered = await handleWordImport(
+      post({ step: "commit", text: multi, name: "recover", lang: "en", mode: "bilingual" }),
+      { ...deps, now: () => tStale },
+    );
+    expect(recovered.status).toBe(200);
+    const recoveredBody = await recovered.json();
+    expect(recoveredBody).toMatchObject({ listId: created!.id, added: 2 });
+    expect(recoveredBody.reused).toBeUndefined();
+
+    // Unpause late writer with failure -> must NOT delete recovered list or overwrite done job.
+    failFirst = true;
+    releaseFirst();
+    const lateRes = await firstReq;
+    expect(lateRes.status).toBe(500);
+    expect(await d1.prepare("SELECT count(*) AS n FROM word_lists").first<{ n: number }>()).toEqual(
+      { n: 1 },
+    );
+    expect(
+      await d1.prepare("SELECT count(*) AS n FROM word_list_entries").first<{ n: number }>(),
+    ).toEqual({ n: 2 });
+    expect(
+      await d1
+        .prepare("SELECT status, result_ref FROM import_jobs")
+        .first<{ status: string; result_ref: string | null }>(),
+    ).toEqual({
+      status: "done",
+      result_ref: created!.id,
+    });
+
+    // Repeat commit now reopens the completed list cleanly.
+    const repeat = await (await commit("bilingual", multi)).json();
+    expect(repeat).toMatchObject({ listId: created!.id, reused: true });
+  });
+
+  test("stale writing with result_ref and partial entries recovers once; late finisher returns 409", async () => {
+    const multi = `${text}\n2,它闪耀。,shine,闪耀,It shines.,shine`;
+    const t0 = new Date("2026-12-10T01:00:00.000Z");
+
+    let pauseFirst!: () => void;
+    const firstAtBatch = new Promise<void>((resolve) => {
+      pauseFirst = resolve;
+    });
+    let releaseFirst!: () => void;
+    const gateFirst = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const racingDb: Pick<TestD1Database, "prepare" | "batch" | "exec"> = {
+      prepare: (q) => d1.prepare(q),
+      exec: (q) => d1.exec(q),
+      batch: async (stmts) => {
+        pauseFirst();
+        await gateFirst;
+        return d1.batch(stmts);
+      },
+    };
+
+    const firstReq = handleWordImport(
+      post({ step: "commit", text: multi, name: "recover-2", lang: "en", mode: "bilingual" }),
+      { ...deps, db: racingDb, now: () => t0 },
+    );
+    await firstAtBatch;
+
+    const jobRow = await d1
+      .prepare("SELECT id, result_ref FROM import_jobs WHERE email=?")
+      .bind(EMAIL)
+      .first<{ id: string; result_ref: string | null }>();
+    expect(jobRow?.result_ref).toBeTruthy();
+
+    // Seed 1 partial entry BEFORE stale recovery to simulate partial entries left from crash.
+    await d1
+      .prepare(
+        `INSERT INTO word_list_entries (email, list_id, key, position, term, back, ex, ex_tr, updated_at)
+         VALUES (?, ?, ?, 0, 'lamp', '灯', 'It glows.', '它发光。', ?)`,
+      )
+      .bind(EMAIL, jobRow!.result_ref, termKey("lamp"), t0.toISOString())
+      .run();
+
+    const recovered = await handleWordImport(
+      post({ step: "commit", text: multi, name: "recover-2", lang: "en", mode: "bilingual" }),
+      { ...deps, now: () => new Date(t0.getTime() + STALE_WRITING_MS + 1000) },
+    );
+    expect(recovered.status).toBe(200);
+    expect(await recovered.json()).toMatchObject({ listId: jobRow!.result_ref });
+
+    // Late writer finishes batch afterward: fenced finish() sees 0 changes and returns 409 without corruption.
+    releaseFirst();
+    const lateRes = await firstReq;
+    expect(lateRes.status).toBe(409);
+    expect(await lateRes.json()).toEqual({ error: "import-in-progress" });
+    expect(await d1.prepare("SELECT count(*) AS n FROM word_lists").first<{ n: number }>()).toEqual(
+      { n: 1 },
+    );
+    const terms = await d1
+      .prepare("SELECT term FROM word_list_entries ORDER BY term")
+      .all<{ term: string }>();
+    expect(terms.results.map((r) => r.term)).toEqual(["lamp", "shine"]);
+  });
+
+  const interceptRun = (
+    match: string,
+    opts?: {
+      once?: boolean;
+      onBatch?: (stmts: Parameters<TestD1Database["batch"]>[0]) => Promise<unknown[]>;
+    },
+  ) => {
+    let hit!: () => void;
+    const atGate = new Promise<void>((r) => {
+      hit = r;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    let armed = true;
+    const db: Pick<TestD1Database, "prepare" | "batch" | "exec"> = {
+      exec: (q) => d1.exec(q),
+      batch: (stmts) => (opts?.onBatch ? opts.onBatch(stmts) : d1.batch(stmts)),
+      prepare: (q) => {
+        const real = d1.prepare(q);
+        if (!armed || !q.includes(match)) return real;
+        if (opts?.once) armed = false;
+        return {
+          bind: (...args: unknown[]) => {
+            const bound = real.bind(...args);
+            return {
+              first: <T = Record<string, unknown>>(col?: string) => bound.first<T>(col),
+              all: <T = Record<string, unknown>>() => bound.all<T>(),
+              run: async () => {
+                hit();
+                await gate;
+                return bound.run();
+              },
+            };
+          },
+        } as unknown as ReturnType<TestD1Database["prepare"]>;
+      },
+    };
+    return { db, atGate, release };
+  };
+
+  test("stale writer paused before createList resumes after replacement claim without double lists", async () => {
+    const multi = `${text}\n2,它闪耀。,shine,闪耀,It shines.,shine`;
+    const t0 = new Date("2026-12-10T02:00:00.000Z");
+    const t1 = new Date(t0.getTime() + STALE_WRITING_MS + 1000);
+
+    // Pause both Writer A (t0) and replacement Writer B (t1) BEFORE INSERT INTO word_lists
+    // so neither saw an existing list at lookup time.
+    const a = interceptRun("INSERT INTO word_lists", { once: true });
+    const b = interceptRun("INSERT INTO word_lists", { once: true });
+    const reqA = handleWordImport(
+      post({ step: "commit", text: multi, name: "race", lang: "en", mode: "bilingual" }),
+      { ...deps, db: a.db, now: () => t0 },
+    );
+    await a.atGate;
+
+    const reqB = handleWordImport(
+      post({ step: "commit", text: multi, name: "race", lang: "en", mode: "bilingual" }),
+      { ...deps, db: b.db, now: () => t1 },
+    );
+    await b.atGate;
+
+    // Stale Writer A resumes first: atomic createClaimedList sees t0 != t1 and rejects with 409.
+    a.release();
+    const resA = await reqA;
+    expect(resA.status).toBe(409);
+    expect(await resA.json()).toEqual({ error: "import-in-progress" });
+
+    b.release();
+    const resB = await reqB;
+    expect(resB.status).toBe(200);
+    const bodyB = await resB.json();
+    expect(bodyB).toMatchObject({ added: 2 });
+    expect(await d1.prepare("SELECT count(*) AS n FROM word_lists").first<{ n: number }>()).toEqual(
+      { n: 1 },
+    );
+    expect(
+      await d1.prepare("SELECT count(*) AS n FROM word_list_entries").first<{ n: number }>(),
+    ).toEqual({ n: 2 });
+    expect(
+      await d1
+        .prepare("SELECT status, result_ref FROM import_jobs WHERE email=?")
+        .bind(EMAIL)
+        .first<{ status: string; result_ref: string | null }>(),
+    ).toEqual({ status: "done", result_ref: bodyB.listId });
+  });
+
+  test("interleaved retry stays locked until failed list cleanup deletes half-list", async () => {
+    const multi = `${text}\n2,它闪耀。,shine,闪耀,It shines.,shine`;
+    const t0 = new Date("2026-12-10T03:00:00.000Z");
+
+    const paused = interceptRun("DELETE FROM word_lists", {
+      onBatch: async () => {
+        throw new Error("sync boom");
+      },
+    });
+    const failedReq = handleWordImport(
+      post({ step: "commit", text: multi, name: "cleanup", lang: "en", mode: "bilingual" }),
+      { ...deps, db: paused.db, now: () => t0 },
+    );
+    await paused.atGate;
+
+    // Status stays 'writing' while list deletion is in flight: immediate retry sees 409, not a doomed list.
+    const immediateDuringCleanup = await handleWordImport(
+      post({ step: "commit", text: multi, name: "cleanup", lang: "en", mode: "bilingual" }),
+      { ...deps, now: () => new Date(t0.getTime() + 500) },
+    );
+    expect(immediateDuringCleanup.status).toBe(409);
+
+    paused.release();
+    const failedRes = await failedReq;
+    expect(failedRes.status).toBe(500);
+    expect(await d1.prepare("SELECT count(*) AS n FROM word_lists").first<{ n: number }>()).toEqual(
+      { n: 0 },
+    );
+    expect(
+      await d1
+        .prepare("SELECT status, result_ref FROM import_jobs WHERE email=?")
+        .bind(EMAIL)
+        .first<{ status: string; result_ref: string | null }>(),
+    ).toEqual({ status: "failed", result_ref: null });
+
+    // Immediate retry after cleanup completes cleanly with one intact list.
+    const retryRes = await commit("bilingual", multi);
+    expect(retryRes.status).toBe(200);
+    expect(await retryRes.json()).toMatchObject({ added: 2 });
+    expect(await d1.prepare("SELECT count(*) AS n FROM word_lists").first<{ n: number }>()).toEqual(
+      { n: 1 },
+    );
+  });
+
+  test("stale failure cleanup cannot delete an adopted list; zero-row result_ref update returns 409", async () => {
+    const multi = `${text}\n2,它闪耀。,shine,闪耀,It shines.,shine`;
+    const t0 = new Date("2026-12-10T04:00:00.000Z");
+    const t1 = new Date(t0.getTime() + STALE_WRITING_MS + 1000);
+
+    // Subcase A: failing Writer A pauses right before deleteClaimedList until Writer B adopts & finishes.
+    const pausedDel = interceptRun("DELETE FROM word_lists", {
+      onBatch: async () => {
+        throw new Error("sync boom");
+      },
+    });
+    const reqA = handleWordImport(
+      post({ step: "commit", text: multi, name: "adopt", lang: "en", mode: "bilingual" }),
+      { ...deps, db: pausedDel.db, now: () => t0 },
+    );
+    await pausedDel.atGate;
+
+    const reqB = await handleWordImport(
+      post({ step: "commit", text: multi, name: "adopt", lang: "en", mode: "bilingual" }),
+      { ...deps, now: () => t1 },
+    );
+    expect(reqB.status).toBe(200);
+    const adopted = await reqB.json();
+
+    pausedDel.release();
+    expect((await reqA).status).toBe(500);
+    expect(await d1.prepare("SELECT count(*) AS n FROM word_lists").first<{ n: number }>()).toEqual(
+      { n: 1 },
+    );
+    expect(
+      await d1.prepare("SELECT count(*) AS n FROM word_list_entries").first<{ n: number }>(),
+    ).toEqual({ n: 2 });
+    expect(
+      await d1
+        .prepare("SELECT status, result_ref FROM import_jobs WHERE email=?")
+        .bind(EMAIL)
+        .first<{ status: string; result_ref: string | null }>(),
+    ).toEqual({ status: "done", result_ref: adopted.listId });
+
+    // Subcase B: zero-row result_ref UPDATE aborts with 409 without reaching sync.
+    await d1
+      .prepare(
+        "UPDATE import_jobs SET status='writing', result_ref=NULL, updated_at=? WHERE email=?",
+      )
+      .bind(t0.toISOString(), EMAIL)
+      .run();
+    let syncCalled = false;
+    const pausedRef = interceptRun("SET result_ref = ?", {
+      onBatch: async (stmts) => {
+        syncCalled = true;
+        return d1.batch(stmts);
+      },
+    });
+    const reqLegacy = handleWordImport(
+      post({ step: "commit", text: multi, name: "adopt", lang: "en", mode: "bilingual" }),
+      { ...deps, db: pausedRef.db, now: () => t1 },
+    );
+    await pausedRef.atGate;
+
+    // Steal claim before reqLegacy's result_ref UPDATE executes.
+    const t2 = new Date(t1.getTime() + STALE_WRITING_MS + 1000);
+    const stolen = await handleWordImport(
+      post({ step: "commit", text: multi, name: "adopt", lang: "en", mode: "bilingual" }),
+      { ...deps, now: () => t2 },
+    );
+    expect(stolen.status).toBe(200);
+
+    pausedRef.release();
+    const refRaceRes = await reqLegacy;
+    expect(refRaceRes.status).toBe(409);
+    expect(await refRaceRes.json()).toEqual({ error: "import-in-progress" });
+    expect(syncCalled).toBe(false);
   });
 });

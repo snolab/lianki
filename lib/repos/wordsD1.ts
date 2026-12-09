@@ -271,6 +271,67 @@ export class WordsD1Repo {
       .run();
   }
 
+  private async deleteListChildren(id: string): Promise<void> {
+    for (const table of ["word_reviews", "word_cards", "word_list_entries"]) {
+      await this.db
+        .prepare(`DELETE FROM ${table} WHERE email = ? AND list_id = ?`)
+        .bind(this.email, id)
+        .run();
+    }
+  }
+
+  /** Insert a reserved list id only while an import_jobs writing claim stays active. */
+  async createClaimedList(
+    input: { id: string; name: string; lang: string; source: string; params?: unknown },
+    claim: { jobId: string; updatedAt: string },
+  ): Promise<boolean> {
+    const at = new Date().toISOString();
+    const res = (await this.db
+      .prepare(
+        `INSERT INTO word_lists (email, id, name, lang, source, cursor, params, created_at, updated_at, position)
+         SELECT ?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, ?7,
+           (SELECT COALESCE(MAX(position), -1) + 1 FROM word_lists WHERE email = ?1)
+         WHERE EXISTS (
+           SELECT 1 FROM import_jobs
+           WHERE id = ?8 AND email = ?1 AND status = 'writing' AND updated_at = ?9
+         )`,
+      )
+      .bind(
+        this.email,
+        input.id,
+        input.name,
+        input.lang,
+        input.source,
+        JSON.stringify(normalizeParams(input.params)),
+        at,
+        claim.jobId,
+        claim.updatedAt,
+      )
+      .run()) as { meta?: { changes?: number } };
+    return (res?.meta?.changes ?? 0) > 0;
+  }
+
+  /** Remove a newly created list only while the caller still owns the writing claim. */
+  async deleteClaimedList(
+    id: string,
+    claim: { jobId: string; updatedAt: string },
+  ): Promise<boolean> {
+    const res = (await this.db
+      .prepare(
+        `DELETE FROM word_lists
+         WHERE email = ?1 AND id = ?2
+           AND EXISTS (
+             SELECT 1 FROM import_jobs
+             WHERE id = ?3 AND email = ?1 AND status = 'writing' AND updated_at = ?4
+           )`,
+      )
+      .bind(this.email, id, claim.jobId, claim.updatedAt)
+      .run()) as { meta?: { changes?: number } };
+    if ((res?.meta?.changes ?? 0) === 0) return false;
+    await this.deleteListChildren(id);
+    return true;
+  }
+
   async deleteList(id: string): Promise<void> {
     // A deleted group's children move up to its own parent.
     await this.db
@@ -281,12 +342,7 @@ export class WordsD1Repo {
       )
       .bind(this.email, id, this.email, id)
       .run();
-    for (const table of ["word_reviews", "word_cards", "word_list_entries"]) {
-      await this.db
-        .prepare(`DELETE FROM ${table} WHERE email = ? AND list_id = ?`)
-        .bind(this.email, id)
-        .run();
-    }
+    await this.deleteListChildren(id);
     await this.db
       .prepare("DELETE FROM word_lists WHERE email = ? AND id = ?")
       .bind(this.email, id)

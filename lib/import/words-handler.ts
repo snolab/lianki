@@ -55,6 +55,8 @@ const MAX_BODY = MAX_BYTES * 2 + 4096;
 /** Requests per user per 10 minutes (preview and commit together). */
 const RATE = { windowMs: 10 * 60_000, max: 60 };
 const ROWS_PER_PREVIEW = 8;
+/** Age after which an unfinished `writing` job claim is assumed interrupted and can be recovered. */
+export const STALE_WRITING_MS = 2 * 60_000;
 
 /** Columns per field, as the mapping step sends them (lib/import/column-map.ts). */
 const slotCols = z
@@ -260,17 +262,38 @@ export async function handleWordImport(req: Request, deps: WordImportDeps): Prom
         (b) => b.toString(16).padStart(2, "0"),
       ).join("")
     : crypto.randomUUID();
-  const at = now().toISOString();
+  const nowDate = now();
+  const at = nowDate.toISOString();
+  const staleBefore = new Date(nowDate.getTime() - STALE_WRITING_MS).toISOString();
+  const reservedListId = crypto.randomUUID();
   const claimed = await db
     .prepare(
-      `INSERT INTO import_jobs (id, email, kind, name, status, created_at, updated_at)
-       VALUES (?, ?, 'wordlist', ?, 'writing', ?, ?)
-       ON CONFLICT(id) DO UPDATE SET status='writing', updated_at=excluded.updated_at
-       WHERE import_jobs.status='failed' OR (import_jobs.status='done' AND NOT EXISTS
-         (SELECT 1 FROM word_lists WHERE id=import_jobs.result_ref AND email=import_jobs.email)) RETURNING id`,
+      `INSERT INTO import_jobs (id, email, kind, name, status, result_ref, created_at, updated_at)
+       VALUES (?, ?, 'wordlist', ?, 'writing', ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         status='writing',
+         name=excluded.name,
+         result_ref=CASE
+           WHEN import_jobs.status='done' THEN excluded.result_ref
+           ELSE COALESCE(import_jobs.result_ref, excluded.result_ref)
+         END,
+         updated_at=excluded.updated_at
+       WHERE import_jobs.status='failed'
+          OR (import_jobs.status='writing' AND import_jobs.updated_at < ?)
+          OR (import_jobs.status='done' AND NOT EXISTS
+            (SELECT 1 FROM word_lists WHERE id=import_jobs.result_ref AND email=import_jobs.email))
+       RETURNING id, result_ref`,
     )
-    .bind(id, email, (body.fileName || body.name).slice(0, 200), at, at)
-    .first<{ id: string }>();
+    .bind(
+      id,
+      email,
+      (body.fileName || body.name).slice(0, 200),
+      reservedListId,
+      at,
+      at,
+      staleBefore,
+    )
+    .first<{ id: string; result_ref: string | null }>();
   if (!claimed) {
     const job = await db
       .prepare("SELECT result_ref,status,note FROM import_jobs WHERE id=? AND email=?")
@@ -289,29 +312,61 @@ export async function handleWordImport(req: Request, deps: WordImportDeps): Prom
     db
       .prepare(
         `UPDATE import_jobs SET status = ?, note = ?, result_ref = ?, updated_at = ?
-         WHERE id = ? AND email = ?`,
+         WHERE id = ? AND email = ? AND status = 'writing' AND updated_at = ?`,
       )
-      .bind(status, note, ref, now().toISOString(), id, email)
-      .run();
+      .bind(status, note, ref, now().toISOString(), id, email, at)
+      .run() as Promise<{ meta?: { changes?: number } }>;
+  const claim = { jobId: id, updatedAt: at };
+  const source = body.mode === "bilingual" ? `import:bilingual:${id}` : `import:${id}`;
   let listId: string | null = null;
+  let existingListId: string | null = null;
   const words = new WordsD1Repo(db, email);
   try {
-    listId = await words.createList({ name: body.name, lang: body.lang, source: `import:${id}` });
-    const result = await new WordEntriesD1Repo(db, email).sync(listId, fresh.map(toEntry));
+    const existing = await db
+      .prepare(
+        `SELECT id FROM word_lists
+         WHERE email = ?1 AND (id = COALESCE(?2, '') OR source = ?3 OR source = ?4)
+         LIMIT 1`,
+      )
+      .bind(email, claimed.result_ref, `import:${id}`, `import:bilingual:${id}`)
+      .first<{ id: string }>();
+    existingListId = existing?.id ?? null;
+    listId = existingListId ?? claimed.result_ref ?? reservedListId;
+    if (claimed.result_ref !== listId) {
+      const linked = (await db
+        .prepare(
+          `UPDATE import_jobs SET result_ref = ?
+           WHERE id = ? AND email = ? AND status = 'writing' AND updated_at = ?`,
+        )
+        .bind(listId, id, email, at)
+        .run()) as { meta?: { changes?: number } };
+      if ((linked?.meta?.changes ?? 1) === 0) return json({ error: "import-in-progress" }, 409);
+    }
+    if (!existingListId) {
+      const created = await words.createClaimedList(
+        { id: listId, name: body.name, lang: body.lang, source },
+        claim,
+      );
+      if (!created) return json({ error: "import-in-progress" }, 409);
+    }
+    const entries = fresh.map(toEntry);
+    const result = await new WordEntriesD1Repo(db, email).sync(listId, entries, now(), claim);
     const counts = {
-      added: result.added,
+      added: existingListId ? result.added + result.updated + result.unchanged : result.added,
       have: have.length,
       skipped: parsed.skippedCount + result.duplicates,
     };
-    await finish("done", JSON.stringify(counts), listId);
+    const updated = await finish("done", JSON.stringify(counts), listId);
+    if ((updated?.meta?.changes ?? 1) === 0) return json({ error: "import-in-progress" }, 409);
     return json({ jobId: id, listId, ...counts });
   } catch (e) {
     // Logs carry ids and the error's name, never content.
     console.error("import.words: write failed", id, e instanceof Error ? e.name : "error");
-    // No half list left behind: the words already written go with it.
+    // Delete any freshly created list BEFORE releasing the writing lock via
+    // finish("failed"), so an immediate retry cannot adopt a list about to be removed.
     try {
-      if (listId) await words.deleteList(listId);
-      await finish("failed", "write-failed", null);
+      if (!existingListId && listId) await words.deleteClaimedList(listId, claim);
+      await finish("failed", "write-failed", existingListId ? listId : null);
     } catch {
       // Best effort: the answer below is the same either way.
     }

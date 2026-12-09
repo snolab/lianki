@@ -4468,8 +4468,17 @@ export function Study({
     defaultH: DEFAULT_ROW_H,
   });
   const backRoom = backLines(backAvail(ROW_H, pinchK, touch), touch);
-  // Store the intrinsic size of each mounted example. Rows without examples
-  // retain the regular pinch-controlled height and the original swipe face.
+  const bilingualLists = useMemo(
+    () => new Set(lists.filter((l) => l.source?.startsWith("import:bilingual:")).map((l) => l.id)),
+    [lists],
+  );
+  // Store the intrinsic size of each mounted fixed-bilingual example. Built-in
+  // catalog decks and plain word lists keep the pinch-controlled row height
+  // and compact grid so two-finger pinch, word-only and auto-advance stay exact.
+  const isBilingualExample = useCallback(
+    (item: Item) => touch && !!item.ex && bilingualLists.has(item.listId),
+    [touch, bilingualLists],
+  );
   const [sizes, setSizes] = useState<ReadonlyMap<string, number>>(() => new Map());
   const measureExample = useCallback((key: string, height: number) => {
     setSizes((prev) => (prev.get(key) === height ? prev : new Map(prev).set(key, height)));
@@ -4477,11 +4486,11 @@ export function Study({
   const offsets = useMemo(() => {
     const result = [0];
     for (const item of queue) {
-      const size = touch && item.ex ? (sizes.get(keyOf(item)) ?? 0) : 0;
+      const size = isBilingualExample(item) ? (sizes.get(keyOf(item)) ?? 0) : 0;
       result.push(result[result.length - 1] + Math.max(ROW_H, size));
     }
     return result;
-  }, [queue, ROW_H, touch, sizes]);
+  }, [queue, ROW_H, isBilingualExample, sizes]);
   const offset = (i: number) =>
     offsets[i] ?? offsets[offsets.length - 1] + (i - queue.length) * ROW_H;
   const heightAt = (i: number) => offset(i + 1) - offset(i);
@@ -4845,7 +4854,8 @@ export function Study({
     requeue.current = next;
     if (slot.above)
       holdBy.current += ready.reduce(
-        (sum, it) => sum + Math.max(ROW_H, touch && it.ex ? (sizes.get(keyOf(it)) ?? 0) : 0),
+        (sum, it) =>
+          sum + Math.max(ROW_H, isBilingualExample(it) ? (sizes.get(keyOf(it)) ?? 0) : 0),
         0,
       );
     setQueue((q) => [...q.slice(0, at), ...ready, ...q.slice(at)]);
@@ -5812,7 +5822,7 @@ export function Study({
               const glancing = touch ? holding === i || i === focusLine : i === row;
               // The A/B test's variant B: same props, the browser does the gesture.
               const Row = native ? NativeSlipRow : WordRow;
-              const fullExample = touch && !!it.ex;
+              const fullExample = isBilingualExample(it);
               return (
                 <Row
                   key={i}

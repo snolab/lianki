@@ -188,6 +188,21 @@ export default function WordListImport({
     setLang("");
   };
 
+  const formatFixedCsvError = (e: FixedCsvError) => {
+    const reason =
+      e.reason === "header"
+        ? text(t.fixedErrHeader)
+        : e.reason === "empty"
+          ? text(t.fixedErrEmpty)
+          : text(t.fixedErrLength);
+    return fill(t.fixedErrLine, { line: n(e.line), field: e.field, reason });
+  };
+
+  const showRequestError = (e: unknown) => {
+    if (e instanceof FixedCsvError) setFixedError(formatFixedCsvError(e));
+    else setError(ERROR_OF[(e as Error).message] ?? "errFailed");
+  };
+
   const post = async (body: Record<string, unknown>) => {
     const r = await fetch("/api/import/words", {
       method: "POST",
@@ -195,7 +210,17 @@ export default function WordListImport({
       body: JSON.stringify(body),
     });
     const b = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(String(b?.error ?? "failed"));
+    if (!r.ok) {
+      if (
+        b?.error === "invalid-fixed-csv" &&
+        typeof b.field === "string" &&
+        typeof b.line === "number" &&
+        (b.reason === "header" || b.reason === "empty" || b.reason === "length")
+      ) {
+        throw new FixedCsvError(b.field, b.line, b.reason);
+      }
+      throw new Error(String(b?.error ?? "failed"));
+    }
     return b;
   };
 
@@ -212,13 +237,7 @@ export default function WordListImport({
       if (selected !== "custom") parseWordList(src.text, src.fileName, { mode: selected });
     } catch (e) {
       if (e instanceof FixedCsvError) {
-        const reason =
-          e.reason === "header"
-            ? text(t.fixedErrHeader)
-            : e.reason === "empty"
-              ? text(t.fixedErrEmpty)
-              : text(t.fixedErrLength);
-        setFixedError(fill(t.fixedErrLine, { line: e.line, field: e.field, reason }));
+        setFixedError(formatFixedCsvError(e));
         return;
       }
       setError(e instanceof WordListError ? (ERROR_OF[e.code] ?? "errFailed") : "errFailed");
@@ -243,7 +262,7 @@ export default function WordListImport({
       setName(listNameFrom(src.fileName) || text(t.pastedName));
       setLang(selected === "custom" ? p.lang : "en");
     } catch (e) {
-      setError(ERROR_OF[(e as Error).message] ?? "errFailed");
+      showRequestError(e);
     } finally {
       setBusy(null);
     }
@@ -283,7 +302,7 @@ export default function WordListImport({
           (await post({ step: "preview", ...source, mapping, header: headerOn })) as PreviewAnswer,
         );
       } catch (e) {
-        setError(ERROR_OF[(e as Error).message] ?? "errFailed");
+        showRequestError(e);
       }
     }, 400);
     return () => clearTimeout(timer);
@@ -317,7 +336,7 @@ export default function WordListImport({
       // This device's copy of the list's words, so /words opens with them.
       await downloadCatalog(`/api/words/lists/${b.listId}/entries`).catch(() => {});
     } catch (e) {
-      setError(ERROR_OF[(e as Error).message] ?? "errFailed");
+      showRequestError(e);
     } finally {
       setBusy(null);
       loadJobs();
