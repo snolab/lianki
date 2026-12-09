@@ -441,19 +441,23 @@ async function main(): Promise<number> {
     if (cmd instanceof Error)
       fail(EXIT.usage, `${cmd.message}\n${json ? "" : USAGE.support}`.trim());
     if (cmd.op === "history") return runSupportHistory(cmd, json);
-    const f = await facts(g, rest, false);
     if (!g.pair) {
+      const chatPath = grantFile(repo, ".debug-chat-token.json", "LIANKI_CHAT_TOKEN_FILE");
+      const evalPath = grantFile(repo, ".debug-eval-token.json", "LIANKI_EVAL_TOKEN_FILE");
+      const hasChat = existsSync(chatPath);
+      const hasEval = existsSync(evalPath);
+      const missingGrant = `no saved grant in ${dirname(chatPath)}: a human runs \`lianki-dev listen --pair\` once and the owner taps Allow; lanes never pair`;
       if (cmd.op === "connect" || cmd.op === "watch") {
-        if (!f.chatGrant) {
+        if (!hasChat) {
           fail(
             EXIT.notReady,
-            f.evalGrant
+            hasEval
               ? `support ${cmd.op} needs a saved chat grant (.debug-chat-token.json), not an eval-only grant (eval.ts chat only loads the chat grant): a human runs \`lianki-dev listen --pair\` once and the owner taps Allow`
-              : doctorFindings(f).find((x) => x.check === "grant")!.line,
+              : missingGrant,
           );
         }
-      } else if (!f.chatGrant && !f.evalGrant) {
-        fail(EXIT.notReady, doctorFindings(f).find((x) => x.check === "grant")!.line);
+      } else if (!hasChat && !hasEval) {
+        fail(EXIT.notReady, missingGrant);
       }
     }
     if (cmd.op === "connect") return runSupportConnect(cmd, repo, g.pair);

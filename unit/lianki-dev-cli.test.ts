@@ -681,6 +681,60 @@ describe("lianki-dev: support channel", () => {
     }
   });
 
+  it("support say/watch --as <lane> refuse with grant-file-only preflight (no lane/progress token lookup)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lianki-support-lane-preflight-"));
+    try {
+      for (const args of [
+        ["support", "--as", "agy", "say", "friend@example.com", "hello", "--json"],
+        ["support", "--as", "agy", "watch", "friend@example.com", "--json"],
+      ]) {
+        const child = Bun.spawn(
+          [
+            process.execPath,
+            join(import.meta.dir, "..", "scripts", "dev", "lianki-dev.ts"),
+            ...args,
+          ],
+          {
+            env: {
+              ...process.env,
+              HOME: dir,
+              LIANKI_URL: "http://127.0.0.1:1",
+              LIANKI_TOKEN: undefined,
+              LIANKI_PROGRESS_TOKEN: undefined,
+              PROGRESS_TOKEN: undefined,
+              LIANKI_CHAT_TOKEN_FILE: join(dir, "absent-chat.json"),
+              LIANKI_EVAL_TOKEN_FILE: join(dir, "absent-eval.json"),
+              LIANKI_LANE_TOKEN_DIR: join(dir, "empty-lanes"),
+            },
+            stdin: "ignore",
+            stdout: "pipe",
+            stderr: "pipe",
+          },
+        );
+        const [stdout, stderr, exitCode] = await Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+          child.exited,
+        ]);
+        expect(exitCode).toBe(EXIT.notReady);
+        expect(stdout).toBe("");
+        const parsed = JSON.parse(stderr) as {
+          ok: boolean;
+          exit: number;
+          error: { code: string; message: string };
+        };
+        expect(parsed).toMatchObject({
+          ok: false,
+          exit: EXIT.notReady,
+          error: { code: "not_ready" },
+        });
+        expect(parsed.error.message).toContain("no saved grant");
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("parses support connect and always passes --ai off in bridge argv", () => {
     const dry = parseSupportArgs(["connect", "friend@example.com"], g());
     if (dry instanceof Error || dry.op !== "connect") throw new Error("expected connect");
