@@ -48,13 +48,13 @@ beforeEach(() => {
       .run(id, email);
 });
 
-const mint = async (userId: string, email: string, scopes: ScopeId[], days = 30) =>
+const mint = async (userId: string, email: string, scopes: ScopeId[], days = 30, now = T0) =>
   (
     await createToken(
       db(),
       { userId, email },
-      { name: "lane", scopes, expiresAt: new Date(T0 + days * DAY) },
-      T0,
+      { name: "lane", scopes, expiresAt: new Date(now + days * DAY) },
+      now,
     )
   ).token;
 
@@ -223,8 +223,8 @@ describe("a token's partner ticket in the hub: the owner's thread, chat only", (
 
   it("route → lianki-push → hub: an embedded socket that never sees eval, a pairing, or can Allow one", async () => {
     const { k, deps } = await setup();
-    const tok = await mint("uo", OWNER, ["chat:read", "chat:write"]);
     // lianki-push checks the ticket against the real clock.
+    const tok = await mint("uo", OWNER, ["chat:read", "chat:write"], 30, Date.now());
     const live = { ...deps, now: () => Date.now() };
     const { ticket } = (await (await partnerTicket(req(`Bearer ${tok}`), live)).json()) as {
       ticket: string;
