@@ -57,6 +57,8 @@ type ErrorKey =
   | "errNothingNew"
   | "errRate"
   | "errSignIn"
+  | "errInvalidFixedCsv"
+  | "errInProgress"
   | "errFailed";
 
 const ERROR_OF: Record<string, ErrorKey> = {
@@ -66,6 +68,8 @@ const ERROR_OF: Record<string, ErrorKey> = {
   "nothing-new": "errNothingNew",
   "rate-limited": "errRate",
   unauthorized: "errSignIn",
+  "invalid-fixed-csv": "errInvalidFixedCsv",
+  "import-in-progress": "errInProgress",
 };
 
 /** A file's text, or the error key: too large, or not UTF-8. */
@@ -144,7 +148,6 @@ export default function WordListImport({
   const [mapping, setMapping] = useState<ColumnMapping | null>(null);
   const [mode, setMode] = useState<FixedMode | "custom">("custom");
   const [fixedError, setFixedError] = useState("");
-  const zh = locale.startsWith("zh");
   const [headerOn, setHeaderOn] = useState(false);
   /** What the preview counts were asked for, so a moved chip asks again. */
   const asked = useRef("");
@@ -211,19 +214,11 @@ export default function WordListImport({
       if (e instanceof FixedCsvError) {
         const reason =
           e.reason === "header"
-            ? zh
-              ? "表头必须恰好出现一次"
-              : "header must occur exactly once"
+            ? text(t.fixedErrHeader)
             : e.reason === "empty"
-              ? zh
-                ? "不能为空"
-                : "is empty"
-              : zh
-                ? "超过长度限制"
-                : "is too long";
-        setFixedError(
-          zh ? `第 ${e.line} 行，${e.field}：${reason}` : `Line ${e.line}, ${e.field}: ${reason}`,
-        );
+              ? text(t.fixedErrEmpty)
+              : text(t.fixedErrLength);
+        setFixedError(fill(t.fixedErrLine, { line: e.line, field: e.field, reason }));
         return;
       }
       setError(e instanceof WordListError ? (ERROR_OF[e.code] ?? "errFailed") : "errFailed");
@@ -390,7 +385,7 @@ export default function WordListImport({
 
       {signedIn && !done && !seed && (
         <label className="mb-3 grid gap-1 text-sm">
-          {zh ? "导入格式" : "Import format"}
+          <span className="font-medium">{t.modeLabel}</span>
           <select
             data-qa="wordlist-mode"
             disabled={busy !== null}
@@ -400,14 +395,15 @@ export default function WordListImport({
               setMode(selected);
               if (source) void check(source, selected);
             }}
+            className="w-full p-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 disabled:opacity-50"
           >
-            <option value="custom">{zh ? "自定义列映射" : "Custom column mapping"}</option>
-            <option value="bilingual">{zh ? "双语例句" : "Bilingual examples"}</option>
-            <option value="word-only">{zh ? "仅词条和释义" : "Word and gloss only"}</option>
+            <option value="custom">{text(t.modeCustom)}</option>
+            <option value="bilingual">{text(t.modeBilingual)}</option>
+            <option value="word-only">{text(t.modeWordOnly)}</option>
           </select>
           {mode !== "custom" && (
-            <small>
-              {zh ? "必填列" : "Required headers"} ·{" "}
+            <small className="text-xs text-gray-600 dark:text-gray-400">
+              {t.modeRequiredHeaders} ·{" "}
               {mode === "bilingual"
                 ? "英文词条 · 中文词义 · 英文例句 · 中文句译"
                 : "英文词条 · 中文词义"}
@@ -415,7 +411,14 @@ export default function WordListImport({
           )}
         </label>
       )}
-      {fixedError && <p role="alert">{fixedError}</p>}
+      {fixedError && (
+        <p
+          role="alert"
+          className="mb-3 p-3 rounded-lg bg-red-50 text-red-800 dark:bg-red-950 dark:text-red-100 text-sm"
+        >
+          {fixedError}
+        </p>
+      )}
       {!signedIn ? (
         <p className="text-sm p-3 rounded-lg bg-amber-50 text-amber-900 dark:bg-amber-950 dark:text-amber-100">
           {t.errSignIn}
@@ -423,11 +426,7 @@ export default function WordListImport({
       ) : done ? (
         <div className="p-4 rounded-lg bg-green-50 text-green-900 dark:bg-green-950 dark:text-green-100">
           <p className="font-medium" data-qa="wordlist-done">
-            {done.reused
-              ? zh
-                ? "这份词表已导入，可打开原词表继续复习。"
-                : "Already imported. Open your existing list to continue."
-              : fill(t.done, { n: n(done.added), name: done.name })}
+            {done.reused ? t.doneReused : fill(t.done, { n: n(done.added), name: done.name })}
           </p>
           <div className="mt-3 flex flex-wrap gap-3">
             <a
