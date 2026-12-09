@@ -23,6 +23,12 @@ import {
   parseArgs,
   progressArgv,
 } from "@/scripts/dev/lianki-dev-cli";
+import {
+  createTargetFilter,
+  parseSupportArgs,
+  supportBridgeArgv,
+  supportTarget,
+} from "@/scripts/dev/support-cli";
 
 const g = (over: Partial<Global> = {}): Global => ({
   json: false,
@@ -492,5 +498,111 @@ describe("lane token: say/ask/listen through lianki chat", () => {
     expect(chatArgv("listen", ["--everyone", "--to"])).toBeInstanceOf(Error);
     expect(chatArgv("serve", [])).toBeInstanceOf(Error);
     expect(chatArgv("inbox", [])).toBeInstanceOf(Error);
+  });
+});
+
+describe("lianki-dev: support channel", () => {
+  it("is a registered subcommand with help text", () => {
+    expect(SUBCOMMANDS).toContain("support");
+    expect(USAGE.support).toContain("support connect");
+  });
+
+  it("rejects owner and node paths as support targets", () => {
+    expect(supportTarget("owner")).toBeInstanceOf(Error);
+    expect(supportTarget("/words/audio")).toBeInstanceOf(Error);
+    expect(supportTarget("")).toBeInstanceOf(Error);
+    expect(supportTarget("ki.shouzet@gmail.com")).toBe("ki.shouzet@gmail.com");
+  });
+
+  it("parses support say/ask with 【Support】 default or --as lane label", () => {
+    expect(parseSupportArgs(["say", "ki.shouzet@gmail.com", "hello"], g())).toEqual({
+      op: "say",
+      target: "ki.shouzet@gmail.com",
+      evalArgv: ["say", "--to", "ki.shouzet@gmail.com", "【Support】hello", "--no-pair"],
+    });
+    expect(
+      parseSupportArgs(["say", "u123", "--quiet", "-"], g({ lane: "agy" }), "from stdin\n"),
+    ).toEqual({
+      op: "say",
+      target: "u123",
+      evalArgv: ["say", "--to", "u123", "--quiet", "【agy】from stdin", "--no-pair"],
+    });
+    expect(
+      parseSupportArgs(["ask", "ki.shouzet@gmail.com", "--q", "Fixed?", "--opt", "Yes"], g()),
+    ).toEqual({
+      op: "ask",
+      target: "ki.shouzet@gmail.com",
+      evalArgv: [
+        "ask",
+        "--to",
+        "ki.shouzet@gmail.com",
+        "--q",
+        "【Support】Fixed?",
+        "--opt",
+        "Yes",
+        "--no-pair",
+      ],
+    });
+    expect(parseSupportArgs(["say", "owner", "hi"], g())).toBeInstanceOf(Error);
+    expect(parseSupportArgs(["ask", "u1", "--q", "Missing opt"], g())).toBeInstanceOf(Error);
+  });
+
+  it("parses support connect and builds bridge argv", () => {
+    const dry = parseSupportArgs(["connect", "ki.shouzet@gmail.com"], g());
+    if (dry instanceof Error || dry.op !== "connect") throw new Error("expected connect");
+    expect(dry).toEqual({
+      op: "connect",
+      target: "ki.shouzet@gmail.com",
+      all: false,
+      deliver: undefined,
+      cwd: undefined,
+      aiOff: false,
+      dryRun: true,
+    });
+    expect(supportBridgeArgv(dry, "/repo")).toEqual([
+      "chat",
+      "bridge",
+      "--stdin",
+      "--friends",
+      "--reply-transport",
+      "grant",
+      "--grant-repo",
+      "/repo",
+      "--dry-run",
+    ]);
+
+    const live = parseSupportArgs(["connect", "--all", "--cwd", "/agent", "--ai", "off"], g());
+    if (live instanceof Error || live.op !== "connect") throw new Error("expected connect");
+    expect(supportBridgeArgv(live, "/repo")).toEqual([
+      "chat",
+      "bridge",
+      "--stdin",
+      "--friends",
+      "--reply-transport",
+      "grant",
+      "--grant-repo",
+      "/repo",
+      "--ai",
+      "off",
+      "--deliver",
+      ".",
+      "--cwd",
+      "/agent",
+    ]);
+    expect(parseSupportArgs(["connect"], g())).toBeInstanceOf(Error);
+    expect(parseSupportArgs(["connect", "--all", "u1"], g())).toBeInstanceOf(Error);
+  });
+
+  it("filters eval.ts chat events by email or userId and never passes owner events", () => {
+    const byEmail = createTargetFilter("ki.shouzet@gmail.com");
+    expect(byEmail({ thread: "owner", email: "ki.shouzet@gmail.com", text: "nope" })).toBe(false);
+    expect(byEmail({ thread: "u_other", email: "other@x.com", text: "nope" })).toBe(false);
+    expect(byEmail({ thread: "u_ki", email: "KI.SHOUZET@gmail.com", text: "hi" })).toBe(true);
+    // Once resolved to u_ki, follow-up events without email still match.
+    expect(byEmail({ thread: "u_ki", text: "follow-up" })).toBe(true);
+
+    const allFriends = createTargetFilter(undefined);
+    expect(allFriends({ thread: "owner", text: "owner line" })).toBe(false);
+    expect(allFriends({ thread: "u_ki", text: "friend line" })).toBe(true);
   });
 });
