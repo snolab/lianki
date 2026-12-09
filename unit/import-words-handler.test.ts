@@ -9,6 +9,7 @@ import {
   type WordImportDeps,
 } from "@/lib/import/words-handler";
 import { termKey } from "@/lib/import/wordlist";
+import { WordsD1Repo } from "@/lib/repos/wordsD1";
 import { isEntrySource } from "@/lib/words/entry-list";
 import { FLAGS } from "@/lib/flags";
 
@@ -685,5 +686,61 @@ describe("explicit CSV formats", () => {
     expect(refRaceRes.status).toBe(409);
     expect(await refRaceRes.json()).toEqual({ error: "import-in-progress" });
     expect(syncCalled).toBe(false);
+  });
+
+  test("stale failure cleanup paused at child deletion after parent removal leaves recovered entries intact", async () => {
+    const multi = `${text}\n2,它闪耀。,shine,闪耀,It shines.,shine`;
+    const t0 = new Date("2026-12-10T05:00:00.000Z");
+    const t1 = new Date(t0.getTime() + STALE_WRITING_MS + 1000);
+
+    for (const childTable of ["word_reviews", "word_list_entries"] as const) {
+      d1 = createTestD1(SCHEMA);
+      deps = { user: { email: EMAIL }, owner: true, flags: {}, db: d1 };
+
+      // Fail sync, let guarded parent word_lists deletion run, and pause right before deleting child rows.
+      const pausedChild = interceptRun(`DELETE FROM ${childTable}`, {
+        onBatch: async () => {
+          throw new Error("sync boom");
+        },
+      });
+      const reqA = handleWordImport(
+        post({ step: "commit", text: multi, name: "child-race", lang: "en", mode: "bilingual" }),
+        { ...deps, db: pausedChild.db, now: () => t0 },
+      );
+      await pausedChild.atGate;
+
+      // Replacement Writer B reclaims the same reserved list id, recreates it, and writes both entries.
+      const reqB = await handleWordImport(
+        post({ step: "commit", text: multi, name: "child-race", lang: "en", mode: "bilingual" }),
+        { ...deps, now: () => t1 },
+      );
+      expect(reqB.status).toBe(200);
+      const recovered = await reqB.json();
+
+      // Resuming old cleanup must delete 0 child rows and preserve the completed list + entries.
+      pausedChild.release();
+      expect((await reqA).status).toBe(500);
+      expect(
+        await d1.prepare("SELECT count(*) AS n FROM word_lists").first<{ n: number }>(),
+      ).toEqual({ n: 1 });
+      expect(
+        await d1.prepare("SELECT count(*) AS n FROM word_list_entries").first<{ n: number }>(),
+      ).toEqual({ n: 2 });
+      expect(
+        await d1
+          .prepare("SELECT status, result_ref FROM import_jobs WHERE email=?")
+          .bind(EMAIL)
+          .first<{ status: string; result_ref: string | null }>(),
+      ).toEqual({ status: "done", result_ref: recovered.listId });
+
+      // Ordinary deleteList still deletes parent + child entries normally.
+      await new WordsD1Repo(d1, EMAIL).deleteList(recovered.listId);
+      expect(
+        await d1.prepare("SELECT count(*) AS n FROM word_lists").first<{ n: number }>(),
+      ).toEqual({ n: 0 });
+      expect(
+        await d1.prepare("SELECT count(*) AS n FROM word_list_entries").first<{ n: number }>(),
+      ).toEqual({ n: 0 });
+    }
   });
 });

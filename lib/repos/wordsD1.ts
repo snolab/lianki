@@ -271,11 +271,18 @@ export class WordsD1Repo {
       .run();
   }
 
-  private async deleteListChildren(id: string): Promise<void> {
+  private async deleteListChildren(
+    id: string,
+    claim?: { jobId: string; updatedAt: string },
+  ): Promise<void> {
+    const guard = claim
+      ? " AND EXISTS (SELECT 1 FROM import_jobs WHERE id = ? AND email = ? AND status = 'writing' AND updated_at = ?)"
+      : "";
+    const extra = claim ? [claim.jobId, this.email, claim.updatedAt] : [];
     for (const table of ["word_reviews", "word_cards", "word_list_entries"]) {
       await this.db
-        .prepare(`DELETE FROM ${table} WHERE email = ? AND list_id = ?`)
-        .bind(this.email, id)
+        .prepare(`DELETE FROM ${table} WHERE email = ? AND list_id = ?${guard}`)
+        .bind(this.email, id, ...extra)
         .run();
     }
   }
@@ -328,7 +335,7 @@ export class WordsD1Repo {
       .bind(this.email, id, claim.jobId, claim.updatedAt)
       .run()) as { meta?: { changes?: number } };
     if ((res?.meta?.changes ?? 0) === 0) return false;
-    await this.deleteListChildren(id);
+    await this.deleteListChildren(id, claim);
     return true;
   }
 
