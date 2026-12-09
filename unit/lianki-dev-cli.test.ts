@@ -24,6 +24,7 @@ import {
   progressArgv,
 } from "@/scripts/dev/lianki-dev-cli";
 import {
+  SUPPORT_HISTORY_UNAVAILABLE,
   createTargetFilter,
   parseSupportArgs,
   supportBridgeArgv,
@@ -505,20 +506,28 @@ describe("lianki-dev: support channel", () => {
   it("is a registered subcommand with help text", () => {
     expect(SUBCOMMANDS).toContain("support");
     expect(USAGE.support).toContain("support connect");
+    expect(USAGE.support).toContain("never uses LIANKI_TOKEN");
+    expect(USAGE.support).toContain("/dev/friends?thread=<userId>");
   });
 
   it("rejects owner and node paths as support targets", () => {
     expect(supportTarget("owner")).toBeInstanceOf(Error);
     expect(supportTarget("/words/audio")).toBeInstanceOf(Error);
     expect(supportTarget("")).toBeInstanceOf(Error);
-    expect(supportTarget("ki.shouzet@gmail.com")).toBe("ki.shouzet@gmail.com");
+    expect(supportTarget("friend@example.com")).toBe("friend@example.com");
+    expect(supportTarget("u123")).toBe("u123");
   });
 
-  it("parses support say/ask with 【Support】 default or --as lane label", () => {
-    expect(parseSupportArgs(["say", "ki.shouzet@gmail.com", "hello"], g())).toEqual({
+  it("parses support say/send/ask with 【Support】 default or --as lane label", () => {
+    expect(parseSupportArgs(["say", "friend@example.com", "hello"], g())).toEqual({
       op: "say",
-      target: "ki.shouzet@gmail.com",
-      evalArgv: ["say", "--to", "ki.shouzet@gmail.com", "【Support】hello", "--no-pair"],
+      target: "friend@example.com",
+      evalArgv: ["say", "--to", "friend@example.com", "【Support】hello", "--no-pair"],
+    });
+    expect(parseSupportArgs(["send", "friend@example.com", "hello"], g())).toEqual({
+      op: "say",
+      target: "friend@example.com",
+      evalArgv: ["say", "--to", "friend@example.com", "【Support】hello", "--no-pair"],
     });
     expect(
       parseSupportArgs(["say", "u123", "--quiet", "-"], g({ lane: "agy" }), "from stdin\n"),
@@ -528,14 +537,14 @@ describe("lianki-dev: support channel", () => {
       evalArgv: ["say", "--to", "u123", "--quiet", "【agy】from stdin", "--no-pair"],
     });
     expect(
-      parseSupportArgs(["ask", "ki.shouzet@gmail.com", "--q", "Fixed?", "--opt", "Yes"], g()),
+      parseSupportArgs(["ask", "friend@example.com", "--q", "Fixed?", "--opt", "Yes"], g()),
     ).toEqual({
       op: "ask",
-      target: "ki.shouzet@gmail.com",
+      target: "friend@example.com",
       evalArgv: [
         "ask",
         "--to",
-        "ki.shouzet@gmail.com",
+        "friend@example.com",
         "--q",
         "【Support】Fixed?",
         "--opt",
@@ -547,12 +556,137 @@ describe("lianki-dev: support channel", () => {
     expect(parseSupportArgs(["ask", "u1", "--q", "Missing opt"], g())).toBeInstanceOf(Error);
   });
 
+  it("parses support watch and support history arguments", () => {
+    expect(parseSupportArgs(["watch", "friend@example.com"], g())).toEqual({
+      op: "watch",
+      target: "friend@example.com",
+      all: false,
+    });
+    expect(parseSupportArgs(["watch", "--all"], g())).toEqual({
+      op: "watch",
+      all: true,
+    });
+    expect(parseSupportArgs(["watch"], g())).toBeInstanceOf(Error);
+    expect(parseSupportArgs(["watch", "--all", "u1"], g())).toBeInstanceOf(Error);
+
+    expect(parseSupportArgs(["history", "friend@example.com"], g())).toEqual({
+      op: "history",
+      target: "friend@example.com",
+      limit: 30,
+    });
+    expect(parseSupportArgs(["history", "u123", "--limit", "50"], g())).toEqual({
+      op: "history",
+      target: "u123",
+      limit: 50,
+    });
+    expect(parseSupportArgs(["history", "u123", "-n", "10"], g())).toEqual({
+      op: "history",
+      target: "u123",
+      limit: 10,
+    });
+    expect(parseSupportArgs(["history", "owner"], g())).toBeInstanceOf(Error);
+    expect(parseSupportArgs(["history", "u123", "--limit", "0"], g())).toBeInstanceOf(Error);
+    expect(parseSupportArgs(["history", "u123", "--limit", "201"], g())).toBeInstanceOf(Error);
+  });
+
+  it("support history explicitly fails with EXIT.notReady (no D1 or own-thread fallback)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lianki-support-"));
+    try {
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          join(import.meta.dir, "..", "scripts", "dev", "lianki-dev.ts"),
+          "support",
+          "history",
+          "friend@example.com",
+          "--json",
+        ],
+        {
+          env: {
+            ...process.env,
+            LIANKI_TOKEN: "lk_" + "0".repeat(64),
+            LIANKI_CHAT_TOKEN_FILE: join(dir, "absent.json"),
+            LIANKI_EVAL_TOKEN_FILE: join(dir, "absent-eval.json"),
+            LIANKI_LANE_TOKEN_DIR: join(dir, "no-lanes"),
+          },
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      expect(exitCode).toBe(EXIT.notReady);
+      expect(stdout).toBe("");
+      const parsed = JSON.parse(stderr) as {
+        ok: boolean;
+        exit: number;
+        error: { code: string; message: string };
+      };
+      expect(parsed).toMatchObject({
+        ok: false,
+        exit: EXIT.notReady,
+        error: { code: "not_ready" },
+      });
+      expect(parsed.error.message).toContain(SUPPORT_HISTORY_UNAVAILABLE);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("support say refuses without a saved grant even when LIANKI_TOKEN is set (no token bypass)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lianki-support-say-"));
+    try {
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          join(import.meta.dir, "..", "scripts", "dev", "lianki-dev.ts"),
+          "support",
+          "say",
+          "friend@example.com",
+          "hello",
+          "--json",
+        ],
+        {
+          env: {
+            ...process.env,
+            LIANKI_URL: "http://127.0.0.1:1",
+            LIANKI_TOKEN: "lk_" + "0".repeat(64),
+            LIANKI_CHAT_TOKEN_FILE: join(dir, "absent.json"),
+            LIANKI_EVAL_TOKEN_FILE: join(dir, "absent-eval.json"),
+            LIANKI_LANE_TOKEN_DIR: join(dir, "no-lanes"),
+          },
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      expect(exitCode).toBe(EXIT.notReady);
+      expect(stdout).toBe("");
+      expect(JSON.parse(stderr)).toMatchObject({
+        ok: false,
+        exit: EXIT.notReady,
+        error: { code: "not_ready" },
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("parses support connect and builds bridge argv", () => {
-    const dry = parseSupportArgs(["connect", "ki.shouzet@gmail.com"], g());
+    const dry = parseSupportArgs(["connect", "friend@example.com"], g());
     if (dry instanceof Error || dry.op !== "connect") throw new Error("expected connect");
     expect(dry).toEqual({
       op: "connect",
-      target: "ki.shouzet@gmail.com",
+      target: "friend@example.com",
       all: false,
       deliver: undefined,
       cwd: undefined,
@@ -594,15 +728,15 @@ describe("lianki-dev: support channel", () => {
   });
 
   it("filters eval.ts chat events by email or userId and never passes owner events", () => {
-    const byEmail = createTargetFilter("ki.shouzet@gmail.com");
-    expect(byEmail({ thread: "owner", email: "ki.shouzet@gmail.com", text: "nope" })).toBe(false);
-    expect(byEmail({ thread: "u_other", email: "other@x.com", text: "nope" })).toBe(false);
-    expect(byEmail({ thread: "u_ki", email: "KI.SHOUZET@gmail.com", text: "hi" })).toBe(true);
-    // Once resolved to u_ki, follow-up events without email still match.
-    expect(byEmail({ thread: "u_ki", text: "follow-up" })).toBe(true);
+    const byEmail = createTargetFilter("friend@example.com");
+    expect(byEmail({ thread: "owner", email: "friend@example.com", text: "nope" })).toBe(false);
+    expect(byEmail({ thread: "u_other", email: "other@example.com", text: "nope" })).toBe(false);
+    expect(byEmail({ thread: "u_friend", email: "FRIEND@example.com", text: "hi" })).toBe(true);
+    // Once resolved to u_friend, follow-up events without email still match.
+    expect(byEmail({ thread: "u_friend", text: "follow-up" })).toBe(true);
 
     const allFriends = createTargetFilter(undefined);
     expect(allFriends({ thread: "owner", text: "owner line" })).toBe(false);
-    expect(allFriends({ thread: "u_ki", text: "friend line" })).toBe(true);
+    expect(allFriends({ thread: "u_friend", text: "friend line" })).toBe(true);
   });
 });

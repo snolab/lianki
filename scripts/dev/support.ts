@@ -4,102 +4,20 @@
  * bridge --stdin --friends --reply-transport grant`.
  */
 import { join } from "node:path";
-import { EXIT, errorLine, okLine } from "./lianki-dev-cli";
+import { EXIT, errorLine } from "./lianki-dev-cli";
 import {
+  SUPPORT_HISTORY_UNAVAILABLE,
   type SupportConnect,
-  type SupportEval,
   type SupportHistory,
   type SupportWatch,
   createTargetFilter,
   supportBridgeArgv,
-  supportHistorySql,
 } from "./support-cli";
 
-type HistoryRow = {
-  id: string;
-  sender: string;
-  lane: string | null;
-  text: string;
-  at_ms: number;
-  jst: string;
-};
-
-export async function runSupportTokenSay(
-  cmd: SupportEval,
-  hub: string,
-  token: string,
-  json: boolean,
-): Promise<number> {
-  const quiet = cmd.evalArgv.includes("--quiet");
-  // The text is the last non-flag argument before --no-pair in evalArgv.
-  const text = cmd.evalArgv.filter((a) => a !== "--no-pair").at(-1) ?? "";
-  let res: Response;
-  try {
-    res = await fetch(`${hub}/api/version/chat`, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({ op: "say", to: cmd.target, text, ...(quiet ? { quiet: true } : {}) }),
-      signal: AbortSignal.timeout(15_000),
-    });
-  } catch (e) {
-    const msg = (e as Error).message;
-    console.error(json ? errorLine(EXIT.network, msg) : `lianki-dev support say: ${msg}`);
-    return EXIT.network;
-  }
-  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
-  if (!res.ok || !data.ok) {
-    const msg = data.error ?? `HTTP ${res.status}`;
-    console.error(json ? errorLine(EXIT.refused, msg) : `lianki-dev support say: ${msg}`);
-    return EXIT.refused;
-  }
-  console.log(json ? okLine("support say", data) : JSON.stringify(data));
-  return EXIT.ok;
-}
-
-export async function runSupportHistory(
-  cmd: SupportHistory,
-  repo: string,
-  json: boolean,
-): Promise<number> {
-  const sql = supportHistorySql(cmd.target, cmd.limit);
-  const child = Bun.spawn(
-    ["bunx", "wrangler", "d1", "execute", "lianki", "--remote", "--json", "--command", sql],
-    { cwd: repo, stdin: "ignore", stdout: "pipe", stderr: "pipe" },
-  );
-  const [out, err, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  if (code !== 0) {
-    const msg = err.trim().split("\n").at(-1) || `wrangler exited with ${code}`;
-    console.error(json ? errorLine(EXIT.refused, msg) : `lianki-dev support history: ${msg}`);
-    return EXIT.refused;
-  }
-  let rows: HistoryRow[] = [];
-  try {
-    const parsed = JSON.parse(out) as [{ results?: HistoryRow[] }];
-    rows = parsed[0]?.results ?? [];
-  } catch (e) {
-    const msg = `bad wrangler JSON: ${(e as Error).message}`;
-    console.error(json ? errorLine(EXIT.refused, msg) : `lianki-dev support history: ${msg}`);
-    return EXIT.refused;
-  }
-  const ordered = [...rows].reverse();
-  if (json) {
-    console.log(okLine("support history", { target: cmd.target, messages: ordered }));
-  } else if (!ordered.length) {
-    console.log(`(no chat_line messages for ${cmd.target})`);
-  } else {
-    for (const r of ordered) {
-      const who = r.lane ? `${r.sender}/${r.lane}` : r.sender;
-      console.log(`[${r.jst} JST] (${who}) ${r.text}`);
-    }
-  }
-  return EXIT.ok;
+export function runSupportHistory(cmd: SupportHistory, json: boolean): number {
+  const msg = `support history (${cmd.target}): ${SUPPORT_HISTORY_UNAVAILABLE}`;
+  console.error(json ? errorLine(EXIT.notReady, msg) : `lianki-dev ${msg}`);
+  return EXIT.notReady;
 }
 
 export async function runSupportWatch(

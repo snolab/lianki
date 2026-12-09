@@ -37,12 +37,7 @@ import { PROGRESS_USAGE, formatStats, parseProgressArgs, settleDoneKind } from "
 import { postProgress, prMerged, progressToken } from "./progress-client";
 import { laneToken } from "./lane-listen-lib";
 import { parseSupportArgs } from "./support-cli";
-import {
-  runSupportConnect,
-  runSupportHistory,
-  runSupportTokenSay,
-  runSupportWatch,
-} from "./support";
+import { runSupportConnect, runSupportHistory, runSupportWatch } from "./support";
 import { askAnswer, askNode, askQuestions, nodeNote } from "./ask-node";
 import { type ProgressDone, type ProgressEntry, progressStats } from "../../lib/progress";
 
@@ -445,9 +440,7 @@ async function main(): Promise<number> {
     const cmd = parseSupportArgs(rest, g, stdin);
     if (cmd instanceof Error)
       fail(EXIT.usage, `${cmd.message}\n${json ? "" : USAGE.support}`.trim());
-    if (cmd.op === "history") return runSupportHistory(cmd, repo, json);
-    const tok = process.env.LIANKI_TOKEN?.trim() || (g.lane ? laneToken(g.lane).token : undefined);
-    if (cmd.op === "say" && tok && !g.pair) return runSupportTokenSay(cmd, HUB, tok, json);
+    if (cmd.op === "history") return runSupportHistory(cmd, json);
     const f = await facts(g, rest, false);
     if (!g.pair && !f.chatGrant && !f.evalGrant)
       fail(EXIT.notReady, doctorFindings(f).find((x) => x.check === "grant")!.line);

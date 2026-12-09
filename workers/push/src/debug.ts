@@ -997,7 +997,6 @@ export class DebugHub {
         schedule: (at) => this.schedule(at),
         presence: (thread) => this.presenceSoon(thread),
       }),
-      resolveFriend: async (key) => (await this.findFriend(key))?.userId ?? null,
     });
     // The listener pings to find a socket that died without a close (a
     // redeploy, a dropped connection); the runtime answers it while the hub

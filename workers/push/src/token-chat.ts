@@ -181,8 +181,6 @@ export interface TokenHost {
   presence?(thread: string): void;
   /** The lane registry (lane-registry.ts): modes, mutes, the system lines. Absent: none of it. */
   lanes?: LaneRegistry;
-  /** Resolve a friend's userId or email to their thread id (owner/dev support only). */
-  resolveFriend?(key: string): Promise<string | null>;
 }
 
 /** The token's record and avatar keys in the hub's storage. */
@@ -572,19 +570,11 @@ export class TokenChat {
         messages: list.map((x) => forLane(x, v.lane)),
       });
     }
-    let targetThread = thread;
-    if (v.owner && body.to !== undefined && (op === "say" || op === "ask")) {
-      if (typeof body.to !== "string" || !body.to.trim())
-        return json({ ok: false, error: "to must be a user id or email" }, 400);
-      const resolved = await this.host.resolveFriend?.(body.to.trim());
-      if (!resolved) return json({ ok: false, error: "unknown user thread" }, 404);
-      targetThread = resolved;
-    }
-    const who = await this.who(v, targetThread, mcp);
+    const who = await this.who(v, thread, mcp);
     const out =
       op === "say"
-        ? await this.say(targetThread, v.lane, body, who)
-        : await this.ask(targetThread, v.lane, body, who);
+        ? await this.say(thread, v.lane, body, who)
+        : await this.ask(thread, v.lane, body, who);
     if ("error" in out)
       return json(
         { ok: false, error: out.error, ...("reason" in out ? { reason: out.reason } : {}) },

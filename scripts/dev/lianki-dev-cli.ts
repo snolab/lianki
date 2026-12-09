@@ -192,16 +192,19 @@ ${EXITS}`,
   --once: one look, then exit. --dry-run: log the actions, do none.
 ${GLOBAL}
 ${EXITS}`,
-  support: `usage: lianki-dev support history <email|userId> [--limit N]
-       lianki-dev support connect (<email|userId> | --all) [--deliver <target>] [--cwd <dir>] [--ai off] [--dry-run]
+  support: `usage: lianki-dev support connect (<email|userId> | --all) [--deliver <target>] [--cwd <dir>] [--ai off] [--dry-run]
+       lianki-dev support watch (<email|userId> | --all)
        lianki-dev support say <email|userId> [--quiet] [--voice <id>] "text" | -
        lianki-dev support ask <email|userId> --q "question" --opt "a" --opt "b" [--multi] [--wait] [--timeout <s>]
-  Developer-side support channel for any user's Li chat thread.
-  history  reads recent messages from production D1 chat_line via wrangler (no grant needed).
+       lianki-dev support history <email|userId> [--limit N]
+  Developer-side support channel for a user's Li chat thread (saved owner chat grant only; never uses LIANKI_TOKEN).
   connect  streams eval.ts chat into lianki chat bridge (--reply-transport grant,
            authority: friend-chat-only). Matches by email or userId, or --all.
            Without --deliver/--cwd, defaults to --dry-run (prints handoff JSON).
-  say/ask  posts to that user's thread, labelled 【<lane>】 (or 【Support】).
+  watch    streams filtered eval.ts chat JSON lines for that user (or --all friends).
+  say/ask  posts to that user's thread via the chat grant, labelled 【<lane>】 (or 【Support】).
+  history  unavailable: exits 2 (not_ready) until a server-authorized friend-thread history op exists
+           (no direct D1 or own-thread fallback; use /dev/friends?thread=<userId>).
 ${GLOBAL}
 ${EXITS}`,
   serve: `usage: lianki-dev serve [--label "…"]
