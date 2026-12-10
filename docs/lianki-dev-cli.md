@@ -20,6 +20,7 @@ JSON envelope, so an agent reads both the same way.
 | `listen`      | `eval.ts chat` (one JSON line an event)                                                                                                                                 | saved grant, network                 |
 | `lane-listen` | `lane-listen.ts`: the owner lines addressed to this lane, to its agent ([lane-listen.md](lane-listen.md))                                                               | the lane's token, network            |
 | `lanes`       | `lanes-manager.ts`: every agent on Lianki and its repos joins the chat as its own lane (全员入群, [lane-listen.md](lane-listen.md), "Every agent joins")                | `ay`, lane tokens, network           |
+| `support`     | `support.ts`: connect to, watch, or reply in a user's Li chat thread (`connect <email\|userId>\|--all`, `watch`, `say`, `ask`; `history` exits 2 until a scoped hub history op exists — use `/dev/friends?thread=<userId>`) | saved grant, network (never `LIANKI_TOKEN`) |
 | `serve`       | `eval.ts serve`                                                                                                                                                         | saved eval grant, network            |
 | `ui`          | `eval.ts ui fullscreen on\|off`: `ui fullscreen --on\|--off` opens his chat's menu, pulses the Full screen row (0.6 s), then flips it and closes the menu               | saved grant, network                 |
 | `progress`    | progress.ts's modules (with `--eta`); a lane token holding `progress` stands in for a progress token                                                                    | progress token, network              |
@@ -35,6 +36,8 @@ lianki-dev ask --as judge --node /dev/cli --q "Ship it?" --opt Yes --opt No --wa
 lianki-dev progress --as codex --path /dev/cli --task "CLI: one entry for the lanes" --status doing --pct 40 --eta 30m
 lianki-dev progress stats --as codex --since 7d    # your done tasks: estimate vs actual, median ratio
 lianki-dev doctor --as codex                        # what is missing here
+lianki-dev support connect friend@example.com       # bridge one user's Li chat (--dry-run by default)
+lianki-dev support say friend@example.com "Hi!"     # reply in that user's thread as 【Support】 (grant-only)
 lianki-dev <command> --help
 ```
 
