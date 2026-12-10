@@ -223,9 +223,10 @@ describe("a token's partner ticket in the hub: the owner's thread, chat only", (
 
   it("route → lianki-push → hub: an embedded socket that never sees eval, a pairing, or can Allow one", async () => {
     const { k, deps } = await setup();
-    // lianki-push checks the ticket against the real clock.
-    const tok = await mint("uo", OWNER, ["chat:read", "chat:write"], 30, Date.now());
-    const live = { ...deps, now: () => Date.now() };
+    // The Worker verifies the ticket with its real clock. Mint this fixture at the same time.
+    const mintedAt = Date.now();
+    const tok = await mint("uo", OWNER, ["chat:read", "chat:write"], 1, mintedAt);
+    const live = { ...deps, now: () => mintedAt };
     const { ticket } = (await (await partnerTicket(req(`Bearer ${tok}`), live)).json()) as {
       ticket: string;
     };
