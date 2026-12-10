@@ -6,25 +6,26 @@ import { readLocalStore, readUserscriptStatus } from "@/app/lib/localStore";
 import { LIANKI_USERSCRIPT_VERSION } from "@/lib/userscript-version";
 import {
   buildChecks,
+  detectPresence,
   formatReport,
   verdict,
   type Check,
   type CheckState,
+  type Presence,
   type Readings,
 } from "@/lib/troubleshooting";
 
 /**
- * Detect the userscript by its floating button.
- *
- * The script runs in an isolated world, so none of its globals are reachable
- * from the page — but it appends the button to `document.body`, and the DOM is
- * shared. This is the only reliable in-page signal that it is running here.
+ * The userscript mounts at document-idle, so one immediate look races it and
+ * reports "not running" on a healthy install: look again until it shows, up
+ * to a few seconds.
  */
-const BOOKMARK = "\u{1F516}";
-function buttonPresent(): boolean {
-  return [...document.querySelectorAll("button")].some((b) =>
-    (b.textContent ?? "").includes(BOOKMARK),
-  );
+async function waitForPresence(): Promise<Presence> {
+  for (let waited = 0; ; waited += 250) {
+    const p = detectPresence(document);
+    if (p.running || waited >= 3000) return p;
+    await new Promise((r) => setTimeout(r, 250));
+  }
 }
 
 const DOT: Record<CheckState, string> = {
@@ -42,9 +43,7 @@ export default function TroubleshootingClient({ isLoggedIn }: { isLoggedIn: bool
 
   const run = useCallback(async () => {
     setCopied(false);
-    // The userscript mounts at document-idle, so an immediate check races it
-    // and reports "not running" on a perfectly healthy install.
-    await new Promise((r) => setTimeout(r, 1500));
+    const presence = await waitForPresence();
 
     let localCards: number | null = null;
     try {
@@ -69,7 +68,7 @@ export default function TroubleshootingClient({ isLoggedIn }: { isLoggedIn: bool
     }
 
     const next: Readings = {
-      buttonPresent: buttonPresent(),
+      presence,
       status: readUserscriptStatus(),
       expectedVersion: LIANKI_USERSCRIPT_VERSION,
       localCards,
@@ -130,6 +129,8 @@ export default function TroubleshootingClient({ isLoggedIn }: { isLoggedIn: bool
 
       {v && (
         <div
+          role="status"
+          data-lk-verdict={v.state}
           className={`mb-6 rounded-lg p-4 text-sm font-medium ${
             v.state === "ok"
               ? "bg-green-50 text-green-900 dark:bg-green-950 dark:text-green-100"

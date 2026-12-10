@@ -56,7 +56,12 @@ export type SttDeps = {
 
 /** Both models failed: 502 `transcription-failed`, and the hold refunded. The
  * model's own message goes to the log only. */
-class SttFailed extends Error {}
+class SttFailed extends Error {
+  // Explicit: bun's coverage counts the implicit constructor but never marks it run.
+  constructor(detail: string) {
+    super(detail);
+  }
+}
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   Response.json(body, { status, headers: { "cache-control": "no-store", ...headers } });

@@ -85,10 +85,14 @@ test.describe("Public pages", () => {
     await expect(page.locator("h1")).toBeVisible();
     // The verdict only appears once the checks have run, which is deliberately
     // delayed to give a document-idle userscript time to mount.
-    await expect(page.getByText(/userscript is (not )?running|checks out/i)).toBeVisible({
-      timeout: 15_000,
-    });
-    await expect(page.getByText("Userscript running on this page")).toBeVisible();
+    // The headline only: the collapsed report below repeats the verdict text.
+    await expect(page.locator("[data-lk-verdict]")).toContainText(
+      /userscript is (not )?running|checks out/i,
+      {
+        timeout: 15_000,
+      },
+    );
+    await expect(page.getByText("Userscript running on this page", { exact: true })).toBeVisible();
     await expect(page.locator("button").filter({ hasText: /Copy report/i })).toBeVisible();
     expect(errors).toHaveLength(0);
   });

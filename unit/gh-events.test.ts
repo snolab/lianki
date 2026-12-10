@@ -3,12 +3,14 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  CANONICAL_STREAM_URL,
   REPLAY_PAGE,
   backoffMs,
   clean,
   formatLine,
   helloFrame,
   initialState,
+  isCanonicalStream,
   keyFromEnvFile,
   matches,
   needsNewHub,
@@ -16,6 +18,7 @@ import {
   onReconnect,
   parseEventFilter,
   parseSubscribeArgs,
+  selectStreamCredential,
   type HubEvent,
 } from "@/scripts/dev/gh-events-lib";
 
@@ -329,6 +332,86 @@ describe("the stream state machine", () => {
   });
 });
 
+describe("the stream key is bound to its destination", () => {
+  // Inert values only: no real key is read and nothing connects.
+  const INERT_DEFAULT = "inert-default-key";
+  const INERT_FILE = "inert-file-key";
+  const INERT_CUSTOM = "inert-custom-key";
+  const noFile = () => {
+    throw new Error("the default key file must not be read for this destination");
+  };
+
+  test("only the exact canonical hub over TLS counts as canonical", () => {
+    expect(isCanonicalStream(CANONICAL_STREAM_URL)).toBe(true);
+    for (const url of [
+      "ws://webhooks.snomiao.dev/github/stream", // no TLS
+      "wss://webhooks.snomiao.dev:8443/github/stream", // another port
+      "wss://webhooks.snomiao.dev/other", // another path
+      "wss://webhooks.snomiao.dev.evil.example/github/stream", // look-alike host
+      "wss://user:pw@webhooks.snomiao.dev/github/stream", // userinfo
+      "wss://127.0.0.1/github/stream",
+      "wss://webhooks.snomiao.dev/github/stream?x=1", // query
+      "wss://webhooks.snomiao.dev/github/stream?", // empty query delimiter
+      "wss://webhooks.snomiao.dev/github/stream#x", // fragment
+      "wss://webhooks.snomiao.dev/github/stream#", // empty fragment delimiter
+      "wss://webhooks.snomiao.dev/github/stream/", // trailing slash
+      "wss://WEBHOOKS.snomiao.dev/github/stream", // another spelling
+      "wss://webhooks.snomiao.dev:443/github/stream", // explicit port
+      "not a url",
+    ])
+      expect(isCanonicalStream(url)).toBe(false);
+  });
+
+  test("the canonical hub gets the default key, from the env first, then the file", () => {
+    expect(selectStreamCredential({ WEBHOOKS_STREAM_KEY: INERT_DEFAULT }, noFile)).toEqual({
+      url: CANONICAL_STREAM_URL,
+      key: INERT_DEFAULT,
+      canonical: true,
+    });
+    expect(selectStreamCredential({}, () => INERT_FILE).key).toBe(INERT_FILE);
+    expect(selectStreamCredential({}, () => undefined).key).toBeUndefined();
+  });
+
+  test("a custom destination starts keyless: never the default key or its file", () => {
+    for (const url of ["ws://127.0.0.1:9", "wss://elsewhere.example/github/stream"]) {
+      const got = selectStreamCredential(
+        { WEBHOOKS_STREAM_URL: url, WEBHOOKS_STREAM_KEY: INERT_DEFAULT },
+        noFile,
+      );
+      expect(got).toEqual({ url, key: undefined, canonical: false });
+    }
+  });
+
+  test("the canonical URL with a query or fragment is keyless and never reads the file", () => {
+    for (const suffix of ["?x=1", "?", "#x", "#"]) {
+      const url = CANONICAL_STREAM_URL + suffix;
+      expect(
+        selectStreamCredential(
+          { WEBHOOKS_STREAM_URL: url, WEBHOOKS_STREAM_KEY: INERT_DEFAULT },
+          noFile,
+        ),
+      ).toEqual({ url, key: undefined, canonical: false });
+    }
+  });
+
+  test("a custom destination takes only its own explicit key", () => {
+    expect(
+      selectStreamCredential(
+        {
+          WEBHOOKS_STREAM_URL: "ws://127.0.0.1:9",
+          WEBHOOKS_STREAM_KEY: INERT_DEFAULT,
+          WEBHOOKS_CUSTOM_STREAM_KEY: INERT_CUSTOM,
+        },
+        noFile,
+      ).key,
+    ).toBe(INERT_CUSTOM);
+    // ...and that key never goes to the canonical hub.
+    expect(
+      selectStreamCredential({ WEBHOOKS_CUSTOM_STREAM_KEY: INERT_CUSTOM }, () => undefined).key,
+    ).toBeUndefined();
+  });
+});
+
 test("the stream key comes from infra's env file", () => {
   expect(keyFromEnvFile("GITHUB_WEBHOOK_SECRET=a\nSTREAM_KEY=abc123\n")).toBe("abc123");
   expect(keyFromEnvFile('export STREAM_KEY="q w"')).toBe("q w");
@@ -408,7 +491,7 @@ describe("gh-events.ts against a fixture hub", () => {
       try {
         const r = await subscribe(
           server.port!,
-          { WEBHOOKS_STREAM_KEY: "k" },
+          { WEBHOOKS_CUSTOM_STREAM_KEY: "k" },
           "--since",
           "0",
           "--pr",
@@ -448,6 +531,28 @@ describe("gh-events.ts against a fixture hub", () => {
     }
   }, 30_000);
 
+  test("a custom URL never receives the default key", async () => {
+    const { server, frames } = await hub({ events: 3, newHub: true, keyless: true });
+    try {
+      const r = await subscribe(
+        server.port!,
+        { WEBHOOKS_STREAM_KEY: "inert-default-key" },
+        "--since",
+        "0",
+        "--pr",
+        "2",
+        "--once",
+        "--timeout",
+        "20",
+      );
+      expect(r.code).toBe(0);
+      expect(frames[0]).toEqual({ since: 0, all: true });
+      expect(JSON.stringify(frames)).not.toContain("inert-default-key");
+    } finally {
+      server.stop(true);
+    }
+  }, 30_000);
+
   test("a cursor the hub no longer covers is reported as missed events", async () => {
     const { server } = await hub({ events: 20, newHub: true, keyless: true, first: 11 });
     try {
@@ -475,7 +580,12 @@ describe("gh-events.ts against a fixture hub", () => {
       const none = await subscribe(server.port!, {}, "--timeout", "20");
       expect(none.code).toBe(2);
       expect(none.err).toContain("wants a key");
-      const wrong = await subscribe(server.port!, { WEBHOOKS_STREAM_KEY: "x" }, "--timeout", "20");
+      const wrong = await subscribe(
+        server.port!,
+        { WEBHOOKS_CUSTOM_STREAM_KEY: "x" },
+        "--timeout",
+        "20",
+      );
       expect(wrong.code).toBe(5);
     } finally {
       server.stop(true);
@@ -487,7 +597,7 @@ describe("gh-events.ts against a fixture hub", () => {
     try {
       const r = await subscribe(
         server.port!,
-        { WEBHOOKS_STREAM_KEY: "k" },
+        { WEBHOOKS_CUSTOM_STREAM_KEY: "k" },
         "workflow_run",
         "--once",
         "--timeout",

@@ -392,11 +392,11 @@ of the merge queue and a deploy was skipped. Since then (/infra/ci-retry):
 
 - **Bun** comes from `.github/actions/setup-bun` (a local composite action;
   every workflow uses it). The version is pinned there (`bun-version`, now
-  1.4.4 — bump it there, nowhere else) and `~/.bun/bin` is cached under
+  1.4.5 — bump it there, nowhere else) and `~/.bun/bin` is cached under
   `bun-<version>-<os>-<arch>`, so most jobs download nothing. On a miss it runs
   `oven-sh/setup-bun` with `continue-on-error`; if that fails it fetches the
   same binary from npm (`@oven/bun-linux-x64`, another CDN), then the GitHub
-  release zip. The log line `bun 1.4.4 (cache hit: true)` says which path ran.
+  release zip. The log line `bun 1.4.5 (cache hit: true)` says which path ran.
 - **gitleaks** (ci.yml, version in the job's `GITLEAKS_VERSION`) is cached
   under `gitleaks-<version>-<os>-<arch>`; a miss downloads it.
 - Every download goes through `scripts/ci/fetch.sh`: to a file, 3 attempts,

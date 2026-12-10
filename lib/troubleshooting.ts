@@ -11,15 +11,47 @@
  * page supplies the readings.
  */
 
+import { USERSCRIPT_CONTROL_ATTRIBUTE, USERSCRIPT_VERSION_ATTRIBUTE } from "./userscript-install";
+
+/** How the page saw the userscript running right now. */
+export type Presence = {
+  running: boolean;
+  /**
+   * "first-party": lianki.com, where the script mirrors cards and shows no
+   * floating control, but sets a live version attribute on <html>.
+   * "control": its floating card control is on this page (any icon).
+   */
+  via: "first-party" | "control" | null;
+  /** The running script's own version, when it publishes one. */
+  version: string | null;
+};
+
+const LEGACY_ICONS = new Set(["\u{1F516}", "\u{1F4D7}"]); // 🔖 add, 📗 has a card
+
+/**
+ * Detect the running userscript. It runs in an isolated world, so none of its
+ * globals are visible; the DOM is shared. A status left in localStorage by an
+ * earlier run is history, not presence, and is not read here.
+ */
+export function detectPresence(doc: Document): Presence {
+  const version = doc.documentElement.getAttribute(USERSCRIPT_VERSION_ATTRIBUTE);
+  if (version) return { running: true, via: "first-party", version };
+  if (doc.querySelector(`[${USERSCRIPT_CONTROL_ATTRIBUTE}]`))
+    return { running: true, via: "control", version: null };
+  // Versions before the marker: the control button showing 🔖 or 📗.
+  const legacy = [...doc.querySelectorAll("button")].some((b) =>
+    LEGACY_ICONS.has((b.textContent ?? "").trim()),
+  );
+  return legacy
+    ? { running: true, via: "control", version: null }
+    : { running: false, via: null, version: null };
+}
+
 /** What the page can observe about the userscript. */
 export type Readings = {
-  /**
-   * Whether the userscript's floating button is in this page's DOM. It runs in
-   * an isolated world, so none of its globals are visible — but it appends the
-   * button to `document.body`, which a page script can see.
-   */
-  buttonPresent: boolean;
-  /** `localStorage["lk:status"]`, the only thing the Script store exposes. */
+  /** Seen running now (detectPresence). */
+  presence: Presence;
+  /** `localStorage["lk:status"]`: what an earlier run wrote. History, not presence. */
   status: { version: string; cardCount: number; dueCount: number; lastSync: number } | null;
   /** Version the site expects, from `lib/userscript-version.ts`. */
   expectedVersion: string;
@@ -27,7 +59,7 @@ export type Readings = {
   localCards: number | null;
   /** Whether /api/fsrs/stats answered as a signed-in user. */
   signedIn: boolean;
-  /** Cloud card count, when signed in. */
+  /** Cloud card count, when signed in; null when it could not be read. */
   cloudCards: number | null;
 };
 
@@ -72,33 +104,71 @@ export function isDevBuild(version: string): boolean {
   return /-dev\./.test(version);
 }
 
-/** The headline: what is actually wrong, in one sentence. */
-export function verdict(r: Readings): { state: CheckState; summary: string } {
-  if (!r.buttonPresent && !r.status) {
+/** The running version: its live marker first, else the last status it wrote. */
+function runningVersion(r: Readings): string | null {
+  return r.presence.version ?? r.status?.version ?? null;
+}
+
+const DAY = 24 * 60 * MINUTE;
+
+/**
+ * The headline: what is actually wrong, in one sentence. "Everything checks
+ * out" only when every reading confirms it; a sync that never happened or a
+ * reading that failed keeps the headline uncertain, as its row is.
+ */
+export function verdict(r: Readings, now = Date.now()): { state: CheckState; summary: string } {
+  if (!r.presence.running && !r.status) {
     return {
       state: "bad",
       summary:
         "The userscript is not running on this page. Either it is not installed, or it is disabled in your userscript manager.",
     };
   }
-  if (!r.buttonPresent && r.status) {
+  if (!r.presence.running) {
     return {
       state: "warn",
       summary:
         "The userscript has run here before but is not running now — most likely disabled, or its dev loader cannot reach its server.",
     };
   }
-  if (r.status && compareVersions(r.status.version, r.expectedVersion) < 0) {
+  const version = runningVersion(r);
+  if (version && !isDevBuild(version) && compareVersions(version, r.expectedVersion) < 0) {
     return {
       state: "warn",
-      summary: `The userscript is running, but version ${r.status.version} is older than ${r.expectedVersion}. Check for updates in your userscript manager.`,
+      summary: `The userscript is running, but version ${version} is older than ${r.expectedVersion}. Check for updates in your userscript manager.`,
     };
   }
   if (!r.signedIn) {
     return {
       state: "warn",
+      summary: version
+        ? "The userscript is running and up to date. You are signed out, so cards stay in this browser and do not sync."
+        : "The userscript is running, but its version could not be read here. You are signed out, so cards stay in this browser and do not sync.",
+    };
+  }
+  if (r.status && !r.status.lastSync) {
+    return {
+      state: "warn",
+      summary: "The userscript is running, but it has never synced with your account.",
+    };
+  }
+  if (r.status && now - r.status.lastSync > DAY) {
+    return {
+      state: "warn",
       summary:
-        "The userscript is running and up to date. You are signed out, so cards stay in this browser and do not sync.",
+        "The userscript is running, but it has not synced for over a day. Open a page you have a card for.",
+    };
+  }
+  const unread = [
+    !version && "its version",
+    !r.status && "its last sync",
+    r.localCards === null && "the cards in this browser",
+    r.cloudCards === null && "the cards in your account",
+  ].filter(Boolean);
+  if (unread.length) {
+    return {
+      state: "unknown",
+      summary: `The userscript is running, but sync could not be confirmed: could not read ${unread.join(", ")}.`,
     };
   }
   return {
@@ -110,34 +180,38 @@ export function verdict(r: Readings): { state: CheckState; summary: string } {
 export function buildChecks(r: Readings, now = Date.now()): Check[] {
   const checks: Check[] = [];
 
+  const running = r.presence.running;
   checks.push({
     id: "running",
     label: "Userscript running on this page",
-    value: r.buttonPresent ? "yes" : "no",
-    state: r.buttonPresent ? "ok" : "bad",
-    hint: r.buttonPresent
+    value: running ? (r.presence.via === "first-party" ? "yes (Lianki site mode)" : "yes") : "no",
+    state: running ? "ok" : "bad",
+    hint: running
       ? undefined
       : "Open your userscript manager and check that Lianki is installed and enabled.",
   });
 
-  if (r.status) {
-    const dev = isDevBuild(r.status.version);
-    const cmp = compareVersions(r.status.version, r.expectedVersion);
+  const version = runningVersion(r);
+  if (version) {
+    const dev = isDevBuild(version);
+    const cmp = compareVersions(version, r.expectedVersion);
     checks.push({
       id: "version",
       label: "Version",
-      value: dev ? `${r.status.version} (dev build)` : r.status.version,
+      value: dev ? `${version} (dev build)` : version,
       state: dev ? "ok" : cmp < 0 ? "warn" : "ok",
       hint:
         !dev && cmp < 0
           ? `Site expects ${r.expectedVersion}. Use "Check for updates" in your manager, or reinstall from /lianki.user.js.`
           : undefined,
     });
+  }
 
+  if (r.status) {
     const age = now - r.status.lastSync;
     // An hour is generous: the userscript syncs on page activity, so a quiet
     // tab is normal. Days of silence is not.
-    const stale = age > 24 * 60 * MINUTE;
+    const stale = age > DAY;
     checks.push({
       id: "lastSync",
       label: "Last sync",
@@ -155,12 +229,21 @@ export function buildChecks(r: Readings, now = Date.now()): Check[] {
       state: "ok",
     });
   } else {
+    if (!version)
+      checks.push({
+        id: "version",
+        label: "Version",
+        value: "unknown",
+        state: "unknown",
+        hint: running
+          ? "The userscript is running but did not report its version on this page."
+          : "The userscript has never written its status on this site, which means it has not run here.",
+      });
     checks.push({
-      id: "version",
-      label: "Version",
+      id: "lastSync",
+      label: "Last sync",
       value: "unknown",
       state: "unknown",
-      hint: "The userscript has never written its status on this site, which means it has not run here.",
     });
   }
 
@@ -184,7 +267,7 @@ export function buildChecks(r: Readings, now = Date.now()): Check[] {
       id: "cloudCards",
       label: "Cards in your account",
       value: r.cloudCards === null ? "could not read" : String(r.cloudCards),
-      state: r.cloudCards === null ? "warn" : "ok",
+      state: r.cloudCards === null ? "unknown" : "ok",
     });
   }
 
@@ -212,10 +295,11 @@ export function formatReport(r: Readings, checks: Check[], ua: string, when = ne
     `Lianki troubleshooting report — ${when.toISOString()}`,
     `browser: ${ua}`,
     `site expects userscript: ${r.expectedVersion}`,
+    `seen running: ${r.presence.running ? (r.presence.via ?? "yes") : "no"}`,
     "",
     ...checks.map((c) => `${c.state.toUpperCase().padEnd(7)} ${c.label}: ${c.value}`),
   ];
-  const v = verdict(r);
-  lines.push("", `verdict: ${v.summary}`);
+  const v = verdict(r, when.getTime());
+  lines.push("", `verdict (${v.state}): ${v.summary}`);
   return lines.join("\n");
 }

@@ -2,11 +2,16 @@ import { describe, expect, test } from "bun:test";
 import {
   buildChecks,
   compareVersions,
+  detectPresence,
   formatReport,
   isDevBuild,
   verdict,
   type Readings,
 } from "@/lib/troubleshooting";
+import {
+  USERSCRIPT_CONTROL_ATTRIBUTE,
+  USERSCRIPT_VERSION_ATTRIBUTE,
+} from "@/lib/userscript-install";
 
 /**
  * The /troubleshooting verdicts.
@@ -16,13 +21,55 @@ import {
  * "running but signed out" all looked identical as "the button is missing".
  */
 const base: Readings = {
-  buttonPresent: true,
+  presence: { running: true, via: "control", version: null },
   status: { version: "2.24.18", cardCount: 343, dueCount: 12, lastSync: Date.now() },
   expectedVersion: "2.24.18",
   localCards: 343,
   signedIn: true,
   cloudCards: 343,
 };
+
+const NOT_RUNNING = { running: false, via: null, version: null } as const;
+
+/** A stand-in Document: just what detectPresence reads. */
+function fakeDoc(o: { attr?: string; control?: boolean; buttons?: string[] }): Document {
+  return {
+    documentElement: {
+      getAttribute: (n: string) => (n === USERSCRIPT_VERSION_ATTRIBUTE ? (o.attr ?? null) : null),
+    },
+    querySelector: (sel: string) =>
+      sel === `[${USERSCRIPT_CONTROL_ATTRIBUTE}]` && o.control ? {} : null,
+    querySelectorAll: () => (o.buttons ?? []).map((textContent) => ({ textContent })),
+  } as unknown as Document;
+}
+
+describe("seeing the script run", () => {
+  test("first-party: lianki.com's live version attribute, with its version", () => {
+    expect(detectPresence(fakeDoc({ attr: "2.24.91" }))).toEqual({
+      running: true,
+      via: "first-party",
+      version: "2.24.91",
+    });
+  });
+
+  test("the floating control by its marker, whatever icon it shows", () => {
+    expect(detectPresence(fakeDoc({ control: true, buttons: ["Again"] }))).toMatchObject({
+      running: true,
+      via: "control",
+    });
+  });
+
+  test("older versions without the marker: 🔖 unsaved and 📗 saved both count", () => {
+    for (const icon of ["\u{1F516}", "\u{1F4D7}"])
+      expect(detectPresence(fakeDoc({ buttons: ["Sign in", ` ${icon} `] })).running).toBe(true);
+  });
+
+  test("nothing on the page is not running, whatever ran before", () => {
+    expect(detectPresence(fakeDoc({ buttons: ["Run again", "\u{1F516} LiCards"] }))).toEqual(
+      NOT_RUNNING,
+    );
+  });
+});
 
 describe("version comparison", () => {
   test("orders releases numerically, not as strings", () => {
@@ -48,7 +95,7 @@ describe("version comparison", () => {
 
 describe("the verdict", () => {
   test("not installed: no button and no status ever written", () => {
-    const v = verdict({ ...base, buttonPresent: false, status: null });
+    const v = verdict({ ...base, presence: NOT_RUNNING, status: null });
     expect(v.state).toBe("bad");
     expect(v.summary).toMatch(/not installed|disabled/i);
   });
@@ -56,7 +103,7 @@ describe("the verdict", () => {
   test("disabled: it ran here before but is not running now", () => {
     // This is the case that wasted the most time — the distinguishing signal
     // is a status key from a previous run with no button today.
-    const v = verdict({ ...base, buttonPresent: false });
+    const v = verdict({ ...base, presence: NOT_RUNNING });
     expect(v.state).toBe("warn");
     expect(v.summary).toMatch(/disabled|dev loader/i);
   });
@@ -88,12 +135,96 @@ describe("the verdict", () => {
 
   test("all good says so plainly", () => {
     expect(verdict(base).state).toBe("ok");
+    expect(verdict(base).summary).toMatch(/checks out/);
+  });
+
+  test("first-party mode with its live version and fresh readings is healthy", () => {
+    const v = verdict({
+      ...base,
+      presence: { running: true, via: "first-party", version: "2.24.18" },
+    });
+    expect(v.state).toBe("ok");
+  });
+
+  test("the live version beats an older status left by an earlier run", () => {
+    const v = verdict({
+      ...base,
+      presence: { running: true, via: "first-party", version: "2.24.18" },
+      status: { ...base.status!, version: "2.24.10" },
+    });
+    expect(v.state).toBe("ok");
+  });
+
+  test("a live control with no version or status: running, version unknown, never 'up to date'", () => {
+    const r = {
+      ...base,
+      presence: { running: true, via: "control", version: null },
+      status: null,
+    } as const;
+    const out = verdict({ ...r, signedIn: false });
+    expect(out.state).toBe("warn");
+    expect(out.summary).toMatch(/running, but its version could not be read/);
+    expect(out.summary).not.toMatch(/up to date/);
+    const signedIn = verdict(r);
+    expect(signedIn.state).toBe("unknown");
+    expect(signedIn.summary).toMatch(/its version, its last sync/);
+
+    const checks = buildChecks({ ...r, signedIn: false });
+    expect(checks.find((c) => c.id === "running")?.value).toBe("yes");
+    const version = checks.find((c) => c.id === "version");
+    expect(version?.value).toBe("unknown");
+    expect(version?.state).toBe("unknown");
+    expect(version?.hint).toMatch(/running but did not report its version/);
+    expect(version?.hint).not.toMatch(/has not run here/);
+
+    const text = formatReport({ ...r, signedIn: false }, checks, "ua", new Date());
+    expect(text).toMatch(/Userscript running on this page: yes/);
+    expect(text).toMatch(/Version: unknown/);
+    expect(text).toMatch(
+      /verdict \(warn\): The userscript is running, but its version could not be read/,
+    );
+    expect(text).not.toMatch(/up to date|has not run here/);
+  });
+
+  test("not running and never ran: the version hint says it has not run here", () => {
+    const checks = buildChecks({ ...base, presence: NOT_RUNNING, status: null });
+    expect(checks.find((c) => c.id === "version")?.hint).toMatch(/has not run here/);
+  });
+
+  test("never synced is not healthy", () => {
+    const v = verdict({ ...base, status: { ...base.status!, lastSync: 0 } });
+    expect(v.state).toBe("warn");
+    expect(v.summary).toMatch(/never synced/);
+  });
+
+  test("a sync over a day old is not healthy", () => {
+    const now = Date.now();
+    const v = verdict(
+      { ...base, status: { ...base.status!, lastSync: now - 2 * 86_400_000 } },
+      now,
+    );
+    expect(v.state).toBe("warn");
+  });
+
+  test("unreadable readings keep the headline uncertain, naming each", () => {
+    const v = verdict({ ...base, cloudCards: null, localCards: null });
+    expect(v.state).toBe("unknown");
+    expect(v.summary).toMatch(
+      /could not read the cards in this browser, the cards in your account/,
+    );
+    const noStatus = verdict({
+      ...base,
+      presence: { running: true, via: "first-party", version: "2.24.18" },
+      status: null,
+    });
+    expect(noStatus.state).toBe("unknown");
+    expect(noStatus.summary).toMatch(/its last sync/);
   });
 });
 
 describe("the checks", () => {
   test("a missing button is the first thing listed, with what to do", () => {
-    const checks = buildChecks({ ...base, buttonPresent: false, status: null });
+    const checks = buildChecks({ ...base, presence: NOT_RUNNING, status: null });
     expect(checks[0]?.id).toBe("running");
     expect(checks[0]?.state).toBe("bad");
     expect(checks[0]?.hint).toMatch(/manager/i);
@@ -140,8 +271,29 @@ describe("the pasteable report", () => {
     const text = formatReport(base, checks, "Mozilla/5.0 (Macintosh)", new Date(0));
     expect(text).toMatch(/Mozilla\/5\.0 \(Macintosh\)/);
     expect(text).toMatch(/site expects userscript: 2\.24\.18/);
-    expect(text).toMatch(/verdict:/);
+    expect(text).toMatch(/verdict \(ok\):/);
     for (const c of checks) expect(text).toContain(c.label);
+  });
+
+  test("the copied report keeps the uncertainty of never/unknown sync", () => {
+    const never = { ...base, status: { ...base.status!, lastSync: 0 }, cloudCards: null };
+    const text = formatReport(never, buildChecks(never), "ua", new Date());
+    expect(text).not.toMatch(/checks out/);
+    expect(text).toMatch(/verdict \(warn\): .*never synced/);
+    expect(text).toMatch(/Last sync: never/);
+    expect(text).toMatch(/UNKNOWN +Cards in your account: could not read/);
+    expect(text).toMatch(/seen running: control/);
+  });
+
+  test("a healthy report says so, and records how the script was seen", () => {
+    const fp = {
+      ...base,
+      presence: { running: true, via: "first-party", version: "2.24.18" },
+    } as const;
+    const text = formatReport(fp, buildChecks(fp), "ua", new Date());
+    expect(text).toMatch(/verdict \(ok\): Everything checks out/);
+    expect(text).toMatch(/seen running: first-party/);
+    expect(text).toMatch(/Userscript running on this page: yes \(Lianki site mode\)/);
   });
 
   test("does not leak what the user is studying", () => {

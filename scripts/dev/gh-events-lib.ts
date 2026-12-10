@@ -333,8 +333,10 @@ export const SUBSCRIBE_USAGE = `usage: lianki-dev subscribe [event[.action] …]
   --since    replay what the hub still keeps after <seq> (0 = all of it)
   --once     exit after the first match; with --timeout, exit 124 if none came
   --json     one JSON line {"seq",…event} per match
-  Key (optional): $WEBHOOKS_STREAM_KEY, else STREAM_KEY in ~/.config/infra/webhooks.env.
   URL: $WEBHOOKS_STREAM_URL (default wss://webhooks.snomiao.dev/github/stream).
+  Key (optional), only for that default hub: $WEBHOOKS_STREAM_KEY, else STREAM_KEY
+  in ~/.config/infra/webhooks.env. Any other URL starts keyless; give it its own
+  key in $WEBHOOKS_CUSTOM_STREAM_KEY.
   Claude Code: run it under Monitor, e.g.
     lianki-dev subscribe pull_request.merged pull_request.closed --pr 1193 --once
     lianki-dev subscribe workflow_run.completed --pr 1193 --once
@@ -405,6 +407,35 @@ export function keyFromEnvFile(text: string): string | undefined {
     if (m) return m[1]!.trim().replace(/^(['"])(.*)\1$/, "$2") || undefined;
   }
   return undefined;
+}
+
+/** The owner's hub: the one destination the default stream key is for. */
+export const CANONICAL_STREAM_URL = "wss://webhooks.snomiao.dev/github/stream";
+
+/**
+ * Exactly the owner's hub, character for character: no query, fragment, empty
+ * "?" or "#", port, userinfo, trailing slash or other spelling. Anything else
+ * is a custom destination.
+ */
+export function isCanonicalStream(url: string): boolean {
+  return url === CANONICAL_STREAM_URL;
+}
+
+/**
+ * Which stream and which key the first frame carries. Pure: the default key
+ * (WEBHOOKS_STREAM_KEY, else infra's webhooks.env, read only through
+ * `readDefaultFileKey`) goes to the canonical hub and nowhere else, so pointing
+ * WEBHOOKS_STREAM_URL elsewhere can never hand it to another server. A custom
+ * destination starts keyless and takes only WEBHOOKS_CUSTOM_STREAM_KEY.
+ */
+export function selectStreamCredential(
+  env: Record<string, string | undefined>,
+  readDefaultFileKey: () => string | undefined,
+): { url: string; key: string | undefined; canonical: boolean } {
+  const url = env.WEBHOOKS_STREAM_URL || CANONICAL_STREAM_URL;
+  if (isCanonicalStream(url))
+    return { url, key: env.WEBHOOKS_STREAM_KEY || readDefaultFileKey(), canonical: true };
+  return { url, key: env.WEBHOOKS_CUSTOM_STREAM_KEY || undefined, canonical: false };
 }
 
 /** Reconnect delay: 1 s doubling to 30 s. */
