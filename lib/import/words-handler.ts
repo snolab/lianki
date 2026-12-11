@@ -23,6 +23,7 @@ import type { D1Like } from "@/lib/d1/types";
 import { flagIn, type FlagValues } from "@/lib/flags";
 import { checkRateLimit } from "@/lib/rateLimit";
 import { sameOriginJsonPost } from "@/lib/security/same-origin";
+import { FixedCsvError } from "./fixed-csv";
 import { WordEntriesD1Repo } from "@/lib/repos/wordEntriesD1";
 import { WordsD1Repo } from "@/lib/repos/wordsD1";
 import { IMPORT_LANGS, guessLang } from "@/lib/words/anki";
@@ -71,6 +72,7 @@ const Mapping = z
   .strict();
 /** The mapping step's answer: which column fills which field, and whether row 1 is a header. */
 const MappingFields = {
+  mode: z.enum(["bilingual", "word-only"]).optional(),
   mapping: Mapping.optional(),
   header: z.boolean().optional(),
 };
@@ -116,7 +118,7 @@ export type PreviewAnswer = {
   skippedBy: ParsedWordList["skippedBy"];
   skippedLines: ParsedWordList["skipped"];
   /** The first new words, for the preview table. */
-  sample: { term: string; back: string; reading?: string; ex?: string }[];
+  sample: { term: string; back: string; reading?: string; ex?: string; exTr?: string }[];
   /** A first guess at the list's language. */
   lang: string;
 };
@@ -187,6 +189,11 @@ function parseOrError(
   try {
     return parseWordList(text, fileName, opts);
   } catch (e) {
+    if (e instanceof FixedCsvError)
+      return json(
+        { error: "invalid-fixed-csv", field: e.field, line: e.line, reason: e.reason },
+        400,
+      );
     if (e instanceof WordListError)
       return json({ error: e.code }, e.code === "too-large" ? 413 : 400);
     throw e;
@@ -199,9 +206,17 @@ export async function handleWordImport(req: Request, deps: WordImportDeps): Prom
   const { body, email, db } = checked;
   // The page's mapping decides the columns (cleaned again in parseWordList).
   const mapping = (body.mapping && cleanMapping(body.mapping, MAX_COLUMNS)) || undefined;
-  const parsed = parseOrError(body.text, body.fileName, { mapping, header: body.header });
+  const parsed = parseOrError(body.text, body.fileName, {
+    mapping,
+    header: body.header,
+    mode: body.mode,
+  });
   if (parsed instanceof Response) return parsed;
-  const { fresh, have } = splitKnown(parsed.rows, await knownTerms(db, email));
+  // Explicit CSV modes create an independent list. A shared term can have a
+  // different fixed example or gloss in another list owned by the same learner.
+  const { fresh, have } = body.mode
+    ? { fresh: parsed.rows, have: [] }
+    : splitKnown(parsed.rows, await knownTerms(db, email));
 
   if (body.step === "preview") {
     const guess = guessLang(
@@ -217,11 +232,12 @@ export async function handleWordImport(req: Request, deps: WordImportDeps): Prom
       skipped: parsed.skippedCount,
       skippedBy: parsed.skippedBy,
       skippedLines: parsed.skipped,
-      sample: fresh.slice(0, ROWS_PER_PREVIEW).map(({ term, back, reading, ex }) => ({
+      sample: fresh.slice(0, ROWS_PER_PREVIEW).map(({ term, back, reading, ex, exTr }) => ({
         term,
         back,
         ...(reading ? { reading } : {}),
         ...(ex ? { ex } : {}),
+        ...(exTr ? { exTr } : {}),
       })),
       lang: (IMPORT_LANGS as readonly string[]).includes(guess) ? guess : "",
     };
@@ -231,15 +247,44 @@ export async function handleWordImport(req: Request, deps: WordImportDeps): Prom
   if (!fresh.length) return json({ error: "nothing-new", have: have.length }, 400);
 
   const now = deps.now ?? (() => new Date());
-  const id = crypto.randomUUID();
+  const id = body.mode
+    ? Array.from(
+        new Uint8Array(
+          await crypto.subtle.digest(
+            "SHA-256",
+            new TextEncoder().encode(
+              JSON.stringify([email, body.mode, body.lang, fresh.map(toEntry)]),
+            ),
+          ),
+        ),
+        (b) => b.toString(16).padStart(2, "0"),
+      ).join("")
+    : crypto.randomUUID();
   const at = now().toISOString();
-  await db
+  const claimed = await db
     .prepare(
       `INSERT INTO import_jobs (id, email, kind, name, status, created_at, updated_at)
-       VALUES (?, ?, 'wordlist', ?, 'writing', ?, ?)`,
+       VALUES (?, ?, 'wordlist', ?, 'writing', ?, ?)
+       ON CONFLICT(id) DO UPDATE SET status='writing', updated_at=excluded.updated_at
+       WHERE import_jobs.status='failed' OR (import_jobs.status='done' AND NOT EXISTS
+         (SELECT 1 FROM word_lists WHERE id=import_jobs.result_ref AND email=import_jobs.email)) RETURNING id`,
     )
     .bind(id, email, (body.fileName || body.name).slice(0, 200), at, at)
-    .run();
+    .first<{ id: string }>();
+  if (!claimed) {
+    const job = await db
+      .prepare("SELECT result_ref,status,note FROM import_jobs WHERE id=? AND email=?")
+      .bind(id, email)
+      .first<JobRow>();
+    if (job?.status === "done" && job.result_ref)
+      return json({
+        jobId: id,
+        listId: job.result_ref,
+        ...JSON.parse(job.note ?? "{}"),
+        reused: true,
+      });
+    return json({ error: "import-in-progress" }, 409);
+  }
   const finish = (status: "done" | "failed", note: string, ref: string | null) =>
     db
       .prepare(

@@ -108,6 +108,7 @@ import { VoiceBadge, useVoiceMode, voiceOutcomeLabel } from "./VoiceMode";
 import { MEANING_VOICE, prefetchOrder, sayParts, type SayPart } from "@/lib/words/say-parts";
 import { backParts, ROW_LINE_LH, rowMetrics } from "@/lib/words/row-layout";
 import { backAvail, backLines } from "@/lib/words/row-pinch";
+import { ExampleSlip } from "./example-slip";
 import { ROW_H_VAR, useRowPinch } from "@/lib/words/use-row-pinch";
 import { withPickedExample, type Example } from "@/lib/words/example-pick";
 import {
@@ -219,13 +220,11 @@ import {
 } from "@/lib/words/swipe-core";
 import { notePrefWrite, PREF_APPLIED_EVENT, useUi } from "@lianki/ui-state";
 import {
-  anchorTop,
   centredTop,
   setFocusKey,
   migrateCollapsed,
   setAnchor,
   toggleCollapsed,
-  topIndex,
   wordsUiStore,
 } from "./ui-store";
 import { island } from "@/lib/islands/Island";
@@ -3747,6 +3746,7 @@ export type StudyScope = {
     reading?: string | null;
     back: string;
     ex?: string | null;
+    exTr?: string | null;
     /** The example's song clip JSON (a YouTube song's line), or none. */
     clip?: string | null;
     /** Stored ts-fsrs card JSON; null: a new word (its first grade makes the card). */
@@ -4134,6 +4134,7 @@ export function Study({
           reading: x.reading ?? undefined,
           back: x.back,
           ex: x.ex ?? undefined,
+          exTr: x.exTr ?? undefined,
           clip: x.clip ?? undefined,
           kind: x.card ? "due" : "new",
           listId: x.listId,
@@ -4467,8 +4468,36 @@ export function Study({
     defaultH: DEFAULT_ROW_H,
   });
   const backRoom = backLines(backAvail(ROW_H, pinchK, touch), touch);
-  /** `n` rows' height (plus `px`) as CSS: the live `--row-h`, React's height as the fallback. */
-  const rowsHeight = (n: number, px = 0) => `calc(${px}px + ${n} * var(${ROW_H_VAR}, ${ROW_H}px))`;
+  // Store the intrinsic size of each mounted example. Rows without examples
+  // retain the regular pinch-controlled height and the original swipe face.
+  const [sizes, setSizes] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const measureExample = useCallback((key: string, height: number) => {
+    setSizes((prev) => (prev.get(key) === height ? prev : new Map(prev).set(key, height)));
+  }, []);
+  const offsets = useMemo(() => {
+    const result = [0];
+    for (const item of queue) {
+      const size = touch && item.ex ? (sizes.get(keyOf(item)) ?? 0) : 0;
+      result.push(result[result.length - 1] + Math.max(ROW_H, size));
+    }
+    return result;
+  }, [queue, ROW_H, touch, sizes]);
+  const offset = (i: number) =>
+    offsets[i] ?? offsets[offsets.length - 1] + (i - queue.length) * ROW_H;
+  const heightAt = (i: number) => offset(i + 1) - offset(i);
+  const position = (px: number) => {
+    if (px < 0) return px / ROW_H;
+    let lo = 0;
+    let hi = offsets.length - 1;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (offsets[mid] <= px) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo + (px - offsets[lo]) / (lo < queue.length ? heightAt(lo) : ROW_H);
+  };
+  const rowsHeight = (n: number, px = 0, start = 0) =>
+    `calc(${px + offset(start + n) - offset(start) - n * ROW_H}px + ${n} * var(${ROW_H_VAR}, ${ROW_H}px))`;
   const setListRef = useCallback((el: HTMLDivElement | null) => {
     listRef.current = el;
     setListEl(el);
@@ -4556,7 +4585,7 @@ export function Study({
     const top = advanceTop({
       row: i,
       scrollTop: el.scrollTop,
-      rowH: ROW_H,
+      rowH: heightAt(i),
       max: el.scrollHeight - el.clientHeight,
       pending: advancing.current,
     });
@@ -4579,7 +4608,7 @@ export function Study({
   // biggest scroll cost on an iPhone. The key is every row edge they read.
   const scrollKey = useRef("");
   const syncScroll = (top: number) => {
-    const key = `${Math.floor((top - pad) / ROW_H)}|${Math.floor((top - pad + viewH) / ROW_H)}|${Math.ceil((top - pad + viewH) / ROW_H)}`;
+    const key = `${Math.floor(position(top - pad))}|${Math.floor(position(top - pad + viewH))}|${Math.ceil(position(top - pad + viewH))}`;
     if (key === scrollKey.current) return;
     scrollKey.current = key;
     setScrollTop(top);
@@ -4588,7 +4617,7 @@ export function Study({
   useEffect(() => {
     if (listEl) syncScroll(listEl.scrollTop);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [listEl, pad, viewH, ROW_H]);
+  }, [listEl, pad, viewH, offsets]);
   // Open with the first row in the middle of the screen (owner, 2026-11-07
   // 17:50 JST). Re-applied until the person moves the list themselves: whenever the
   // list element is (re)mounted (the queue can reload, e.g. from the offline
@@ -4634,9 +4663,9 @@ export function Study({
     if (opened.current.moved) return;
     listEl.scrollTop =
       anchorAt > 0
-        ? anchorTop(anchorAt, { pad, rowH: ROW_H, barTop: bar.top })!
-        : centredTop({ pad, rowH: ROW_H, viewH });
-  }, [listEl, listReady, measured, pad, bar.top, shownAt, anchorAt, viewH]);
+        ? Math.max(0, pad + offset(anchorAt) - bar.top)
+        : centredTop({ pad, rowH: heightAt(0), viewH });
+  }, [listEl, listReady, measured, pad, bar.top, shownAt, anchorAt, viewH, offsets]);
   /** Remember the word at the top once the reader has moved the list (not the opening's own scroll). */
   const anchorTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   /** The anchor write still waiting for the scroll to stop, if any. */
@@ -4648,13 +4677,13 @@ export function Study({
       const write = () => {
         clearTimeout(anchorTimer.current);
         anchorPending.current = null;
-        const it = queue[topIndex(top, { pad, rowH: ROW_H, barTop: barRef.current.top })];
+        const it = queue[Math.max(0, Math.round(position(top + barRef.current.top - pad)))];
         setAnchor(ui, studyKey, it ? keyOf(it) : null);
       };
       anchorPending.current = write;
       anchorTimer.current = setTimeout(write, 200);
     },
-    [queue, pad, ui, studyKey, ROW_H],
+    [queue, pad, ui, studyKey, offsets],
   );
   // A Back (Android's edge swipe takes one with no warning), an app switch or
   // leaving the list writes the waiting anchor now, so coming back opens at
@@ -4799,7 +4828,7 @@ export function Study({
     const slot = offscreenSlot(
       (touch ? focusNow.current : rowRef.current) + 1,
       queueLen.current,
-      (at) => top + at * ROW_H,
+      (at) => top + offset(at),
       viewport(el.scrollTop, el.clientHeight),
     );
     if (!slot) {
@@ -4814,7 +4843,11 @@ export function Study({
     const { ready, next, shift } = takeDue(requeue.current, now, at);
     const n = ready.length;
     requeue.current = next;
-    if (slot.above) holdBy.current += n * ROW_H;
+    if (slot.above)
+      holdBy.current += ready.reduce(
+        (sum, it) => sum + Math.max(ROW_H, touch && it.ex ? (sizes.get(keyOf(it)) ?? 0) : 0),
+        0,
+      );
     setQueue((q) => [...q.slice(0, at), ...ready, ...q.slice(at)]);
     setGrades((g) => new Map([...g].map(([k, v]) => [shift(k), v])));
     setRevealed((r) => new Set([...r].map(shift)));
@@ -4933,9 +4966,9 @@ export function Study({
   const showRow = (i: number) => {
     const el = listRef.current;
     if (!el) return;
-    const top = pad + i * ROW_H;
+    const top = pad + offset(i);
     const { top: over, bottom: under } = barRef.current;
-    if (top < el.scrollTop + over || top + ROW_H > el.scrollTop + el.clientHeight - under)
+    if (top < el.scrollTop + over || top + heightAt(i) > el.scrollTop + el.clientHeight - under)
       el.scrollTo({
         top: Math.max(0, top - over - ROW_H * 2),
         behavior: motionOff() ? "auto" : "smooth",
@@ -4992,7 +5025,7 @@ export function Study({
   const voiceLabel = (o: VoiceOutcome) => voiceOutcomeLabel(o, vtext, ratingLabel, mirror);
 
   /** How far down the list the user has got: the cursor, or the last row in view. */
-  const reach = Math.max(row, Math.floor((scrollTop - pad + viewH) / ROW_H));
+  const reach = Math.max(row, Math.floor(position(scrollTop - pad + viewH)));
   // Endless: when fewer than AHEAD ungraded words are left below the cursor
   // or below the bottom of the view (touch has no cursor; scrolling doesn't
   // move it), fetch more — every due word not queued yet first (the server is
@@ -5084,8 +5117,8 @@ export function Study({
 
   // Windowed rendering: the list is endless, the DOM is not.
   const OVERSCAN = 20;
-  const from = Math.max(0, Math.floor((scrollTop - pad) / ROW_H) - OVERSCAN);
-  const to = Math.min(queue.length, Math.ceil((scrollTop - pad + viewH) / ROW_H) + OVERSCAN);
+  const from = Math.max(0, Math.floor(position(scrollTop - pad)) - OVERSCAN);
+  const to = Math.min(queue.length, Math.ceil(position(scrollTop - pad + viewH)) + OVERSCAN);
   // A review list's rows ask for what they lack as they come near the screen:
   // the observer, not the window above, which renders far more than is seen.
   const rowFill = scope?.fill;
@@ -5121,8 +5154,8 @@ export function Study({
   // outward across the rendered window, then a few past it. Each scroll
   // re-orders the wish, so what scrolled away is dropped (lib/words/audio-cache.ts).
   // Today's due words go to the device last, for offline study.
-  const firstSeen = Math.max(0, Math.floor((scrollTop - pad) / ROW_H));
-  const lastSeen = Math.min(queue.length, Math.ceil((scrollTop - pad + viewH) / ROW_H));
+  const firstSeen = Math.max(0, Math.floor(position(scrollTop - pad)));
+  const lastSeen = Math.min(queue.length, Math.ceil(position(scrollTop - pad + viewH)));
   // Desktop with sound off says nothing (a click grades); a tap always speaks.
   const audioOn = touch || speech.on;
   useEffect(() => {
@@ -5273,7 +5306,7 @@ export function Study({
     for (let i = from; i < to; i++)
       rows.push({
         width: measureTerm(queue[i]),
-        distance: Math.abs(pad + i * ROW_H + ROW_H / 2 - centre),
+        distance: Math.abs(pad + offset(i) + heightAt(i) / 2 - centre),
       });
     termGoal.current = nextGoal(termGoal.current, termTarget(rows, viewH, rem, touch), rem);
     const el = listRef.current;
@@ -5779,6 +5812,7 @@ export function Study({
               const glancing = touch ? holding === i || i === focusLine : i === row;
               // The A/B test's variant B: same props, the browser does the gesture.
               const Row = native ? NativeSlipRow : WordRow;
+              const fullExample = touch && !!it.ex;
               return (
                 <Row
                   key={i}
@@ -5850,201 +5884,255 @@ export function Study({
                   // The row reports the side's default grade; the mirror swaps it here, once.
                   onSwipe={(r) => swipeGrade(i, sideRating(r, mirror))}
                   locked={() => retired(i)}
-                  className={`slip group grid items-center gap-2 px-2 leading-none cursor-pointer select-none ${
-                    touch
-                      ? "slip-touch grid-cols-[1rem_var(--term-w,8rem)_1fr_3rem] text-base pr-4"
-                      : hasExamples
-                        ? "grid-cols-[1.25rem_var(--term-w,12rem)_var(--ex-w,minmax(10rem,1fr))_minmax(8rem,1fr)_3.5rem] fs-15"
-                        : "grid-cols-[1.25rem_var(--term-w,12rem)_1fr_3.5rem] fs-15"
-                  } ${rating ? `${RATING_STYLE[rating]} slip-done` : ""}`}
-                  style={{ height: `var(${ROW_H_VAR}, ${ROW_H}px)` }}
+                  className={
+                    fullExample
+                      ? `slip group cursor-pointer select-none [--node-x:-10px] ${rating ? `${RATING_STYLE[rating]} slip-done` : ""}`
+                      : `slip group grid items-center gap-2 px-2 leading-none cursor-pointer select-none ${
+                          touch
+                            ? "slip-touch grid-cols-[1rem_var(--term-w,8rem)_1fr_3rem] text-base pr-4"
+                            : hasExamples
+                              ? "grid-cols-[1.25rem_var(--term-w,12rem)_var(--ex-w,minmax(10rem,1fr))_minmax(8rem,1fr)_3.5rem] fs-15"
+                              : "grid-cols-[1.25rem_var(--term-w,12rem)_1fr_3.5rem] fs-15"
+                        } ${rating ? `${RATING_STYLE[rating]} slip-done` : ""}`
+                  }
+                  style={{ height: rowsHeight(1, 0, i) }}
                   a={SWIPE_A}
                 >
-                  {/* The grade, stamped like a small seal (盖章) at the slip's left end. */}
-                  <span className="flex justify-center fs-10" data-stamp-cell>
-                    {rating ? (
-                      <i key={rating} className="lk-stamp" aria-label={ratingLabel[rating]} />
-                    ) : !touch && i === row ? (
-                      <span className="opacity-40">▸</span>
-                    ) : null}
-                  </span>
-                  <Glance
-                    active={glancing}
-                    title={it.reading ? `${it.term} ${it.reading}` : it.term}
-                    className={`slip-term font-medium ${
-                      it.kind === "new"
-                        ? "text-blue-600 dark:text-blue-300"
-                        : it.kind === "again"
-                          ? "text-amber-600 dark:text-amber-300"
-                          : ""
-                    }`}
-                  >
-                    {/* bdi: a right-to-left word (Hebrew) keeps its own direction and punctuation */}
-                    <bdi lang={it.lang}>{it.term}</bdi>
-                    {!config.readingOnBack && it.reading && it.reading !== it.term && (
-                      <bdi className="ml-2 text-xs font-normal opacity-60">{it.reading}</bdi>
-                    )}
-                  </Glance>
-                  {(() => {
-                    // The back in the row's order (lib/words/row-layout.ts): the
-                    // example, then the meaning; with no example the meaning
-                    // takes its place. Each part is styled by its place, not by
-                    // what it is: the first is the stronger.
-                    const parts = backParts(it);
-                    const cell = (k: (typeof parts)[number], at: number) => {
-                      const first = at === 0;
-                      const tone = touch
-                        ? first
-                          ? "text-sm opacity-80"
-                          : "text-xs opacity-60"
-                        : first
-                          ? "text-sm opacity-80"
-                          : "text-sm opacity-70";
-                      // Desktop: a card without an example spans both columns.
-                      const span = !touch && hasExamples && parts.length === 1 ? "col-span-2" : "";
-                      const look = `slip-back ${tone} ${span} transition-[filter] duration-75 ${
-                        touch ? "block min-w-0" : ""
-                      } ${show ? "" : "slip-blank"}`;
-                      // The taller rows' room (owner, 2026-11-03): on a phone the
-                      // first line (the example) may wrap once, the second stays
-                      // one line; on desktop each column may take two lines.
-                      // A scope's extra lines go to the first line on a phone, to
-                      // each column on desktop (side by side: one line taller).
-                      // The row's height decides (lib/words/row-pinch.ts backLines): at
-                      // the default, as above; pinched, more or fewer, down to the word alone.
-                      const room = first ? backRoom.first : backRoom.second;
-                      const lines = Math.max(1, room);
-                      const cellNo = first ? 1 : 2;
-                      const hide = room <= 0;
-                      if (k === "meaning")
-                        return (
-                          <Glance
-                            key={k}
-                            active={glancing && show}
-                            title={show ? it.back : undefined}
-                            className={look}
-                            lines={lines}
-                            cell={cellNo}
-                            hidden={hide}
-                          >
-                            {config.readingOnBack && it.reading && it.reading !== it.term && (
-                              <bdi className="mr-2 font-medium">{it.reading}</bdi>
-                            )}
-                            {it.back ||
-                              (it.backState === "loading" ? (
-                                <span className="opacity-50" data-row-meaning="loading">
-                                  …
-                                </span>
-                              ) : it.backState === "none" ? (
-                                <span className="opacity-60" data-row-meaning="none">
-                                  {text.meaningNotFound}
-                                </span>
-                              ) : null)}
-                          </Glance>
-                        );
-                      // A review list's translation has its own line, under the
-                      // sentence: inline, a long sentence would cut it off (owner,
-                      // 2026-11-07 16:39). Same row height; each line slides or
-                      // aims at its word as a one-line cell does.
-                      if (scope && it.ex && it.exTr)
-                        return (
-                          <span key={k} className={`${span} flex min-w-0 flex-col`}>
+                  {fullExample ? (
+                    <ExampleSlip
+                      term={
+                        <>
+                          <bdi lang={it.lang}>{it.term}</bdi>
+                          {!config.readingOnBack && it.reading && it.reading !== it.term && (
+                            <bdi className="ml-2">{it.reading}</bdi>
+                          )}
+                        </>
+                      }
+                      meaning={
+                        <>
+                          {config.readingOnBack && it.reading && it.reading !== it.term && (
+                            <bdi className="mr-2">{it.reading}</bdi>
+                          )}
+                          {it.back ||
+                            (it.backState === "loading"
+                              ? "…"
+                              : it.backState === "none"
+                                ? text.meaningNotFound
+                                : null)}
+                        </>
+                      }
+                      example={
+                        <>
+                          {show && <SongClipButton clip={it.clip} text={it.ex!} />}
+                          <bdi lang={it.lang}>
+                            <MarkedExample
+                              text={it.ex!}
+                              lang={it.lang}
+                              fam={fam.current}
+                              heads={heads.current}
+                              forms={[it.term, it.reading]}
+                              owner={keyOf(it)}
+                            />
+                          </bdi>
+                        </>
+                      }
+                      translation={it.exTr}
+                      stamp={rating && <i className="lk-stamp" aria-label={ratingLabel[rating]} />}
+                      status={status(it, i, true)}
+                      show={show}
+                      itemKey={keyOf(it)}
+                      onMeasure={measureExample}
+                    />
+                  ) : (
+                    <>
+                      {/* The grade, stamped like a small seal (盖章) at the slip's left end. */}
+                      <span className="flex justify-center fs-10" data-stamp-cell>
+                        {rating ? (
+                          <i key={rating} className="lk-stamp" aria-label={ratingLabel[rating]} />
+                        ) : !touch && i === row ? (
+                          <span className="opacity-40">▸</span>
+                        ) : null}
+                      </span>
+                      <Glance
+                        active={glancing}
+                        title={it.reading ? `${it.term} ${it.reading}` : it.term}
+                        className={`slip-term font-medium ${
+                          it.kind === "new"
+                            ? "text-blue-600 dark:text-blue-300"
+                            : it.kind === "again"
+                              ? "text-amber-600 dark:text-amber-300"
+                              : ""
+                        }`}
+                      >
+                        {/* bdi: a right-to-left word (Hebrew) keeps its own direction and punctuation */}
+                        <bdi lang={it.lang}>{it.term}</bdi>
+                        {!config.readingOnBack && it.reading && it.reading !== it.term && (
+                          <bdi className="ml-2 text-xs font-normal opacity-60">{it.reading}</bdi>
+                        )}
+                      </Glance>
+                      {(() => {
+                        // The back in the row's order (lib/words/row-layout.ts): the
+                        // example, then the meaning; with no example the meaning
+                        // takes its place. Each part is styled by its place, not by
+                        // what it is: the first is the stronger.
+                        const parts = backParts(it);
+                        const cell = (k: (typeof parts)[number], at: number) => {
+                          const first = at === 0;
+                          const tone = touch
+                            ? first
+                              ? "text-sm opacity-80"
+                              : "text-xs opacity-60"
+                            : first
+                              ? "text-sm opacity-80"
+                              : "text-sm opacity-70";
+                          // Desktop: a card without an example spans both columns.
+                          const span =
+                            !touch && hasExamples && parts.length === 1 ? "col-span-2" : "";
+                          const look = `slip-back ${tone} ${span} transition-[filter] duration-75 ${
+                            touch ? "block min-w-0" : ""
+                          } ${show ? "" : "slip-blank"}`;
+                          // The taller rows' room (owner, 2026-11-03): on a phone the
+                          // first line (the example) may wrap once, the second stays
+                          // one line; on desktop each column may take two lines.
+                          // A scope's extra lines go to the first line on a phone, to
+                          // each column on desktop (side by side: one line taller).
+                          // The row's height decides (lib/words/row-pinch.ts backLines): at
+                          // the default, as above; pinched, more or fewer, down to the word alone.
+                          const room = first ? backRoom.first : backRoom.second;
+                          const lines = Math.max(1, room);
+                          const cellNo = first ? 1 : 2;
+                          const hide = room <= 0;
+                          if (k === "meaning")
+                            return (
+                              <Glance
+                                key={k}
+                                active={glancing && show}
+                                title={show ? it.back : undefined}
+                                className={look}
+                                lines={lines}
+                                cell={cellNo}
+                                hidden={hide}
+                              >
+                                {config.readingOnBack && it.reading && it.reading !== it.term && (
+                                  <bdi className="mr-2 font-medium">{it.reading}</bdi>
+                                )}
+                                {it.back ||
+                                  (it.backState === "loading" ? (
+                                    <span className="opacity-50" data-row-meaning="loading">
+                                      …
+                                    </span>
+                                  ) : it.backState === "none" ? (
+                                    <span className="opacity-60" data-row-meaning="none">
+                                      {text.meaningNotFound}
+                                    </span>
+                                  ) : null)}
+                              </Glance>
+                            );
+                          // A review list's translation has its own line, under the
+                          // sentence: inline, a long sentence would cut it off (owner,
+                          // 2026-11-07 16:39). Same row height; each line slides or
+                          // aims at its word as a one-line cell does.
+                          if (scope && it.ex && it.exTr)
+                            return (
+                              <span key={k} className={`${span} flex min-w-0 flex-col`}>
+                                <Glance
+                                  active={glancing && show}
+                                  title={show ? it.ex : undefined}
+                                  className={look}
+                                  lines={Math.max(1, room - 1)}
+                                  cell={cellNo}
+                                  hidden={hide}
+                                >
+                                  {show && <SongClipButton clip={it.clip} text={it.ex} />}
+                                  <bdi lang={it.lang} data-row-example>
+                                    <MarkedExample
+                                      text={it.ex}
+                                      lang={it.lang}
+                                      fam={fam.current}
+                                      heads={heads.current}
+                                      forms={[it.term, it.reading]}
+                                      owner={keyOf(it)}
+                                    />
+                                  </bdi>
+                                </Glance>
+                                <Glance
+                                  active={glancing && show}
+                                  title={show ? it.exTr : undefined}
+                                  className={`slip-back text-xs opacity-60 transition-[filter] duration-75 ${show ? "" : "slip-blank"}`}
+                                  cell={cellNo}
+                                  hidden={room <= 1}
+                                >
+                                  <span data-row-ex-tr>{it.exTr}</span>
+                                </Glance>
+                              </span>
+                            );
+                          return (
                             <Glance
+                              key={k}
                               active={glancing && show}
-                              title={show ? it.ex : undefined}
+                              title={
+                                show ? (it.ex ? `${it.ex}\n${it.exTr ?? ""}` : it.note) : undefined
+                              }
                               className={look}
-                              lines={Math.max(1, room - 1)}
+                              lines={lines}
                               cell={cellNo}
                               hidden={hide}
                             >
-                              {show && <SongClipButton clip={it.clip} text={it.ex} />}
-                              <bdi lang={it.lang} data-row-example>
-                                <MarkedExample
-                                  text={it.ex}
-                                  lang={it.lang}
-                                  fam={fam.current}
-                                  heads={heads.current}
-                                  forms={[it.term, it.reading]}
-                                  owner={keyOf(it)}
-                                />
-                              </bdi>
+                              {it.ex ? (
+                                <>
+                                  {show && <SongClipButton clip={it.clip} text={it.ex} />}
+                                  <bdi lang={it.lang} data-row-example>
+                                    <MarkedExample
+                                      text={it.ex}
+                                      lang={it.lang}
+                                      fam={fam.current}
+                                      heads={heads.current}
+                                      forms={[it.term, it.reading]}
+                                      owner={keyOf(it)}
+                                    />
+                                  </bdi>
+                                  {it.exTr && (
+                                    <span className="ml-2 text-xs opacity-60">{it.exTr}</span>
+                                  )}
+                                </>
+                              ) : (
+                                <span className="text-xs">
+                                  <PhraseNote note={it.note} register={it.register} />
+                                </span>
+                              )}
                             </Glance>
-                            <Glance
-                              active={glancing && show}
-                              title={show ? it.exTr : undefined}
-                              className={`slip-back text-xs opacity-60 transition-[filter] duration-75 ${show ? "" : "slip-blank"}`}
-                              cell={cellNo}
-                              hidden={room <= 1}
-                            >
-                              <span data-row-ex-tr>{it.exTr}</span>
-                            </Glance>
+                          );
+                        };
+                        const cells = parts.map(cell);
+                        if (!touch) return cells;
+                        // Phones: one row is the whole card — the front, then the
+                        // back beside it (example, then meaning), as "Show all
+                        // meanings" shows and reads it. Two parts in the row's fixed
+                        // height (side by side on a wider screen), the example
+                        // wrapping once, so the windowing stays exact. Tags (level, list) are only in the double-tap sheet.
+                        return (
+                          <span
+                            className="flex min-w-0 flex-col justify-center gap-1 sm:flex-row sm:items-baseline sm:gap-3"
+                            data-row-back
+                          >
+                            {cells}
                           </span>
                         );
-                      return (
-                        <Glance
-                          key={k}
-                          active={glancing && show}
-                          title={
-                            show ? (it.ex ? `${it.ex}\n${it.exTr ?? ""}` : it.note) : undefined
-                          }
-                          className={look}
-                          lines={lines}
-                          cell={cellNo}
-                          hidden={hide}
-                        >
-                          {it.ex ? (
-                            <>
-                              {show && <SongClipButton clip={it.clip} text={it.ex} />}
-                              <bdi lang={it.lang} data-row-example>
-                                <MarkedExample
-                                  text={it.ex}
-                                  lang={it.lang}
-                                  fam={fam.current}
-                                  heads={heads.current}
-                                  forms={[it.term, it.reading]}
-                                  owner={keyOf(it)}
-                                />
-                              </bdi>
-                              {it.exTr && (
-                                <span className="ml-2 text-xs opacity-60">{it.exTr}</span>
-                              )}
-                            </>
-                          ) : (
-                            <span className="text-xs">
-                              <PhraseNote note={it.note} register={it.register} />
-                            </span>
-                          )}
-                        </Glance>
-                      );
-                    };
-                    const cells = parts.map(cell);
-                    if (!touch) return cells;
-                    // Phones: one row is the whole card — the front, then the
-                    // back beside it (example, then meaning), as "Show all
-                    // meanings" shows and reads it. Two parts in the row's fixed
-                    // height (side by side on a wider screen), the example
-                    // wrapping once, so the windowing stays exact. Tags (level, list) are only in the double-tap sheet.
-                    return (
+                      })()}
+                      {/* Graded: when it comes back. Ungraded: "new", or how long it has been due. */}
                       <span
-                        className="flex min-w-0 flex-col justify-center gap-1 sm:flex-row sm:items-baseline sm:gap-3"
-                        data-row-back
+                        className={`flex items-center justify-end gap-1.5 fs-11 tabular-nums ${rating ? "font-medium" : "opacity-40"}`}
+                        style={rating ? { color: "var(--grade)" } : undefined}
+                        title={rating ? ratingLabel[rating] : text.dueTitle.value}
                       >
-                        {cells}
+                        {status(it, i, true)}
                       </span>
-                    );
-                  })()}
-                  {/* Graded: when it comes back. Ungraded: "new", or how long it has been due. */}
-                  <span
-                    className={`flex items-center justify-end gap-1.5 fs-11 tabular-nums ${rating ? "font-medium" : "opacity-40"}`}
-                    style={rating ? { color: "var(--grade)" } : undefined}
-                    title={rating ? ratingLabel[rating] : text.dueTitle.value}
-                  >
-                    {status(it, i, true)}
-                  </span>
+                    </>
+                  )}
                 </Row>
               );
             })}
-            <div className="relative" style={{ height: rowsHeight(queue.length - to, pad) }}>
+            <div className="relative" style={{ height: rowsHeight(queue.length - to, pad, to) }}>
               {/* After the last word, in every state (not started, half way,
               all done): the tray is the way back, as the toolbar's exit. */}
               <div
@@ -6058,6 +6146,7 @@ export function Study({
             <SlipCords
               top={pad}
               h={ROW_H}
+              rowsHeight={rowsHeight}
               count={queue.length}
               from={from}
               to={to}
@@ -6256,6 +6345,7 @@ function SlipSheet({
 function SlipCords({
   top,
   h,
+  rowsHeight,
   count,
   from,
   to,
@@ -6265,6 +6355,7 @@ function SlipCords({
   top: number;
   /** The row height. */
   h: number;
+  rowsHeight: (count: number, px?: number, start?: number) => string;
   count: number;
   /** The rendered rows. */
   from: number;
@@ -6283,14 +6374,24 @@ function SlipCords({
         data-cords={i === loose ? "loose" : "tied"}
         // The live row height (a pinch moves it with no render), as the rows.
         style={{
-          top: `calc(${i} * var(${ROW_H_VAR}, ${h}px))`,
-          height: `var(${ROW_H_VAR}, ${h}px)`,
+          top: rowsHeight(i),
+          height: rowsHeight(1, 0, i),
         }}
       >
-        <svg className="slip-cord" style={{ left: 0 }}>
+        <svg
+          className="slip-cord"
+          viewBox={`0 0 40 ${h}`}
+          preserveAspectRatio="none"
+          style={{ left: 0 }}
+        >
           <path d={left} />
         </svg>
-        <svg className="slip-cord slip-cord-end" style={{ right: 0 }}>
+        <svg
+          className="slip-cord slip-cord-end"
+          viewBox={`0 0 40 ${h}`}
+          preserveAspectRatio="none"
+          style={{ right: 0 }}
+        >
           <path d={right} />
         </svg>
       </span>,
@@ -6302,7 +6403,7 @@ function SlipCords({
       className="slip-cords"
       style={{
         top,
-        height: `calc(${count} * var(${ROW_H_VAR}, ${h}px))`,
+        height: rowsHeight(count),
         ["--cord-ease" as string]: MIN_JERK_EASING,
       }}
     >

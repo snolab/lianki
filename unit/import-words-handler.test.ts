@@ -244,3 +244,50 @@ describe("refusals and failures", () => {
     expect(await (await handleImportJobs({ ...deps, db: null })).json()).toEqual({ jobs: [] });
   });
 });
+
+describe("explicit CSV formats", () => {
+  const text =
+    "原序号,中文句译,英文词条,中文词义,英文例句,原词条\n1,它发光。,lamp,灯,It glows.,ignored";
+  const commit = (mode: string, source = text) =>
+    handleWordImport(post({ step: "commit", text: source, name: mode, lang: "en", mode }), deps);
+
+  test("bilingual and word-only lists keep their own entries; repeating a file reopens its list", async () => {
+    const a = await (await commit("bilingual")).json();
+    const b = await (await commit("word-only")).json();
+    expect(a.added).toBe(1);
+    expect(b.added).toBe(1);
+    expect(a.listId).not.toBe(b.listId);
+    expect(await (await commit("bilingual")).json()).toMatchObject({
+      listId: a.listId,
+      reused: true,
+    });
+    const entry = (id: string) =>
+      d1
+        .prepare("SELECT term,back,ex,ex_tr FROM word_list_entries WHERE list_id=?")
+        .bind(id)
+        .first();
+    expect(await entry(a.listId)).toEqual({
+      term: "lamp",
+      back: "灯",
+      ex: "It glows.",
+      ex_tr: "它发光。",
+    });
+    expect(await entry(b.listId)).toEqual({ term: "lamp", back: "灯", ex: null, ex_tr: null });
+  });
+
+  test("missing, duplicated, empty and oversized required fields stop before writing", async () => {
+    for (const [src, field, line] of [
+      [text.replace("中文句译,", "原译,"), "中文句译", 1],
+      [text.replace("原词条", "英文词条"), "英文词条", 1],
+      [text.replace("它发光。", ""), "中文句译", 2],
+      [text.replace("It glows.", "a".repeat(501)), "英文例句", 2],
+    ] as const) {
+      const r = await commit("bilingual", src);
+      expect(r.status).toBe(400);
+      expect(await r.json()).toMatchObject({ error: "invalid-fixed-csv", field, line });
+    }
+    expect(await d1.prepare("SELECT count(*) AS n FROM word_lists").first<{ n: number }>()).toEqual(
+      { n: 0 },
+    );
+  });
+});
