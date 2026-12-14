@@ -3,10 +3,13 @@
 import { MiniAppCards, type MiniAppEmbedView, type MiniAppSizing } from "./MiniAppCards";
 
 import { createScrollFollow } from "./scroll-follow";
+import { createLogResizeAnchor } from "./log-resize-anchor";
 import { evalTrustStrings } from "./eval-trust-strings";
 import { shortPage } from "./short-page";
+import { type ShareWhat, type SharedPage, shareToContext, shareToDraft } from "./embed/share";
 import { type AdaptState, voiceAdapt } from "./adaptive";
 import {
+  Fragment,
   type ReactNode,
   useEffect,
   useLayoutEffect,
@@ -17,10 +20,15 @@ import {
   useState,
 } from "react";
 import { createPortal, flushSync } from "react-dom";
+import { EchoRow } from "./EchoRows";
+import { echoSlots } from "./echo-rows";
+/** No echoes (a stable default, so a render never sees a new empty list). */
+const NO_ECHOES: readonly ChatMessage[] = [];
 import { useUi } from "@lianki/ui-state";
 import { chatDock, chatFold, chatPrefs, chatUi } from "./ui-store";
-import { lineTier, richOf, spokenOf } from "./rich-text";
+import { lineTier, richOf, spokenOf, widgetLine } from "./rich-text";
 import { RichBody, RichLine } from "./RichText";
+import type { WidgetHost } from "./MessageWidget";
 import {
   COMPACT_BLUR_MS,
   COMPACT_SCROLL_MS,
@@ -61,6 +69,7 @@ import { LiagentMark } from "./LiagentMark";
 import { Avatar } from "./Avatar";
 import { readersFor, validReadSeq } from "./read-receipts";
 import { useVisibleReads } from "./use-visible-reads";
+import { useMessageDisplays } from "./use-message-displays";
 import { type AvatarSource, isLineFolded, isOtherVoice, isOwnVoice, lineAvatar, passageStarts, runsOf } from "./avatar-rules";
 import {
   VOICE_SENT_EVENT,
@@ -72,6 +81,7 @@ import { CLIPS_AUTOSTOP_MIN, activeSink } from "./clips";
 import { clipsAction, clipsDevice, clipsLive } from "./clips-store";
 import { ClipsBadge } from "./ClipsBadge";
 import { LOCAL_STT_KEY, localSttRoute } from "./local-stt";
+import { WEBGPU_STT_URL, getSharedWebGpuManager, type WebGpuConfig } from "./webgpu-stt";
 import { learnSttHint } from "./stt-hint";
 import { DevMenuGroup } from "./DevMenuGroup";
 import { AttachButton, AttachMenu, QuoteBlock, useAddItems, usePageSelection } from "./AttachMenu";
@@ -79,6 +89,7 @@ import { EtaBar, EtaList } from "./EtaBar";
 import { type EvalLink, type EvalSession } from "./link-state";
 import { GanttFull } from "./GanttFull";
 import { type EtaTask, etaClock, etaParts, etaPartsText, etaTasks } from "./eta";
+import { type DoneRecord, GANTT_HISTORY_LIMIT, historyTasks } from "./gantt-view";
 import type { TickerConfig } from "./eta-ticker";
 import { useEtaTicker } from "./eta-ticker-hook";
 import { type ChatFiles, createPendingFiles, dragHasFiles, filesFrom } from "./files";
@@ -141,6 +152,7 @@ import { UNLOCK_EVENTS, activationNow, unlockOnGesture } from "./speech-unlock";
 import { AEC_EVENT, aecOn, applyAec } from "./aec";
 import { type SpeakMeta, isWithdrawn } from "./speak-rules";
 import { createGripGesture, gripMenuPosition } from "./grip-gesture";
+import { createSnapDwell } from "./snap-dwell";
 import { createAxisLock, createDragFlag, scrubBack } from "./tap-gesture";
 import {
   DRAG_PERF_KEY,
@@ -174,7 +186,6 @@ import {
   JUMP_H_PX,
   asksAbove,
   jumpLabel,
-  jumpRoom,
   jumpTop,
   jumpWidth,
   nearestAbove,
@@ -244,23 +255,16 @@ import {
   type Fold,
   type FoldEvent,
   type FoldState,
-  HANDLE_SHAPE,
-  HANDLE_SIZE,
   floatSide,
   foldNext,
-  handleTop,
-  handleTouch,
   mirrorShift,
   mirrored,
   nearestEdge,
-  pushedAgainst,
 } from "./fold";
 import { DockResize } from "./DockResize";
 import {
   DOCK_WIDTH_VAR,
   DOCK_RIGHT_VAR,
-  clampDockWidth,
-  dockBounds,
   dockViewport,
 } from "./dock-resize";
 import { keyboardLift } from "./keyboard-lift";
@@ -272,8 +276,6 @@ import {
   FULL_SIDEBAR_STYLE,
   FULL_TOP_VAR,
   SIDEBAR_QUERY,
-  SIDEBAR_MIN_REM,
-  SIDEBAR_W,
   SIDEBAR_RESERVE_VAR,
   escapeLeaves,
   fullBarSpan,
@@ -284,19 +286,41 @@ import {
   fullScreenBox,
   fullScreenOn,
   dragLeavesFull,
-  dropEntersFull,
-  FULL_HINT_HAPTIC_MS,
-  FULL_HINT_STYLE,
-  fullHintStep,
 } from "./full-screen";
 import { FullScreenMenuItem } from "./FullScreenMenuItem";
+import { publicCfg } from "@/lib/config-client";
+import { SnapOverlay, type SnapOverlayState } from "./SnapOverlay";
+import { pressMenu } from "./press-menu";
+import {
+  fullModeFor,
+  pointerOffScreen,
+  sidebarNow,
+  snapAt,
+  snapshotMode,
+  snapTargets,
+  type DragSnapshot,
+  type FullMode,
+  type Rect,
+  type SnapTarget,
+  type SnapViewport,
+} from "./snap-targets";
+import { measureSnapViewport, sidebarWidth } from "./snap-viewport";
+
+/** The sidebar's width now, px, saved or default: the one function for preview and landing. */
+const dockWidthNow = (saved: number | null, rem: number) =>
+  sidebarWidth(innerWidth, typeof visualViewport === "undefined" ? null : visualViewport, saved, rem);
+import { SealStamp } from "./SealStamp";
 import { CHAT_UI_EVENT, chatUiOf, runMenuCue } from "./ui-cue";
 import { onChatOpen } from "./island-bus";
 import { createJoystick, deadZoneSpeed, joystickTune } from "./joystick";
 import { type ScrollBox, forwardWheel } from "./wheel-forward";
 import { AskCard } from "./AskCard";
+import { PlayChip } from "./PlayChip";
+import { browserPlayEnv, liPlayer } from "./li-player";
+import { lineAudioOf } from "./play-audio";
 import type { AskChoices } from "./ask";
 import { VOICE_CAPTURE_EVENT, createJoiner, isBlip, voiceTune } from "./voice-tune";
+import { awaitingAnswer, keepShortAnswer, setAnswerThread } from "./short-answer";
 import { TreeFragment, useTreeSource as useFragmentSource } from "./TreeFragment";
 import { FrontierLines, type RenderAvatar } from "./Frontier";
 import { type LaneId, withLane } from "./voices";
@@ -305,6 +329,8 @@ import {
   AddressedMarks,
   LineTag,
   agentAvatar as tokenPicture,
+  childAvatar,
+  clusterAvatar,
   laneAvatar,
   voiceAvatar,
   withTokenName,
@@ -385,18 +411,36 @@ const STRIP_GLASS = {
  */
 /**
  * Where a drag left the bar and its box: their spans, viewport px (fold.ts
- * edges); `bottom` is the bar's resting bottom (full-screen.ts dropEntersFull).
+ * edges); `bottom` is the bar's resting bottom. Zones are hit by the pointer (snap-targets.ts).
  */
 type DropSpan = { left: number; right: number; boxLeft: number; boxRight: number; bottom: number };
 
 /** Full screen as a drag sees it: on now, and the way out when the drag leaves it upward. */
-type DragFull = { now: () => boolean; leave: () => void };
+type DragFull = { now: () => boolean; leave: () => void; leavePx: () => number };
+
+/**
+ * The drop zones' side of a drag (snap-targets.ts; docs/chat-drag-ux.md):
+ * told when the drag starts (past the threshold), on every pointer move,
+ * and asked at the drop what it was. `snap`: a zone took it (the box goes
+ * back to its pre-drag place, the caller applies the result); `cancel`:
+ * released off-screen, the snapshot is restored; `free`: a free move.
+ * `cancelled`: Escape, pointercancel or a resize ended it, nothing saved.
+ */
+type DragSnapHooks = {
+  enabled: () => boolean;
+  thresholdPx: () => number;
+  start: (px: number, py: number) => void;
+  move: (cx: number, cy: number) => void;
+  drop: (cx: number, cy: number) => "free" | "cancel" | "snap";
+  cancelled: () => void;
+};
 
 function useDrag(
   onDrop?: (at: DropSpan) => void,
   fullDrag?: DragFull,
-  /** Where the bar would rest after each move; null once the press is over (the full-screen hint). */
+  /** Where the bar would rest after each move; null once the press is over. */
   onMove?: (at: DropSpan | null) => void,
+  snap?: DragSnapHooks,
 ) {
   const [pos, setPos] = useState<{ x: number; y: number }>(() => {
     try {
@@ -415,6 +459,9 @@ function useDrag(
     x: number;
     y: number;
     moved: boolean;
+    /** The held control's grab point survives a full-screen/sidebar restore. */
+    grab?: { el: HTMLElement; x: number; y: number };
+    restoreGrab?: boolean;
     /** The bar and box, measured once on the drag's first frame (drag-frame.ts). */
     geom?: DragGeom;
     /** The offset written after the last frame, and the bar's span: the drop's edge (fold.ts). */
@@ -422,11 +469,16 @@ function useDrag(
     last?: DropSpan;
     box?: HTMLElement;
     gaps?: ReturnType<typeof createGapMeter>;
+    /** The pointer's latest point (the drop's zone is where it is let go). */
+    cx?: number;
+    cy?: number;
   } | null>(null);
   const dropRef = useRef(onDrop);
   dropRef.current = onDrop;
   const moveRef = useRef(onMove);
   moveRef.current = onMove;
+  const snapRef = useRef(snap);
+  snapRef.current = snap;
   /** The click that ends a drag is not a tap (cleared on the next press, or after 400 ms). */
   const dragged = useRef(createDragFlag());
   /** The pill is held down: the input shows how to use it. */
@@ -441,6 +493,15 @@ function useDrag(
     const d = drag.current;
     const box = d?.box;
     if (!d || !box) return;
+    if (d.restoreGrab && d.grab) {
+      // The one-time layout change was committed before this frame queued.
+      // Rebase the pointer origin to the same point on the restored control;
+      // the full-screen bar and the remembered panel have different origins.
+      const r = d.grab.el.getBoundingClientRect();
+      d.px = r.left + Math.max(0, Math.min(d.grab.x, r.width));
+      d.py = r.top + Math.max(0, Math.min(d.grab.y, r.height));
+      d.restoreGrab = false;
+    }
     if (!d.geom) {
       const row = (box.querySelector("[data-debug-chat-row]") ?? box).getBoundingClientRect();
       const b = box.getBoundingClientRect();
@@ -478,15 +539,26 @@ function useDrag(
     if (!d || !box) return;
     const dx = cx - d.px;
     const dy = cy - d.py;
-    if (!d.moved && Math.hypot(dx, dy) < 5) return;
-    d.moved = true;
-    // Full screen does not move: a drag up past FULL_LEAVE_PX leaves it, and
-    // the panel, back where it was, follows the finger from the next move on
-    // (measured afresh then: this frame's rect is still the full-screen bar's).
+    if (!d.moved && Math.hypot(dx, dy) < (snapRef.current?.thresholdPx() ?? 5)) return;
+    if (!d.moved) {
+      d.moved = true;
+      // The drag starts: the snapshot is taken and every zone shows (snap-targets.ts).
+      snapRef.current?.start(d.px, d.py);
+    }
+    d.cx = cx;
+    d.cy = cy;
+    snapRef.current?.move(cx, cy);
+    // A native pointermove is a continuous React event: a queued animation
+    // frame can run before its state update commits. Commit this one layout
+    // transition now, then measure the restored control in the drag frame.
+    // Ordinary moves still only queue a transform, without React renders.
     if (fullDrag?.now()) {
-      if (dragLeavesFull({ full: true, dy })) {
-        fullDrag.leave();
+      if (dragLeavesFull({ full: true, dy }, fullDrag.leavePx())) {
+        flushSync(() => fullDrag.leave());
         d.geom = undefined;
+        d.restoreGrab = true;
+        d.box = box;
+        frame.current!.push({ cx, cy });
       }
       return;
     }
@@ -513,24 +585,68 @@ function useDrag(
     setPos(at);
     if (save) write(POS_KEY, JSON.stringify(at));
   };
-  /** The press is over: a drag is saved, and its drop told (the fold's edge, fold.ts). */
+  /**
+   * The box back where the drag found it: its pending frame dropped and the
+   * offset React holds (never changed during a drag) written again, since
+   * React would not rewrite a style it thinks is unchanged.
+   */
+  const putBack = (d: NonNullable<typeof drag.current>) => {
+    frame.current!.cancel();
+    const box = d.box;
+    if (!box) return;
+    box.style.willChange = "";
+    const p = posRef.current;
+    box.style.transform = `translate(${p.x}px, calc(${p.y}px - var(${KB_LIFT_VAR}, 0px)))`;
+  };
+  /**
+   * The press is over: a zone takes the drop (snap-targets.ts), a release
+   * off-screen cancels it, otherwise a free move is saved and its drop told
+   * (the fold's edge, fold.ts).
+   */
   const end = () => {
     setHolding(false);
     const d = drag.current;
-    if (d?.moved) settle(d, true);
-    else frame.current!.cancel();
     drag.current = null;
     moveRef.current?.(null);
-    if (!d?.moved) return;
+    if (!d?.moved) {
+      frame.current!.cancel();
+      return;
+    }
     dragged.current.dragEnded();
+    const how = snapRef.current?.drop(d.cx ?? d.px, d.cy ?? d.py) ?? "free";
+    if (how !== "free") {
+      putBack(d);
+      if (how === "cancel") snapRef.current?.cancelled();
+      moved();
+      return;
+    }
+    settle(d, true);
     if (d.last) dropRef.current?.(d.last);
     moved();
   };
-  /** Move the box sideways by dx, saved: the pill kept in place as the box mirrors (fold.ts). */
-  const shift = (dx: number) => {
-    if (!dx) return;
+  /**
+   * Escape, pointercancel, a resize or rotation mid-drag (codex review,
+   * 2026-11-27): the snapshot comes back exactly, nothing is saved.
+   */
+  const cancel = () => {
+    setHolding(false);
+    const d = drag.current;
+    drag.current = null;
+    moveRef.current?.(null);
+    if (!d) return;
+    if (!d.moved) return frame.current!.cancel();
+    dragged.current.dragEnded();
+    putBack(d);
+    snapRef.current?.cancelled();
+  };
+  /** A drag is under way (past the threshold). */
+  const dragging = () => !!drag.current?.moved;
+  /** Move the box by (dx, dy), saved: the pill kept in place as the box mirrors (fold.ts), or put in its corner. */
+  const shift = (dx: number, dy = 0) => {
+    if (!dx && !dy) return;
     setPos((p) => {
-      const next = { x: p.x + dx, y: p.y };
+      const next = { x: p.x + dx, y: p.y + dy };
+      posRef.current = next;
       write(POS_KEY, JSON.stringify(next));
       return next;
     });
@@ -538,34 +654,37 @@ function useDrag(
   const handle = {
     onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
       if ((e.target as HTMLElement).closest("button:not([data-drag-handle]), textarea")) return;
+      // The window does not move here (inside 随身Li's frame: the shell moves it).
+      if (snapRef.current && !snapRef.current.enabled()) return;
       setHolding(true);
       const p = posRef.current;
-      drag.current = { px: e.clientX, py: e.clientY, x: p.x, y: p.y, moved: false };
+      const r = fullDrag?.now() ? e.currentTarget.getBoundingClientRect() : null;
+      drag.current = {
+        px: e.clientX, py: e.clientY, x: p.x, y: p.y, moved: false,
+        ...(r ? { grab: { el: e.currentTarget, x: e.clientX - r.left, y: e.clientY - r.top } } : {}),
+      };
       dragged.current.down();
       e.currentTarget.setPointerCapture(e.pointerId);
     },
     onPointerMove: (e: React.PointerEvent<HTMLElement>) =>
       moveTo(e.currentTarget.closest("[data-debug-chat]") as HTMLElement, e.clientX, e.clientY),
     onPointerUp: () => end(),
-    onPointerCancel: () => {
-      setHolding(false);
-      const d = drag.current;
-      // Where the finger left it stays (not remembered), as before.
-      if (d?.moved) settle(d, false);
-      else frame.current!.cancel();
-      drag.current = null;
-      moveRef.current?.(null);
-    },
+    // A stolen touch is a cancel, not a lift (docs/design-principles.md): the snapshot comes back.
+    onPointerCancel: () => cancel(),
     style: { touchAction: "none" as const, cursor: "grab" },
   };
   /**
    * A press that began elsewhere (the mic, once it locked horizontally) moves
    * the box from here on, as if it had started on a handle at (px, py).
    */
-  const begin = (px: number, py: number) => {
+  const begin = (px: number, py: number, control?: HTMLElement | null) => {
+    if (snapRef.current && !snapRef.current.enabled()) return;
     setHolding(true);
     const p = posRef.current;
-    drag.current = { px, py, x: p.x, y: p.y, moved: false };
+    const r = fullDrag?.now() && control ? control.getBoundingClientRect() : null;
+    drag.current = { px, py, x: p.x, y: p.y, moved: false,
+      ...(r && control ? { grab: { el: control, x: px - r.left, y: py - r.top } } : {}),
+    };
   };
   /**
    * Bring the chat bar back on screen, e.g. after restoring the box where the
@@ -611,6 +730,10 @@ function useDrag(
     begin,
     moveTo,
     end,
+    cancel,
+    dragging,
+    /** The offset as rendered now (the drag's snapshot). */
+    posNow: () => posRef.current,
     shift,
     moved,
     wasDrag,
@@ -817,6 +940,8 @@ export type DebugChatProps = {
   readReceiptThrottleMs?: number;
   /** Touch/pen long press on the grip opens its menu; mouse movement starts immediately. */
   gripHoldMs?: number;
+  /** Enable client-side WebGPU local STT race route (`stt.webgpu` flag). */
+  webgpuStt?: boolean | WebGpuConfig;
   /** The ETA bar's change ticker (eta-ticker.ts): config chat.etaTickerSec / chat.etaTickerKeep. */
   etaTicker?: TickerConfig;
   /** Accepted locally, awaiting the hub acknowledgement. */
@@ -852,6 +977,13 @@ export type DebugChatProps = {
   /** The undo on a merged line: split it back into the lines it was made from. */
   onUnmerge?: (id: string) => void;
   /**
+   * His voice lines the hub judged read-aloud echoes (flag voice.echo-reports;
+   * echo-rows.ts): never in `messages`, shown as collapsed rows between them.
+   */
+  echoes?: readonly ChatMessage[];
+  /** "This was me" on an echo row: the hub posts it as his line after all. */
+  onEchoMine?: (id: string) => void;
+  /**
    * A tap on an ask card (AskCard.tsx): the page sends {type:"answer",
    * askId, choices}; the hub stamps it. Absent (an older page): the choice
    * goes as a typed line instead.
@@ -881,7 +1013,7 @@ export type DebugChatProps = {
   /** A one-line note above the input (a message dropped by the rate limit). */
   warning?: string;
   /** With `warning`: a link after it (out of credits: where credits are bought). */
-  warningHref?: { href: string; label: string };
+  warningHref?: { href: string; label: string; newTab?: true };
   /**
    * The agent's heartbeat says it is working on a message (DebugEval decides,
    * from real beats only): a spinner at the right end of the input.
@@ -975,6 +1107,17 @@ export type DebugChatProps = {
    */
   attach?: boolean;
   /**
+   * The pill's Li frame on another site (docs/userscript-li-chat.md, M3): the
+   * + menu's Share selection / Share page title and link ask the userscript
+   * for that, then. A selection becomes the attachment chip, a title and link
+   * go into the draft (escaped), and neither is ever sent by itself: while a
+   * share waits in the composer the typing debounce is off, so only his press
+   * (Enter, the send button, a tap on the chip) sends it.
+   */
+  share?: (what: ShareWhat) => Promise<SharedPage | null>;
+  /** Most characters a shared selection keeps (config chat.pillShareChars). */
+  shareChars?: number;
+  /**
    * The host's file handling (files.ts): paste, drop and the + menu's File /
    * Photo upload through it, sent lines show their files from its URLs, and
    * the menu's Inbox lists (and deletes) what it stored. Absent: no files.
@@ -993,6 +1136,24 @@ export type DebugChatProps = {
    * lists each. Needs `treeSource`.
    */
   etaBar?: boolean;
+  /**
+   * Flag `chat.play-audio` on a `dev` holder's own thread: a line's audio
+   * (`say --play`) gets its ▶ chip (PlayChip.tsx, li-player.ts). Off: no chip.
+   */
+  playAudio?: boolean;
+  /**
+   * Flag `chat.message-widgets`: a paired agent's ```lianki-widget block
+   * (message-widget.ts) shows as buttons, a calculator, a slider or a table
+   * that fill his reply box. Off: the block shows as code.
+   */
+  messageWidgets?: boolean;
+  /** Config chat.widgetHtmlMaxPx: the tallest a sandboxed HTML widget grows. */
+  widgetHtmlMaxPx?: number;
+  /**
+   * Flags `chat.line-replay` + `voice.recordings` and `dev`: his own spoken
+   * line's details offer "Play original audio" (LineReplay.tsx, line-replay.ts).
+   */
+  lineReplay?: boolean;
   /** This page's timer saw a task's estimate run out, unsent: tell the hub (once per estimate). */
   onEtaDue?: (id: string) => void;
   /**
@@ -1006,6 +1167,12 @@ export type DebugChatProps = {
    * get it. Never on another site (`embedded`).
    */
   fullScreen?: boolean;
+  /**
+   * The window can be dragged (default). Off inside 随身Li's lianki.com frame:
+   * the userscript's shell moves the window there, on the host page's
+   * viewport (docs/chat-drag-ux.md, "single drag owner"); the grip still taps.
+   */
+  movable?: boolean;
   /**
    * Flag voice.fold-others (default true): fold voice lines recognized as someone
    * other than the owner into a compact avatar button by default. Off: lines show expanded.
@@ -1030,6 +1197,11 @@ export type DebugChatProps = {
    * entry when full screen ends any other way. Absent: Escape and the button only.
    */
   backToClose?: (onBack: () => void) => () => void;
+  /**
+   * The host's own rows in the pill's menu, above Minimize (portable Li on
+   * another site: "Hide on this website"). Each closes the menu when chosen.
+   */
+  menuItems?: readonly { id: string; label: string; onSelect: () => void }[];
 };
 
 /** The voice session before the page has one (server render, first paint). */
@@ -1086,11 +1258,14 @@ export function DebugChat({
   onReadSeq,
   readReceiptThrottleMs = 2000,
   gripHoldMs = 500,
+  webgpuStt = false,
   etaTicker,
   outgoing,
   onSend,
   onAnswer,
   onPassageEnd,
+  echoes = NO_ECHOES,
+  onEchoMine,
   sessions = [],
   onEnd,
   friend = false,
@@ -1121,22 +1296,46 @@ export function DebugChat({
   embedded = false,
   portalRoot,
   attach = true,
+  share,
+  shareChars,
   files,
   miniApps,
   onHistory,
   etaBar = false,
+  playAudio = false,
+  messageWidgets = false,
+  widgetHtmlMaxPx,
+  lineReplay = false,
   onEtaDue,
   etaSource,
   link,
   presence,
   fullScreen: fullScreenFlag = false,
+  movable = true,
   foldOthers = true,
   whisperRecheck,
   pttMaxCaptureMs,
   mergeReopenSec,
   backToClose,
+  menuItems,
 }: DebugChatProps) {
   const t = chatStrings(strings);
+  // Li's player (li-player.ts): one per page; made only with the flag on.
+  const player = useMemo(() => (playAudio ? liPlayer(browserPlayEnv() ?? undefined) : null), [playAudio]);
+  useEffect(() => {
+    if (!player || typeof window === "undefined") return;
+    // Any tap on the page primes its element, so a later line may play by itself (iOS).
+    return unlockOnGesture(window, () => {
+      if (activationNow() === false) return false;
+      player.unlock();
+      return true;
+    });
+  }, [player]);
+  /** A line's ▶ chip, when it carries audio and the flag is on. */
+  const playChip = (m: ChatMessage) => {
+    const a = player && m.from === "agent" ? lineAudioOf(m.audio) : undefined;
+    return a ? <PlayChip id={m.id} audio={a} player={player} /> : null;
+  };
   /**
    * Agent lines with their lane (voices.ts): a `【lane】` prefix becomes the name tag and mark.
    * A line inside a summary (`collapsedInto`) is not shown: the summary's tap shows it as heard.
@@ -1174,10 +1373,16 @@ export function DebugChat({
   const laneOpts = {
     laneAvatar,
     tokenAvatar: tokenPicture,
+    childAvatar,
     participant: (tok: string) => byTok.get(tok),
     // Another voice on his voice line (speaker-avatar.ts): its own disc, not his picture.
     voiceAvatar,
     otherVoice: t.vpOtherVoice,
+    // The state tree's reminders: their own name and tree mark (avatar-rules.ts).
+    stateTreeName: t.stateTreeName,
+    // One voice in the room (cluster-avatar.ts): "A", "B"… or a household voice.
+    clusterAvatar,
+    clusterWords: { voice: t.vpVoiceCluster, household: t.vpHouseholdVoice },
   };
   /**
    * Who the owner called (addressed.ts): each owner line's addressed lanes
@@ -1248,7 +1453,18 @@ export function DebugChat({
    */
   const fullAllowed = fullScreenAllowed({ flag: fullScreenFlag, owner, embedded });
   const fullPref = useUi(chatPrefs(), (s) => s.full);
-  const full = fullScreenOn({ allowed: fullAllowed, pref: fullPref, open });
+  /**
+   * A drag that left full screen or the sidebar (a drag up past
+   * chat.fullLeavePx) holds it off for now, in this transient state only:
+   * nothing is written until the drop commits (codex review, 2026-11-27), so
+   * a cancel just lets go of the hold.
+   */
+  const [fullHeld, setFullHeld] = useState(false);
+  const fullHeldNow = useRef(fullHeld);
+  fullHeldNow.current = fullHeld;
+  /** Full screen as kept (the device's choice), the drag's hold aside. */
+  const fullKept = fullScreenOn({ allowed: fullAllowed, pref: fullPref, open });
+  const full = fullKept && !fullHeld;
   const fullOn = useRef(full);
   fullOn.current = full;
   /** Wider than SIDEBAR_QUERY (35em): full screen is a sidebar docked right; the media query's change event, no polling. */
@@ -1263,7 +1479,11 @@ export function DebugChat({
     mq.addEventListener("change", on);
     return () => mq.removeEventListener("change", on);
   }, []);
-  const asSidebar = full && sidebar;
+  /** How full screen is drawn (snap-targets.ts FullMode): the bottom zone's whole screen, the right zone's sidebar, or by width. */
+  const fullMode = useUi(chatPrefs(), (s) => s.fullMode ?? "auto");
+  const fullModeNow = useRef(fullMode);
+  fullModeNow.current = fullMode;
+  const asSidebar = sidebarNow({ full, mode: fullMode, wide: sidebar });
   const dockSavedWidth = useUi(chatDock(), (s) => s.width);
   const dockSaved = useRef(dockSavedWidth);
   dockSaved.current = dockSavedWidth;
@@ -1316,19 +1536,51 @@ export function DebugChat({
   const onDrop = useRef((_at: DropSpan) => {});
   /** A drag up out of full screen (set once setFull exists below). */
   const leaveFull = useRef(() => {});
-  /** A drag of the box moved (useDrag): the full-screen hint (set below, where its rule is). */
-  const onDragMove = useRef((_at: DropSpan | null) => {});
-  const { offset, handle, begin, moveTo, end, shift, moved, wasDrag, holding, fit } = useDrag(
+  /** The drop zones' side of a drag (set below, where the fold and full screen are). */
+  const snapHooks = useRef<DragSnapHooks>({
+    enabled: () => movable,
+    thresholdPx: () => publicCfg("chat.dragThresholdPx"),
+    start: () => {},
+    move: () => {},
+    drop: () => "free",
+    cancelled: () => {},
+  });
+  const {
+    offset,
+    handle,
+    begin,
+    moveTo,
+    end,
+    cancel: cancelDrag,
+    dragging: dragActive,
+    posNow,
+    shift,
+    moved,
+    wasDrag,
+    holding,
+    fit,
+  } = useDrag(
     (bar) => onDrop.current(bar),
-    { now: () => fullOn.current, leave: () => leaveFull.current() },
-    (bar) => onDragMove.current(bar),
+    {
+      now: () => fullOn.current,
+      leave: () => leaveFull.current(),
+      leavePx: () => publicCfg("chat.fullLeavePx"),
+    },
+    undefined,
+    {
+      enabled: () => snapHooks.current.enabled(),
+      thresholdPx: () => snapHooks.current.thresholdPx(),
+      start: (x, y) => snapHooks.current.start(x, y),
+      move: (x, y) => snapHooks.current.move(x, y),
+      drop: (x, y) => snapHooks.current.drop(x, y),
+      cancelled: () => snapHooks.current.cancelled(),
+    },
   );
   /**
-   * The drag would enter full screen if let go now (owner, 2026-11-10): the
-   * bottom edge grows toward full screen as a preview, with a light haptic.
+   * The drag overlay (SnapOverlay.tsx; owner, 2026-11-27): every drop zone
+   * from the drag's start, the hovered one's result as a preview. Null at rest.
    */
-  const [fullHint, setFullHint] = useState(false);
-  const fullHintRef = useRef(false);
+  const [snapView, setSnapView] = useState<SnapOverlayState | null>(null);
   /**
    * How far the chat is folded (fold.ts): open, a pill, or tucked into the
    * screen edge, and the edge it keeps to (on the left, everything mirrors).
@@ -1425,65 +1677,6 @@ export function DebugChat({
   // Re-placed when what it holds changes, after a drag, and on any resize
   // (window, rotation, the visual viewport, the box's own size). All events.
   useLayoutEffect(() => placeRef.current());
-  /**
-   * The tucked handle's top (fold.ts handleTop): level with the pill it
-   * stands in for (the slide is sideways only), measured on tucking and on
-   * any resize while tucked.
-   */
-  const [handleAt, setHandleAt] = useState<number | null>(null);
-  useLayoutEffect(() => {
-    if (!tucked) return;
-    const measure = () => {
-      const bar = barEl.current?.getBoundingClientRect();
-      if (!bar) return;
-      const top = handleTop({
-        centerY: (bar.top + bar.bottom) / 2,
-        height: HANDLE_SIZE[HANDLE_SHAPE].h,
-        vh: innerHeight,
-        // Clear of the notch and the home indicator, with the floating box's gutter.
-        safeTop: safeTop() + ANCHOR_GUTTER_PX,
-        safeBottom: safeInset("bottom") + ANCHOR_GUTTER_PX,
-      });
-      setHandleAt((cur) => (cur === top ? cur : top));
-    };
-    measure();
-    addEventListener("resize", measure);
-    return () => removeEventListener("resize", measure);
-  }, [tucked]);
-  /** The press on the handle became a drag (its click is not a tap). */
-  const handleDragged = useRef(false);
-  /**
-   * A press on the handle: moved past the slop, the pill comes back at once
-   * and follows the finger as a drag of the box (useDrag), so it can be
-   * carried anywhere, or to the other edge. A tap is the button's click.
-   */
-  const pressHandle = (e: React.PointerEvent<HTMLButtonElement>) => {
-    unlockSpeech();
-    handleDragged.current = false;
-    const sx = e.clientX;
-    const sy = e.clientY;
-    let started = false;
-    const move = (ev: PointerEvent) => {
-      if (!started) {
-        if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 5) return;
-        started = true;
-        handleDragged.current = true;
-        // Back where it was before the drag measures it: no slide.
-        flushSync(() => foldBy({ type: "handle" }, true));
-        begin(sx, sy);
-      }
-      moveTo(root.current, ev.clientX, ev.clientY);
-    };
-    const up = () => {
-      removeEventListener("pointermove", move);
-      removeEventListener("pointerup", up);
-      removeEventListener("pointercancel", up);
-      if (started) end();
-    };
-    addEventListener("pointermove", move);
-    addEventListener("pointerup", up);
-    addEventListener("pointercancel", up);
-  };
   /** The notch, px: measured on mount and on rotation, not per viewport event. */
   const notch = useRef(0);
   /**
@@ -1502,14 +1695,9 @@ export function DebugChat({
     if (fullOn.current) {
       if (asSidebarNow.current) {
         const viewport = dockViewport(innerWidth, vv);
-        const bounds = dockBounds(
-          viewport.width,
-          SIDEBAR_MIN_REM * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16),
-        );
-        const desired = dockPreview.current ?? dockSaved.current;
-        const width = desired === null
-          ? `min(${SIDEBAR_W}, ${viewport.width}px)`
-          : `${clampDockWidth(desired, bounds)}px`;
+        const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+        // The same width the drag's preview drew (dockWidthNow), saved or default.
+        const width = `${dockWidthNow(dockPreview.current ?? dockSaved.current, rem)}px`;
         box.style.setProperty(DOCK_WIDTH_VAR, width);
         box.style.setProperty(DOCK_RIGHT_VAR, `${viewport.right}px`);
         document.documentElement.style.setProperty(SIDEBAR_RESERVE_VAR, width);
@@ -1607,6 +1795,25 @@ export function DebugChat({
   const [etaNow, setEtaNow] = useState(() => Date.now());
   /** The full-screen Gantt (GanttFull.tsx), opened from the ETA bar. */
   const [ganttOpen, setGanttOpen] = useState(false);
+  /** Earlier chat capture listeners must yield to this portalled overlay. */
+  const ganttOpenNow = useRef(ganttOpen);
+  ganttOpenNow.current = ganttOpen;
+  /**
+   * The hub's done history, asked for when the Gantt opens (and again once the
+   * socket is live): older finished bars, each with its estimate vs actual.
+   */
+  const [ganttHistory, setGanttHistory] = useState<DoneRecord[]>([]);
+  const historySource = etaSource ?? treeSource;
+  const etaLive = (etaSource ? etaData.live : treeData.live) === true;
+  useEffect(() => {
+    if (!ganttOpen || !historySource || typeof historySource !== "object") return;
+    historySource.history?.(GANTT_HISTORY_LIMIT, setGanttHistory);
+  }, [ganttOpen, historySource, etaLive]);
+  const ganttTasks = useMemo<EtaTask[]>(() => {
+    if (!ganttHistory.length) return etaList;
+    const live = new Set(etaList.map((t) => t.id));
+    return [...etaList, ...historyTasks(ganttHistory, live, etaNow)];
+  }, [etaList, ganttHistory, etaNow]);
   const onEtaDueRef = useRef(onEtaDue);
   onEtaDueRef.current = onEtaDue;
   const etaClockRef = useRef<ReturnType<typeof etaClock> | null>(null);
@@ -1633,7 +1840,13 @@ export function DebugChat({
   const partnerName = EMBED_NAME[embedLang()];
   // The strings that were inline here, in the page's language (chat-ui-locales.ts).
   const ux = chatExtra();
-  const details = useMessageDetails(ux.messageDetails, ux, owner ? ui : undefined, owner ? ux : undefined);
+  const details = useMessageDetails(
+    ux.messageDetails,
+    ux,
+    owner ? ui : undefined,
+    owner ? ux : undefined,
+    owner && lineReplay,
+  );
   const voiceMark = (message: ChatMessage, sender: string) => {
     if (message.from !== "owner" || !hasVoiceDetails(message)) return null;
     if (!owner) return message.speaker?.decision === "me" ? <VoiceMark label={t.vpVerified} /> : null;
@@ -1822,7 +2035,7 @@ export function DebugChat({
   useEffect(() => {
     if (!tree) return;
     const key = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || e.defaultPrevented || ganttOpenNow.current) return;
       // On another site, the page's Escape stays the page's unless the chat has focus.
       if (embedded) {
         const box = root.current;
@@ -1844,10 +2057,38 @@ export function DebugChat({
   gripGesture.current ??= createGripGesture({
     onSingle: () => gripAct.current.single(),
     onDouble: () => gripAct.current.double(),
-    onMenu: () => gripAct.current.menu(),
+    onMenu: (via) => {
+      gripAct.current.menu();
+      // A touch hold: the finger is still down, so the menu follows it (press-menu.ts).
+      if (via === "hold") followGripMenu.current();
+    },
     onHoldCancelDrag: () => gripAct.current.cancelDrag(),
     holdMs: () => gripAct.current.holdMs,
   });
+  /** The grip's latest press point (a hold or right-press menu follows from there). */
+  const gripPress = useRef<{ x: number; y: number; id: number } | null>(null);
+  /** The grip menu's press-drag-release follow (press-menu.ts), while one is under way. */
+  const gripFollow = useRef<{ end: () => void } | null>(null);
+  useEffect(() => () => gripFollow.current?.end(), []);
+  const followGripMenu = useRef(() => {});
+  followGripMenu.current = () => {
+    const p = gripPress.current;
+    const grip = gripEl.current;
+    if (!p || !grip) return;
+    gripFollow.current?.end();
+    gripFollow.current = pressMenu({
+      win: window,
+      menu: () =>
+        (grip.getRootNode() as Document | ShadowRoot).querySelector<HTMLElement>(
+          '[data-testid="debug-menu"]',
+        ),
+      opener: () => gripEl.current,
+      start: { x: p.x, y: p.y, pointerId: p.id },
+      close: () => setMenu(false),
+    });
+  };
+  /** A right-press opened the menu just now: the contextmenu that follows is the same press. */
+  const gripRightAt = useRef(0);
   useEffect(() => () => gripGesture.current?.cancel(), []);
   useEffect(() => { if (!menu) setGripMenuAt(null); }, [menu]);
   /** The chat session whose End was tapped once: a second tap within END_CONFIRM_MS ends it. */
@@ -2004,6 +2245,8 @@ export function DebugChat({
   /** Arrival order up to which the agent's lines count as read (see countUnread). */
   const [readSeq, setReadSeq] = useState(0);
   const draftRef = useRef(uiStore.getState().draft);
+  /** Something shared from the host page waits in the composer (M3): sent only by his press. */
+  const shareHeld = useRef(false);
   const [pttLive, setPttLive] = useState<PttPreview | null>(null);
   const pttLiveRef = useRef(pttLive);
   pttLiveRef.current = pttLive;
@@ -2043,6 +2286,10 @@ export function DebugChat({
     follow.reset(); // A fresh account/thread starts at newest, never another thread's scroll position.
     return follow;
   }, [draftScope]);
+  const resizeAnchor = useMemo(
+    () => createLogResizeAnchor({ box: () => log.current, following: atEnd }),
+    [tail],
+  );
   const touchScrollY = useRef<number | null>(null);
   const [scrolledUp, setScrolledUp] = useState(false);
   /**
@@ -2095,6 +2342,7 @@ export function DebugChat({
     lastLogScroll.current = el.scrollTop;
     setFade(el.scrollHeight > el.clientHeight + 1 || el.scrollTop > 0);
     const end = tail.scroll();
+    resizeAnchor.remember();
     setScrolledUp(!end);
     if (end) setBelow(0);
   };
@@ -2156,6 +2404,7 @@ export function DebugChat({
     // Full screen is for reading the whole chat: compact waits until it ends.
     fullLog: fullLog !== "off" || full,
   });
+  useMessageDisplays(root, { messages, open, compact, fullLog, tree });
   useVisibleReads({
     root: log,
     enabled: open && !tree && !compact && fullLog !== "leaving",
@@ -2678,22 +2927,30 @@ export function DebugChat({
   }, [messages, open, tail]);
   // At the end, the log stays there when it or its lines change size (the
   // keyboard, the text size, the box moved, a card opening): a shrinking
-  // scroller keeps its scrollTop, which showed older lines. Scrolled up, it
-  // is left alone; the full-screen log places itself.
+  // scroller keeps its scrollTop, which showed older lines. Scrolled up, keep
+  // the message under the reader's focus in place when the viewport resizes.
+  // The temporary full-screen log places itself.
   useEffect(() => {
     const el = log.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => {
-      if (el.hidden || fullNow.current !== "off") return;
+      if (el.hidden || fullNow.current !== "off") {
+        resizeAnchor.reset();
+        return;
+      }
+      resizeAnchor.resize();
       tail.pin();
+      resizeAnchor.remember();
     });
     ro.observe(el);
     if (el.firstElementChild) ro.observe(el.firstElementChild);
     return () => ro.disconnect();
-  }, [open, tail]);
+  }, [open, tail, resizeAnchor]);
 
   const messagesNow = useRef(messages);
   messagesNow.current = messages;
+  // The mic's short-answer check reads whether a question waits here (short-answer.ts).
+  useEffect(() => setAnswerThread(() => messagesNow.current), []);
   /** How many commands the mic's taps had kept at the last spoken line. */
   const tapsAtVoice = useRef(0);
   // A quota/transport refusal leaves the draft intact, including its consumed mic metadata.
@@ -2814,6 +3071,7 @@ export function DebugChat({
       return false;
     }
     setOffline(false);
+    shareHeld.current = false;
     if (!pttLine) {
       pttFailedDraft.current = false;
       if (pttLiveRef.current?.state === "unsent") pttSubmission.current?.cancel();
@@ -2913,7 +3171,15 @@ export function DebugChat({
       live = false;
     };
   }, [owner, micActive, publicStt, sttRoute.source]);
-  const micRoute = sttRoute.source === "none" && !owner && publicStt === "on" ? PUBLIC_ROUTE_LIST : sttRoute.urls;
+  const webgpuOn = typeof webgpuStt === "boolean" ? webgpuStt : !!webgpuStt?.enabled;
+  useEffect(() => {
+    if (webgpuOn && typeof webgpuStt === "object") getSharedWebGpuManager(webgpuStt);
+  }, [webgpuOn, webgpuStt]);
+  const baseMicRoute =
+    sttRoute.source === "none" && !owner && publicStt === "on" ? PUBLIC_ROUTE_LIST : sttRoute.urls;
+  const micRoute = webgpuOn
+    ? [baseMicRoute, WEBGPU_STT_URL].filter(Boolean).join(" ")
+    : baseMicRoute;
   /** The history takes the pointer: wheel and drag scroll it, its lines select (log-engage.ts). */
   /**
    * The bar steps aside while the log spans the screen (fullLogBox hideBar),
@@ -2996,13 +3262,30 @@ export function DebugChat({
   const fullAnchor = useRef<ReturnType<typeof anchorNow>>(null);
   /** Entered by a tap in this page: it owns one history entry (Back leaves full screen). */
   const fullByTap = useRef(false);
-  const setFull = (on: boolean, byTap = false) => {
-    if (on === fullOn.current) return;
-    fullAnchor.current = atEnd.current ? null : anchorNow();
+  /**
+   * Full screen on or off; `mode` how it is drawn (snap-targets.ts FullMode):
+   * the menu and the double tap keep `auto`, the drop zones pick `screen` or
+   * `side`, also while it is already on (the sidebar dropped on the bottom).
+   */
+  const setFull = (on: boolean, byTap = false, mode: FullMode = "auto") => {
+    // A drag's hold (fullHeld) is let go here: the drop commits what it chose.
+    const held = fullHeldNow.current;
+    if (held) {
+      fullHeldNow.current = false;
+      setFullHeld(false);
+    }
+    if (!held && on === fullOn.current && (!on || mode === fullModeNow.current)) return;
+    if (on !== fullOn.current) fullAnchor.current = atEnd.current ? null : anchorNow();
     fullByTap.current = on && byTap;
-    chatPrefs().setState({ full: on });
+    chatPrefs().setState(on ? { full: true, fullMode: mode } : { full: false });
   };
-  leaveFull.current = () => setFull(false);
+  // A drag up out of full screen: held off for the drag only, nothing written yet.
+  leaveFull.current = () => {
+    fullHeldNow.current = true;
+    setFullHeld(true);
+    // Out of full screen now: its zone is back on offer (measured after this render).
+    snapDrag.current?.remeasure();
+  };
   useLayoutEffect(() => {
     const el = log.current;
     const a = fullAnchor.current;
@@ -3023,8 +3306,9 @@ export function DebugChat({
   // Back leaves full screen (docs/ui-state.md, "Back closes an overlay";
   // full-screen.ts fullScreenBack): its entry is taken at once after a tap,
   // else at the first gesture. Left any other way, the entry is consumed.
+  // Follows full screen as kept, so a drag's transient hold leaves the history alone.
   useEffect(() => {
-    if (!full || !backToClose) return;
+    if (!fullKept || !backToClose) return;
     const close = fullScreenBack(
       window,
       backToClose,
@@ -3038,7 +3322,7 @@ export function DebugChat({
       fullByTap.current = false;
       close();
     };
-  }, [full]);
+  }, [fullKept]);
   /** The + menu or the inbox is up: their own Escape closes them first. */
   const attachMenuNow = useRef(false);
   const attachButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -3049,7 +3333,11 @@ export function DebugChat({
   useEffect(() => {
     if (!full) return;
     const key = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
+      // This capture listener predates the portalled Gantt's. Let that overlay
+      // close its note/view before any chat state or preferences can change.
+      if (e.key !== "Escape" || e.defaultPrevented || ganttOpenNow.current) return;
+      // Mid-drag, Escape cancels the drag (its own listener), never full screen.
+      if (dragActive()) return;
       // Native message popovers dismiss before the surrounding full-screen chat.
       if (document.querySelector(":popover-open")) return;
       if (!escapeLeaves({ full: fullOn.current, panelOpen: panelNow.current !== "none", plusMenu: attachMenuNow.current }))
@@ -3217,12 +3505,12 @@ export function DebugChat({
     );
   }
   function pendingLine(where: "log" | "compact" | "float") {
-    if (!attach || notice || (!pendingFiles.length && !attached)) return null;
+    if ((!attach && !share) || notice || (!pendingFiles.length && !attached)) return null;
     const Tag = where === "compact" ? "div" : "li";
     return (
       <Tag data-testid="debug-chat-pending" data-state={pendingView.state}
         aria-busy={pendingFiles.some((file) => file.state === "uploading") || undefined}
-        className="pointer-events-auto flex min-w-0 items-start gap-1.5 rounded-md border border-dashed border-current/30 px-1 py-0.5 leading-snug opacity-80">
+        className="pointer-events-auto flex min-w-0 max-w-full items-start gap-1.5 rounded-md border border-dashed border-current/30 px-1 py-0.5 leading-snug opacity-80">
         <Avatar src={liveWho.src} name={liveWho.name} initialFrom={liveWho.initialFrom}
           seed={liveWho.seed} size={AVATAR_PX} hidden />
         <div className="min-w-0 flex-1 pt-px">
@@ -3230,7 +3518,7 @@ export function DebugChat({
           {attached && <div className="mb-0.5 flex min-w-0 items-start gap-1 border-s-2 ps-1.5" style={{ borderInlineStartColor: "oklch(0.6 0.11 22.3 / 0.75)" }}>
             <button type="button" data-testid="debug-chat-candidate" title={t.attachSelection}
               onPointerDown={(e) => e.preventDefault()} onClick={() => submit(true)}
-              className="min-w-0 flex-1 whitespace-pre-wrap break-words text-start fs-11 text-gray-600 dark:text-gray-300">
+              className="min-w-0 flex-1 truncate text-start fs-11 text-gray-600 dark:text-gray-300">
               {attached.selection}
             </button>
             <button type="button" data-testid="debug-chat-attached-remove" aria-label={t.attachRemove}
@@ -3238,6 +3526,10 @@ export function DebugChat({
               className="tap-40 shrink-0 px-1.5 text-sm text-gray-500">×</button>
           </div>}
           {pendingFiles.length > 0 && <PendingFilesRow t={t} list={pendingFiles} onRemove={(key) => pending.remove(key)} />}
+          {/* The host's reason in full (a full file space, with the numbers): the chip has room for a few words only. */}
+          {pendingFiles.find((file) => file.state === "failed" && file.note)?.note && <div role="status"
+            data-testid="debug-chat-file-note" className="fs-11 leading-snug" style={{ color: "oklch(0.55 0.17 25)" }}>
+            {pendingFiles.find((file) => file.state === "failed" && file.note)!.note}</div>}
           {pendingFiles.some((file) => file.state === "failed") && <button type="button"
             data-testid="debug-chat-file-retry" onPointerDown={(e) => e.preventDefault()}
             onClick={() => { for (const file of pending.get()) if (file.state === "failed") pending.retry(file.key); }}
@@ -3339,8 +3631,9 @@ export function DebugChat({
     };
   }, []);
   const dictated = (t: string) => {
-    // A blip (one short Latin word, or only 嗯/呃) is not a line; short answers pass.
-    if (isBlip(t)) {
+    // A blip (one short Latin word, or only 嗯/呃) is not a line; short answers pass,
+    // and so does any short final while a question waits for his answer.
+    if (isBlip(t) && !keepShortAnswer(t, awaitingAnswer())) {
       voice().log({ ev: "stt-blip", chars: t.length });
       joiner.current?.idle();
       passage.current?.idle();
@@ -3378,6 +3671,8 @@ export function DebugChat({
   const arm = () => {
     clearTimeout(timer.current);
     if (pttSubmission.current?.busy() || pttFailedDraft.current) return setArmed(0);
+    // Page content shared into the composer (M3) goes only on his press: no debounce, no burst.
+    if (shareHeld.current) return setArmed(0);
     if (!composing.current) {
       const text = draftRef.current;
       const burst = isDictationBurst(settledLen.current, text);
@@ -3399,6 +3694,33 @@ export function DebugChat({
   };
   const armRef = useRef(arm);
   armRef.current = arm;
+  /**
+   * Share from the pill's Li frame (M3): the userscript reads the page now,
+   * the selection becomes the chip, the title and link join the draft. Never
+   * a send: the debounce stays off until he sends (shareHeld).
+   */
+  const onShare = async (what: ShareWhat) => {
+    const p = await share?.(what);
+    if (!p) return;
+    if (what === "selection") {
+      const ctx = shareToContext(p, shareChars);
+      if (!ctx) return;
+      shareHeld.current = true;
+      setArmed(0);
+      clearTimeout(timer.current);
+      uiStore.setState({ attached: ctx });
+      return;
+    }
+    const next = shareToDraft(draftRef.current, p, MAX_CHAT);
+    shareHeld.current = true;
+    setArmed(0);
+    clearTimeout(timer.current);
+    caretToEnd.current = true;
+    draftRef.current = next;
+    settledLen.current = next.length;
+    setDraft(next);
+    input.current?.focus();
+  };
   useEffect(() => {
     // Legacy unscoped text needs the verified owner's migration before any auto-resume.
     if (!draftScope || draftScope === "guest") return;
@@ -3453,6 +3775,12 @@ export function DebugChat({
       }),
     [],
   );
+  useEffect(() => {
+    if (!embedded && location.pathname === "/chat") {
+      focusOnOpen.current = true;
+      toggleRef.current(true);
+    }
+  }, [embedded]);
   /** chat.open asked for the input: focused once the expand has rendered (it is inert minimized). */
   const focusOnOpen = useRef(false);
   const openRef = useRef(open);
@@ -3533,43 +3861,227 @@ export function DebugChat({
       cueStop.current?.();
     };
   }, []);
-  // While dragging: the moment letting go would enter full screen, preview it.
-  onDragMove.current = (bar) => {
-    const on =
-      !!bar &&
-      dropEntersFull({
-        allowed: fullAllowed && !tucked,
-        open,
-        full: fullOn.current,
-        barBottom: bar.bottom,
-        vh: innerHeight,
-      });
-    const step = fullHintStep(fullHintRef.current, on);
-    if (!step) return;
-    fullHintRef.current = on;
-    setFullHint(on);
-    // A light tick on the way in (Android; navigator.vibrate is absent on iOS).
-    if (step === "enter") navigator.vibrate?.(FULL_HINT_HAPTIC_MS);
+  /**
+   * The drop zones (snap-targets.ts; docs/chat-drag-ux.md). At the drag's
+   * start: the snapshot to come back to, the viewport (snap-viewport.ts, the
+   * one definition), every zone with its result, and the overlay. Each move:
+   * the zone under the pointer (a render only when it changes). The drop: a
+   * zone's result, a free move, or (released off-screen) the snapshot again.
+   */
+  const snapDrag = useRef<{
+    vp: SnapViewport;
+    targets: SnapTarget[];
+    hot: SnapTarget | null;
+    rect0: Rect;
+    p0: { x: number; y: number };
+    /** The pointer's latest point (a re-measure hits it again). */
+    last: { x: number; y: number } | null;
+    dwell?: ReturnType<typeof createSnapDwell>;
+    /** Measure the viewport and zones again (next frame). */
+    remeasure: () => void;
+    off: () => void;
+  } | null>(null);
+  /** The drag's snapshot (codex review, 2026-11-27): a cancel puts exactly this back. */
+  const dragSnapshot = useRef<DragSnapshot | null>(null);
+  /** The overlay and its listeners go (the snapshot stays until the outcome is known). */
+  const snapEnd = () => {
+    const s = snapDrag.current;
+    snapDrag.current = null;
+    s?.off();
+    setSnapView(null);
+    return s;
   };
-  // A drag of the box ended: it follows its nearest edge (no tuck: that level is removed).
-  onDrop.current = (bar) => {
-    const vw = innerWidth;
-    // Dropped flush against the bottom: full screen (full-screen.ts dropEntersFull).
-    if (
-      dropEntersFull({
-        allowed: fullAllowed && !tucked,
-        open,
+  useEffect(() => () => void snapDrag.current?.off(), []);
+  snapHooks.current.start = (px, py) => {
+    snapEnd();
+    const box = root.current;
+    const bar = barEl.current?.getBoundingClientRect();
+    if (!box || !bar) return;
+    const b = box.getBoundingClientRect();
+    const saved = dockSaved.current;
+    const pillH = Math.max(32, Math.min(64, bar.height));
+    /**
+     * The viewport and its zones, from one measure (snap-viewport.ts): at
+     * the start, and again whenever the visual viewport resizes or scrolls
+     * mid-drag (the keyboard opening, a pinch). Preview and landing both come
+     * from this one snapTargets() output.
+     */
+    const measure = () => {
+      const vp = measureSnapViewport(window, SIDEBAR_QUERY);
+      const css = getComputedStyle(document.documentElement);
+      const rem = parseFloat(css.fontSize) || 16;
+      const reserve = parseFloat(css.getPropertyValue("--lk-bottom-reserve")) || 0;
+      // The sidebar's width exactly as liftRef applies it (dockWidthNow: one function).
+      const dockWidth = dockWidthNow(saved, rem);
+      const targets = snapTargets(vp, {
+        fullAllowed: fullAllowed && !tucked,
+        dockAllowed: fullAllowed && !tucked,
+        open: openRef.current,
         full: fullOn.current,
-        barBottom: bar.bottom,
-        vh: innerHeight,
-      })
-    )
-      setFull(true, true);
-    foldBy({
-      type: "dropped",
-      nearest: nearestEdge(bar.boxLeft, bar.boxRight, vw),
-      against: pushedAgainst(bar.left, bar.right, vw),
+        dockWidth,
+        pill: { w: Math.min(bar.width, pillH * 3), h: pillH },
+        home: {
+          right: vp.x + vp.w - vp.safe.right - rem / 2,
+          bottom: vp.y + vp.h - vp.safe.bottom - rem / 2 - reserve,
+        },
+        edgePx: publicCfg("chat.snapZoneEdgePx"),
+        pillEdgePx: publicCfg("chat.pillZoneEdgePx"),
+        cornerPx: publicCfg("chat.snapZoneCornerPx"),
+      });
+      return { vp, targets };
+    };
+    const { vp, targets } = measure();
+    // The visual viewport moved mid-drag: the zones are measured again (once a frame).
+    let queued = 0;
+    const remeasure = () => {
+      if (queued) return;
+      queued = requestAnimationFrame(() => {
+        queued = 0;
+        const s = snapDrag.current;
+        if (!s) return;
+        const m = measure();
+        s.vp = m.vp;
+        s.targets = m.targets;
+        s.dwell?.move(s.last ? snapAt(m.targets, s.last.x, s.last.y) : null);
+        setSnapView({ vp: m.vp, targets: m.targets, hot: s.hot?.id ?? null, from: null });
+      });
+    };
+    // A rotation turns the screen under the drag: it is cancelled (the snapshot back).
+    const rotated = () => cancelDrag();
+    // Escape cancels the drag, before full screen's own Escape (which skips while dragging).
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      cancelDrag();
+    };
+    const vv = window.visualViewport;
+    window.addEventListener("resize", remeasure);
+    window.addEventListener("orientationchange", rotated);
+    vv?.addEventListener("resize", remeasure);
+    vv?.addEventListener("scroll", remeasure);
+    window.addEventListener("keydown", key, true);
+    dragSnapshot.current = {
+      mode: snapshotMode({ open: openRef.current, full: fullOn.current, sidebar: asSidebarNow.current }),
+      rect: { x: b.left, y: b.top, w: b.width, h: b.height },
+      pos: { ...posNow() },
+      edge: foldNow.current.edge,
+      dockWidth: saved,
+      pagePadding: document.documentElement.style.paddingRight,
+      fullMode: fullModeNow.current,
+    };
+    const session: NonNullable<typeof snapDrag.current> = {
+      vp,
+      targets,
+      hot: null,
+      rect0: { x: b.left, y: b.top, w: b.width, h: b.height },
+      p0: { x: px, y: py },
+      last: null,
+      remeasure,
+      off: () => {
+        session.dwell?.cancel();
+        if (queued) cancelAnimationFrame(queued);
+        queued = 0;
+        window.removeEventListener("resize", remeasure);
+        window.removeEventListener("orientationchange", rotated);
+        vv?.removeEventListener("resize", remeasure);
+        vv?.removeEventListener("scroll", remeasure);
+        window.removeEventListener("keydown", key, true);
+      },
+    };
+    session.dwell = createSnapDwell(openRef.current ? 0 : publicCfg("chat.pillZoneDwellMs"), (hot) => {
+      if (snapDrag.current !== session || session.hot?.id === hot?.id) return;
+      session.hot = hot;
+      const haptic = publicCfg("chat.snapHapticMs");
+      if (hot && haptic > 0) navigator.vibrate?.(haptic);
+      const r = session.rect0, p = session.last;
+      setSnapView({
+        vp: session.vp, targets: session.targets, hot: hot?.id ?? null,
+        from: p ? {x:r.x+p.x-session.p0.x,y:r.y+p.y-session.p0.y,w:r.w,h:r.h} : null,
+      });
     });
+    snapDrag.current = session;
+    setSnapView({ vp, targets, hot: null, from: null });
+  };
+  snapHooks.current.move = (cx, cy) => {
+    const s = snapDrag.current;
+    if (!s) return;
+    s.last = { x: cx, y: cy };
+    s.dwell?.move(snapAt(s.targets, cx, cy));
+  };
+  snapHooks.current.drop = (cx, cy) => {
+    const active = snapDrag.current;
+    const hit = active ? snapAt(active.targets, cx, cy) : null;
+    const ready = active?.dwell?.ready(hit) ?? null;
+    const s = snapEnd();
+    // A free drop after leaving full screen commits leaving it, only now.
+    const free = () => {
+      dragSnapshot.current = null;
+      if (fullHeldNow.current) setFull(false);
+      return "free" as const;
+    };
+    if (!s) return free();
+    if (pointerOffScreen(s.vp, cx, cy)) return "cancel";
+    const t = ready;
+    if (!t) return free();
+    dragSnapshot.current = null;
+    applySnap(t);
+    return "snap";
+  };
+  snapHooks.current.cancelled = () => {
+    snapEnd();
+    const snap = dragSnapshot.current;
+    dragSnapshot.current = null;
+    if (!snap) return;
+    // Nothing was written during the drag (mode, edge, dock width and place
+    // commit only on a drop), so a cancel only lets go of the drag's hold on
+    // full screen; the page's padding follows the sidebar back.
+    if (fullHeldNow.current) {
+      fullHeldNow.current = false;
+      setFullHeld(false);
+    }
+    requestAnimationFrame(() => {
+      const root = document.documentElement;
+      if (root.style.paddingRight !== snap.pagePadding) root.style.paddingRight = snap.pagePadding;
+    });
+  };
+  /** A zone took the drop: its result (snap-targets.ts), as the preview showed it. */
+  const applySnap = (t: SnapTarget) => {
+    const mode = fullModeFor(t.id);
+    if (mode) {
+      setPanel("none");
+      if (!openRef.current) foldBy({ type: "restore" });
+      setFull(true, true, mode);
+      return;
+    }
+    // Minimize: the pill folds, then goes to its corner (the preview's rect).
+    if (fullOn.current || fullHeldNow.current) setFull(false);
+    setPanel("none");
+    foldBy({ type: "dropped", nearest: "right" });
+    foldBy({ type: "minimize" });
+    const home = t.result;
+    const place = () => {
+      const r = barEl.current?.getBoundingClientRect();
+      if (!r) return;
+      shift(Math.round(home.x + home.w - r.right), Math.round(home.y + home.h - r.bottom));
+    };
+    const bar = barEl.current;
+    if (!bar || reducedMotion()) return void requestAnimationFrame(place);
+    // After the fold's own transition (its width), else in case none comes.
+    let done = false;
+    const once = (e?: Event) => {
+      if (done || (e && e.target !== bar)) return;
+      done = true;
+      bar.removeEventListener("transitionend", once);
+      clearTimeout(timer);
+      place();
+    };
+    bar.addEventListener("transitionend", once);
+    const timer = setTimeout(once, 400);
+  };
+  // A free drop: the box follows its nearest edge (no tuck: that level is removed).
+  onDrop.current = (bar) => {
+    foldBy({ type: "dropped", nearest: nearestEdge(bar.boxLeft, bar.boxRight, innerWidth) });
   };
   gripAct.current = {
     // Open: minimize into the pill. The pill: open it again.
@@ -3626,7 +4138,7 @@ export function DebugChat({
     return {
       text: raw ? (
         <span data-testid="debug-chat-raw" className="text-gray-500">
-          <RichBody rich={richOf(m.raw, "markdown")} onOpenPage={onOpenPage} />
+          <RichBody rich={richOf(m.raw, "markdown")} onOpenPage={onOpenPage} embedded={embedded} />
         </span>
       ) : (
         m.text
@@ -3635,6 +4147,8 @@ export function DebugChat({
         <>
           <PolishedMark
             by={m.edited?.by}
+            mainName={t.name}
+            mainAvatar={agentAvatar}
             icon={
               m.summary ? (
                 <span data-testid="debug-chat-summary" className="rounded border border-current px-1 text-[0.8em]">
@@ -3858,7 +4372,7 @@ export function DebugChat({
       if (!m || m.axis !== "x") return;
       // Sideways before the hold: a drag that moves the box, no clip.
       g.drag();
-      if (!was) begin(micPress.current.x, micPress.current.y);
+      if (!was) begin(micPress.current.x, micPress.current.y, e.currentTarget);
       handle.onPointerMove(e);
     },
     onPointerUp: () => {
@@ -3894,7 +4408,7 @@ export function DebugChat({
     notePrefWrite(); // synced with the account by the app (docs/prefs-sync.md)
     // His mute wins: it also ends "the mic was used here" (sticky read-aloud, voice.ts).
     if (!v) voice().unvoice?.();
-    if (!v && !voice().state().mic) voice().stop();
+    if (!v) voice().stop();
   };
 
   /** The draft's "@/…" while it is typed: the listeners' nodes under it, to pick from. */
@@ -3973,6 +4487,16 @@ export function DebugChat({
         {...handle}
         ref={gripEl}
         onPointerDown={(e) => {
+          gripPress.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
+          // A right-press opens the menu at once and follows the pointer: sliding
+          // onto a row and letting go picks it (press-menu.ts). Never a drag.
+          if (e.button === 2) {
+            e.preventDefault();
+            gripRightAt.current = Date.now();
+            gripAct.current.menu();
+            followGripMenu.current();
+            return;
+          }
           if (!gripGesture.current?.down({ pointerType:e.pointerType,button:e.button,x:e.clientX,y:e.clientY,id:e.pointerId })) return;
           unlockSpeech();
           // Capture begins immediately; only touch/pen hold-to-menu waits.
@@ -3986,7 +4510,21 @@ export function DebugChat({
         onPointerCancel={() => { gripGesture.current?.cancel(); handle.onPointerCancel(); }}
         onClick={() => gripGesture.current?.click(wasDrag())}
         onDoubleClick={(e) => e.preventDefault()}
-        onContextMenu={(e) => { e.preventDefault(); gripGesture.current?.context(); }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          // The right-press already opened it (and follows it); a touch hold too.
+          if (Date.now() - gripRightAt.current < 1500) return;
+          gripGesture.current?.context();
+        }}
+        // The keyboard moves it too (docs/chat-drag-ux.md): arrows 16 px, Shift 48, kept on screen.
+        onKeyDown={(e) => {
+          const step = e.shiftKey ? 48 : 16;
+          const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+          if (!d || !movable || fullOn.current) return;
+          e.preventDefault();
+          shift(d[0]!, d[1]!);
+          requestAnimationFrame(() => fit(root.current, openRef.current));
+        }}
         style={{
           ...handle.style,
           ...BAR_CONTROL,
@@ -4307,23 +4845,23 @@ export function DebugChat({
         type="button"
         role="menuitemcheckbox"
         data-testid="debug-menu-speak"
-        // The mic forces read-aloud on for its session; the setting itself is kept.
-        aria-checked={speak || vs.mic}
-        aria-disabled={vs.mic}
+        aria-checked={speak}
         title={
-          vs.mic
-            ? ux.speakMicTitle
+          !speak
+            ? ux.speakSilent
+            : vs.mic
+            ? ux.speakTouchTitle
             : speak && vs.touch
               ? ux.speakTouchTitle
               : speak && vs.voiced
                 ? ux.speakVoicedTitle
                 : ux.speakTypingTitle
         }
-        onClick={() => !vs.mic && toggleSpeak()}
-        className={`flex items-center gap-2 px-3 py-1.5 text-start ${vs.mic ? "opacity-70" : ""}`}
+        onClick={toggleSpeak}
+        className="flex items-center gap-2 px-3 py-1.5 text-start"
       >
-        <Icon name="speakerHigh" weight={speak || vs.mic ? "fill" : "regular"} />
-        {vs.mic
+        <Icon name="speakerHigh" weight={speak ? "fill" : "regular"} />
+        {speak && vs.mic
           ? ux.speakMicOn
           : speak && vs.touch
             ? strings?.readAloud
@@ -4336,6 +4874,9 @@ export function DebugChat({
                   ? t.readAloudTyping
                   : ui.readAloudTyping
                 : ux.speakSilent}
+        <span className="ms-auto">
+          <SealStamp on={speak} onWord={ux.menuSwitchOn} offWord={ux.menuSwitchOff} />
+        </span>
       </button>
       {/* The voice cues (cues.ts): each its own switch, synced with the account. */}
       <button
@@ -4398,6 +4939,22 @@ export function DebugChat({
           onToggle={() => {
             setMenu(false);
             setFull(!full, true);
+          }}
+        />
+      )}
+      {/* Dock right without a drag (the right drop zone's keyboard and menu way):
+          the full-height sidebar, where the screen is wide enough for one. */}
+      {fullAllowed && !tucked && sidebar && (
+        <FullScreenMenuItem
+          testId="debug-menu-dock-right"
+          on={asSidebar}
+          label={t.dockRight}
+          onWord={ux.menuSwitchOn}
+          offWord={ux.menuSwitchOff}
+          onToggle={() => {
+            setMenu(false);
+            if (asSidebar) setFull(false, true);
+            else setFull(true, true, "side");
           }}
         />
       )}
@@ -4602,6 +5159,24 @@ export function DebugChat({
           </button>
         </>
       )}
+      {menuItems?.map((item) => (
+        <button
+          key={item.id}
+          type="button"
+          role="menuitem"
+          data-testid={`debug-menu-host-${item.id}`}
+          onClick={() => {
+            setMenu(false);
+            item.onSelect();
+          }}
+          className="flex items-center gap-2 px-3 py-1.5 text-start"
+        >
+          <span aria-hidden className="w-[1em] text-center">
+            ⊘
+          </span>
+          {item.label}
+        </button>
+      ))}
       <button
         type="button"
         role="menuitem"
@@ -4882,15 +5457,46 @@ export function DebugChat({
    * read aloud (an agent's, or his own read back: showsReading) in its
    * sentences, each coloured by how far the reading got.
    */
+  /** Message widgets put their text into his reply box (after what he has typed); he sends it. */
+  const widgetHost: WidgetHost | undefined = messageWidgets
+    ? {
+        onReply: (t) => {
+          const cur = uiStore.getState().draft;
+          setDraft(cur.trim() ? `${cur.trimEnd()} ${t}` : t);
+        },
+        // A form's submit is his line; while he is typing it joins the box instead.
+        onSubmit: (t) => {
+          const cur = uiStore.getState().draft;
+          if (cur.trim()) return setDraft(`${cur.trimEnd()} ${t}`);
+          draftRef.current = t;
+          setDraft(t);
+          submit();
+        },
+        htmlMaxHeight: widgetHtmlMaxPx,
+        labels: {
+          use: ux.widgetUse,
+          invalid: ux.widgetCalcInvalid,
+          hint: ux.widgetReplyHint,
+          scriptsOff: ux.widgetScriptsOff,
+          filled: ux.widgetFilled,
+        },
+      }
+    : undefined;
   const readText = (m: ChatMessage, text: ReactNode) => {
     if (typeof text !== "string") return text;
-    const rich = richOf(text, lineTier(m, { embedded }));
+    const rich = richOf(text, lineTier(m, { embedded }), widgetLine(m, { embedded }));
     // An agent line, or his own read back in his cloned voice: in its sentences.
-    if (!showsReading(m, readbackOf)) return <RichBody rich={rich} onOpenPage={onOpenPage} />;
+    if (!showsReading(m, readbackOf))
+      return (
+        <RichBody rich={rich} onOpenPage={onOpenPage} embedded={embedded} widgets={widgetHost} lineId={m.id} />
+      );
     return (
       <RichBody
         rich={rich}
         onOpenPage={onOpenPage}
+        embedded={embedded}
+        widgets={widgetHost}
+        lineId={m.id}
         read={{
           ranges: sentenceRanges(rich.spoken),
           wrap: (idx, key, children) => {
@@ -4940,7 +5546,7 @@ export function DebugChat({
   }
   function lineText(m: ChatMessage, text: ReactNode) {
     return typeof text === "string" ? (
-      <RichLine rich={richOf(text, lineTier(m, { embedded }))} onOpenPage={onOpenPage} />
+      <RichLine rich={richOf(text, lineTier(m, { embedded }))} onOpenPage={onOpenPage} embedded={embedded} />
     ) : (
       text
     );
@@ -4964,6 +5570,12 @@ export function DebugChat({
       node: lineNode(m)?.node,
       at: m.at,
     })),
+  );
+  const runs = runsOf(starts);
+  // Read-aloud echoes between the runs (echo-rows.ts): after the run each came in.
+  const echoGroups = echoSlots(
+    runs.map((r) => messages[r[0]!]!.at),
+    echoes,
   );
   /**
    * Compact mode's view (compact-view.ts): the open ask cards in full (they
@@ -5039,6 +5651,7 @@ export function DebugChat({
               sendText={(text) => sendRef.current(text)}
             />
           )}
+          {playChip(m)}
           {p.mark}
           {addressedOf.has(m.id) && (
             <AddressedMarks
@@ -5066,94 +5679,6 @@ export function DebugChat({
         {liveRows.map((r) => liveLine(r, "compact"))}
         {pendingLine("compact")}
       </div>
-    );
-  })();
-  /**
-   * Tucked (fold.ts): one big handle on the edge, and the newest line that
-   * arrived since peeking beside it for its dwell, a dot while any is
-   * unread. Its touch area starts TOUCH_INSET in from the edge, clear of
-   * Android's Back swipe: a tap, or a press-and-drag starting on it, brings
-   * the pill back (the drag carrying it along). Out of the box's transform.
-   */
-  const tuckEl = tucked && handleAt !== null && (() => {
-    const size = HANDLE_SIZE[HANDLE_SHAPE];
-    const touch = handleTouch(HANDLE_SHAPE);
-    const fromEdge = (px: number) => `calc(env(safe-area-inset-${edge}) + ${px}px)`;
-    const r = size.r;
-    const radius =
-      HANDLE_SHAPE === "square" ? r : edge === "right" ? `${r} 0 0 ${r}` : `0 ${r} ${r} 0`;
-    const peek = floats.at(-1);
-    return (
-      <>
-        <button
-          type="button"
-          data-testid="debug-chat-handle"
-          data-chat-restore
-          data-shape={HANDLE_SHAPE}
-          data-edge={edge}
-          aria-label={withNew(ui.untuckChat, unread)}
-          title={ui.untuckChat}
-          onPointerDown={pressHandle}
-          onClick={() => {
-            if (handleDragged.current) return void (handleDragged.current = false);
-            foldBy({ type: "handle" });
-          }}
-          // Right-click: bring the chat back with its menu open (settings from the handle).
-          onContextMenu={(e) => {
-            e.preventDefault();
-            foldBy({ type: "handle" });
-            setMenu(true);
-          }}
-          style={{
-            top: handleAt,
-            [edge]: fromEdge(touch.inset),
-            width: touch.width,
-            height: size.h,
-            touchAction: "none",
-          }}
-          className="pointer-events-auto fixed z-[var(--lk-z-chat,80)] cursor-pointer text-gray-600 dark:text-gray-300"
-        >
-          {/* The shape, out to the edge; only the touch area above takes the press. */}
-          <span
-            aria-hidden
-            data-testid="debug-chat-handle-shape"
-            style={{
-              [edge]: size.gap - touch.inset,
-              width: size.w,
-              height: size.h,
-              borderRadius: radius,
-              background: INPUT_BG,
-              ...(HANDLE_SHAPE === "half" ? { [edge === "right" ? "borderRight" : "borderLeft"]: "none" } : {}),
-            }}
-            className="pointer-events-none absolute top-0 flex items-center justify-center border border-current/25 backdrop-blur-md backdrop-saturate-150"
-          >
-            <LiagentMark size={26} />
-            {unread > 0 && (
-              <span
-                data-testid="debug-chat-handle-dot"
-                className="absolute top-2.5 size-3.5 rounded-full"
-                style={{ background: "oklch(0.6 0.2 22)", [edge === "right" ? "left" : "right"]: 6 }}
-              />
-            )}
-          </span>
-        </button>
-        {peek && (
-          // Text on the page with its halo, as the floating lines are: no box.
-          <ol
-            data-testid="debug-chat-peek"
-            aria-live="polite"
-            onClick={() => foldBy({ type: "handle" })}
-            style={{
-              top: handleAt + size.h / 2,
-              [edge]: fromEdge(size.gap + size.w + 8),
-              textAlign: edge,
-            }}
-            className="pointer-events-none fixed z-[var(--lk-z-chat,80)] flex w-max max-w-[min(20rem,calc(100vw-6rem))] -translate-y-1/2 cursor-pointer flex-col lk-halo lk-fs-chat text-xs text-gray-800 dark:text-gray-100"
-          >
-            {floatLine(peek, undefined)}
-          </ol>
-        )}
-      </>
     );
   })();
   /** The + menu or its file picker is up: in use, as the focused input is. */
@@ -5245,7 +5770,7 @@ export function DebugChat({
         // Only the slide into or out of the edge animates: a drag follows the finger.
         transition: sliding && !holding ? "opacity 150ms, transform 220ms ease-out" : undefined,
         // Full screen: the visible area, edge to edge (the panel's place is kept).
-        ...(full ? (sidebar ? FULL_SIDEBAR_STYLE : FULL_SCREEN_STYLE) : {}),
+        ...(full ? (asSidebar ? FULL_SIDEBAR_STYLE : FULL_SCREEN_STYLE) : {}),
       }}
       className={`fixed right-[calc(0.5rem+env(safe-area-inset-right))] bottom-[calc(0.5rem+env(safe-area-inset-bottom)+var(--lk-bottom-reserve,0px))] z-[var(--lk-z-chat,80)] flex w-[min(20rem,calc(100vw-1rem))] flex-col rounded-xl transition-opacity ${panelOpaque({ typing: typingNow, plusMenu, micActive, fullLog: fullLog !== "off" || full }) ? "opacity-100" : "opacity-60 focus-within:opacity-100 active:opacity-100"} ${full ? "pointer-events-auto" : "pointer-events-none"} lk-halo lk-fs-chat text-xs text-gray-800 dark:text-gray-100`}
     >
@@ -5275,7 +5800,7 @@ export function DebugChat({
         typeof document !== "undefined" &&
         createPortal(
           <GanttFull
-            tasks={etaList}
+            tasks={ganttTasks}
             now={etaNow}
             strings={t}
             onClose={() => setGanttOpen(false)}
@@ -5415,28 +5940,37 @@ export function DebugChat({
           (time), polish mark, waiting tag, so the hub's history, the polish
           edit (one line id), read-aloud and the anchoring are unchanged.
         */}
-        {runsOf(starts).map((run, r, runs) => {
+        {(() => {
+          // Read-aloud echoes (echo-rows.ts): a collapsed row after the run they came in.
+          const g = echoGroups.get(-1);
+          return g ? <EchoRow key={`echo:${g[0]!.id}`} lines={g} t={ux} dev={owner} onMine={onEchoMine} /> : null;
+        })()}
+        {runs.map((run, ri) => {
+          const echoAfter = echoGroups.get(ri);
+          const echoRow = echoAfter ? (
+            <EchoRow key={`echo:${echoAfter[0]!.id}`} lines={echoAfter} t={ux} dev={owner} onMine={onEchoMine} />
+          ) : null;
           const i0 = run[0]!;
           const m0 = messages[i0]!;
           const who = whos[i0]!;
           const ownPassage = isOwnVoice(m0);
           // The state-tree node the run belongs to: a muted subtitle and a left border by its hue.
           const node = lineNode(m0);
-          // Always keep the same side room: toggling the floating arrow or its
-          // count never changes wrapping/height. It adds no minimum row height.
-          const room = r === runs.length - 1 ? jumpRoom() : null;
+          // No room beside the newest run: the glass up-arrow floats over the
+          // log and the text keeps its full width (owner, 2026-11-16 02:5x JST:
+          // "最后一条消息，它的右边有一个很大的空白区域"; agreed 00:3x JST: never
+          // squeeze from the right). Every run is the same width, so the arrow
+          // appearing or its count changing never rewraps or moves a line.
           return (
+            <Fragment key={m0.id}>
             <li
-              key={m0.id}
               data-testid="debug-chat-run"
               data-own-passage={ownPassage || undefined}
               data-from={m0.from}
               data-node={node?.node}
-              data-jump-room={room ? room.end : undefined}
               className="flex items-start gap-1.5 leading-snug"
               style={{
                 ...(node ? { borderInlineStart: `2px solid ${node.border}`, paddingInlineStart: 4 } : {}),
-                ...(room ? { paddingInlineEnd: room.end } : {}),
               }}
             >
               {(() => {
@@ -5566,6 +6100,7 @@ export function DebugChat({
                             sendText={(text) => sendRef.current(text)}
                           />
                         )}
+                        {playChip(m)}
                         {polish(m).mark}
                         {addressedOf.has(m.id) && (
                           <AddressedMarks
@@ -5621,6 +6156,8 @@ export function DebugChat({
                 })}
               </div>
             </li>
+            {echoRow}
+            </Fragment>
           );
         })}
         {/* What he is saying now, as his newest line (live-speech.ts): not sent yet. */}
@@ -5642,8 +6179,10 @@ export function DebugChat({
               {" "}
               <a
                 href={warningHref.href}
+                target={warningHref.newTab ? "_blank" : undefined}
+                rel={warningHref.newTab ? "noopener noreferrer" : undefined}
                 data-testid="debug-chat-warning-link"
-                className="underline"
+                className="pointer-events-auto underline"
                 style={{ color: "inherit" }}
               >
                 {warningHref.label}
@@ -5750,6 +6289,8 @@ export function DebugChat({
                     onOpen={() => setGanttOpen(true)}
                     compact={!open || compact}
                     news={etaNews}
+                    cycle={etaTicker?.cycle}
+                    cycleSec={etaTicker?.sec}
                   />
                 </div>
               )}
@@ -5763,6 +6304,8 @@ export function DebugChat({
               onOpen={() => setGanttOpen(true)}
               compact={!open || compact}
               news={etaNews}
+              cycle={etaTicker?.cycle}
+              cycleSec={etaTicker?.sec}
             />
           )}
         </div>
@@ -5789,7 +6332,7 @@ export function DebugChat({
         style={{
           gridTemplateColumns: open ? "1fr 0fr" : "0fr 1fr",
           direction: mirrorRow && !full ? "rtl" : undefined,
-          ...(full ? fullBarSpan(sidebar) : {}),
+          ...(full ? fullBarSpan(asSidebar) : {}),
         }}
       >
         {strip && (
@@ -5897,6 +6440,11 @@ export function DebugChat({
             onPickFiles={pickFiles}
             onInbox={filesRef.current?.list && !notice ? () => setInboxOpen(true) : undefined}
             onHistory={notice ? undefined : onHistory}
+            share={
+              share && !notice
+                ? { onSelection: () => void onShare("selection"), onPage: () => void onShare("page") }
+                : undefined
+            }
             onClose={closeAttachMenu}
           />
         )}
@@ -6054,10 +6602,11 @@ export function DebugChat({
               buttonRef={attachButtonRef}
               t={t}
               open={attachMenu}
-              announce={attach && !notice}
+              announce={(attach || !!share) && !notice}
               attached={!!attached}
               selectable={!!pageSel.sel}
               onToggle={() => setAttachMenu((v) => !v)}
+              onClose={closeAttachMenu}
             />
           )}
           {/* The mic, after the + (open) or the pill's Li (folded): one place on screen. */}
@@ -6294,17 +6843,15 @@ export function DebugChat({
         </div>
       </div>
     </section>
-    {tuckEl}
-    {fullAllowed && (
-      // The full-screen preview (full-screen.ts FULL_HINT_STYLE): outside the
-      // section, whose transform would make it the box of a fixed child.
-      <div
-        aria-hidden
-        data-testid="debug-chat-full-hint"
-        data-on={fullHint || undefined}
-        style={FULL_HINT_STYLE(fullHint, reducedMotion())}
-      />
-    )}
+    {/* The drag overlay (SnapOverlay.tsx): outside the section, whose
+    transform would make it the box of a fixed child. */}
+    <SnapOverlay
+      state={snapView}
+      labels={{ fullscreen: t.snapFullscreen, "dock-right": t.snapDockRight, minimize: t.snapMinimize }}
+      ms={reducedMotion() ? 0 : publicCfg("chat.snapHintMs")}
+      alpha={publicCfg("chat.snapPreviewPct") / 100}
+      reduce={reducedMotion()}
+    />
     </>
   );
 }

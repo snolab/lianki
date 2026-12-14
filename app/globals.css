@@ -324,6 +324,7 @@
     cursor: not-allowed;
   }
   .lk-sealbox {
+    position: relative;
     display: inline-flex;
     align-items: stretch;
     flex-shrink: 0;
@@ -373,6 +374,29 @@
   .lk-sealbox[data-stamping] > [data-active] {
     animation: lk-seal-stamp 260ms cubic-bezier(0.3, 1.4, 0.5, 1) 1;
   }
+  .lk-seal-pending {
+    position: absolute;
+    inset: -4px;
+    width: calc(100% + 8px);
+    height: calc(100% + 8px);
+    overflow: visible;
+    pointer-events: none;
+  }
+  .lk-seal-pending > rect {
+    fill: none;
+    stroke: var(--lk-seal-on);
+    stroke-width: 1.5px;
+    stroke-dasharray: 3 3;
+    animation: lk-seal-pending 900ms linear infinite;
+  }
+  .lk-seal-switch[aria-busy="true"] {
+    opacity: 1;
+    cursor: progress;
+  }
+}
+
+@keyframes lk-seal-pending {
+  to { stroke-dashoffset: -12; }
 }
 
 @keyframes lk-seal-stamp {
@@ -394,6 +418,9 @@
   .lk-sealbox[data-stamping] > [data-active] {
     animation: none;
     transition: none;
+  }
+  .lk-seal-pending > rect {
+    animation: none;
   }
 }
 
@@ -1443,6 +1470,43 @@ html.lk-page-lock .min-h-screen {
   }
 }
 
+/* Fixed word surfaces ignore the page root's sidebar padding. Keep their
+ * right edge beside the dock, including while its width is being resized. */
+.lk-words-list,
+.lk-words-bar {
+  right: var(--lk-chat-side, 0px);
+}
+/* The navigation occupies the right edge in RTL. Preserve its existing
+ * inset when the dock is closed, and clear whichever overlay is wider. */
+@media (min-width: 48rem) {
+  [dir="rtl"] .lk-words-bar {
+    right: max(var(--nav-w, 0px), var(--lk-chat-side, 0px));
+  }
+}
+@media (min-width: 80rem) {
+  [dir="rtl"] .lk-words-list {
+    right: max(var(--nav-w, 0px), var(--lk-chat-side, 0px));
+  }
+}
+
+/* The sheets' outer positioning area must follow the same available space
+ * as the list, so their frame and close control stay clear of the chat. */
+[data-words-settings-dialog],
+[data-slip-sheet] {
+  right: var(--lk-chat-side, 0px);
+}
+@media (min-width: 48rem) {
+  [data-words-settings-dialog],
+  [data-slip-sheet] {
+    left: var(--nav-w, 0px);
+  }
+  [dir="rtl"] [data-words-settings-dialog],
+  [dir="rtl"] [data-slip-sheet] {
+    left: 0;
+    right: calc(var(--nav-w, 0px) + var(--lk-chat-side, 0px));
+  }
+}
+
 /* The paper scrolls with the list: a layer inside the list scroller, so it
  * moves with the rows; the body behind it is plain. --paper follows the skin (data-paper) and the
  * scheme. Its own composited layer: as cheap to scroll as the fixed texture. */
@@ -1553,6 +1617,14 @@ html[data-embed],
 html[data-embed] body {
   background: transparent !important;
 }
+/* The embed document's color-scheme must match its iframe element's
+ * ("normal", src/partner-frame.ts): when they differ the browser paints an
+ * opaque canvas behind the frame (the dark box over other sites in dark
+ * mode). Dark colours still follow prefers-color-scheme through the tokens,
+ * so the chat keeps its dark glass. */
+html[data-embed] {
+  color-scheme: normal !important;
+}
 
 /* "Turn off animations" (/words Settings; lib/motion-pref.ts): this device
  * asked for none. Every transition and animation ends at once, in its final
@@ -1571,6 +1643,15 @@ html[data-motion="off"] *::after {
 /* ── The /reader reader v2 (app/(app)/reader/[id]/ReaderV2.tsx) ─────────────────
  * The book as it is, flat: paragraphs on the page, no boxes. Sizes in em so
  * the `read` text size (.lk-fs-read) scales the book and its spacing. */
+/* Fixed selection cards share the reading area, clear of navigation and the chat dock. */
+[data-select-card] {
+  left: calc(0.75rem + var(--nav-w, 0px));
+  right: calc(0.75rem + var(--lk-chat-side, 0px));
+}
+[dir="rtl"] [data-select-card] {
+  left: 0.75rem;
+  right: calc(0.75rem + var(--nav-w, 0px) + var(--lk-chat-side, 0px));
+}
 .lk-book {
   font-size: calc(1.125rem * var(--lk-fs-k, 1));
   line-height: 1.7;

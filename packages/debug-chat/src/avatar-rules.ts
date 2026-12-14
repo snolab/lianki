@@ -6,6 +6,8 @@
 import type { ReactNode } from "react";
 import type { ChatMessage, Sender } from "./wire";
 import { laneSpec, type LaneId, isLaneId } from "./voices";
+import { childIndex, childLane, childShownName } from "./child-lane";
+import { clusterName, clusterShown, isHousehold } from "./cluster-avatar";
 
 /**
  * What an avatar shows: picture URLs in fallback order (each that fails to
@@ -56,6 +58,46 @@ export type LineAvatar = {
  * hashed id, else the thread, never an email. An owner line in another voice
  * (SpeakerTag.voice) gets that voice's own avatar instead (`voiceAvatar`).
  */
+/**
+ * Default of config `voice.otherAvatarBelow`: an undecided voice line ("unknown")
+ * whose score against his print is under this is drawn as another voice, not as
+ * him faded. His own lines score 0.76–0.85; a family member's 0.30–0.42 fell in
+ * the undecided band and showed his picture (owner, 2026-11-15 23:49 JST:
+ * "我老婆说的话，你能不能给它用另一个头像"). 0 turns it off.
+ */
+export const OTHER_AVATAR_BELOW = 0.45;
+const otherBelow = { v: OTHER_AVATAR_BELOW };
+/**
+ * Config `voice.otherAvatar` / `voice.otherAvatarName`: the picture and name for
+ * another voice's lines in his thread (owner, 2026-11-15 23:53 JST: his wife's
+ * own account picture). Empty = the generated disc and "another voice".
+ */
+const otherLook = { src: "", name: "" };
+export function setOtherAvatar(src: unknown, name?: unknown) {
+  otherLook.src = typeof src === "string" && /^(https:\/\/|\/)/.test(src.trim()) ? src.trim() : "";
+  otherLook.name = typeof name === "string" ? name.trim().slice(0, 40) : "";
+}
+const otherAvatarOf = (fallback: AvatarSource | undefined): AvatarSource | undefined =>
+  otherLook.src ? [otherLook.src] : fallback;
+
+/** The live value of `voice.otherAvatarBelow` (DebugEval reads it from config). */
+export function setOtherAvatarBelow(v: unknown) {
+  otherBelow.v = typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1 ? v : OTHER_AVATAR_BELOW;
+}
+
+/** The label ETA lines carried before the state tree had a sender name of its own. */
+export const LEGACY_ETA_LABEL = "ETA timer (automatic)";
+export const STATE_TREE_NAME_FALLBACK = "状态树提醒";
+/** The state tree reminders' mark: a small tree on a seal-red disc (oklch). */
+export const STATE_TREE_AVATAR =
+  "data:image/svg+xml," +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">' +
+      '<circle cx="16" cy="16" r="16" fill="oklch(0.55 0.19 27)"/>' +
+      '<path d="M16 6l6 8h-3l4 5h-5v6h-4v-6H9l4-5h-3z" fill="oklch(0.98 0.01 90)"/>' +
+      "</svg>",
+  );
+
 export function lineAvatar(
   m: ChatMessage,
   opts: {
@@ -71,12 +113,22 @@ export function lineAvatar(
     laneAvatar?: (lane: LaneId) => AvatarSource | undefined;
     /** Any other token agent's picture (LaneMark.tsx agentAvatar): its own SVG, else the generated mark. */
     tokenAvatar?: (p: { name: string; avatar?: string }) => AvatarSource | undefined;
+    /** A lane's subagent (child token): its parent lane's mark with a small index (LaneMark.tsx childAvatar). */
+    childAvatar?: (lane: LaneId, index: string) => AvatarSource | undefined;
     /** Who is here (presence.ts), by token tag: the owner's name and picture for it win. */
     participant?: (tok: string) => { name: string; avatar?: string } | undefined;
     /** Another voice's avatar (LaneMark.tsx voiceAvatar, from speaker-avatar.ts); undefined = its initial. */
     voiceAvatar?: (voice: string) => AvatarSource | undefined;
     /** What that avatar is called (localized): "Another voice". */
     otherVoice?: string;
+    /** One voice in the room's avatar (LaneMark.tsx clusterAvatar, from cluster-avatar.ts). */
+    clusterAvatar?: (cluster: string) => AvatarSource | undefined;
+    /** Its names (localized): "Voice {label}", "Household voice". */
+    clusterWords?: { voice?: string; household?: string };
+    /** The state tree reminders' name (localized) for lines that carry none of their own. */
+    stateTreeName?: string;
+    /** Their picture; default STATE_TREE_AVATAR. */
+    stateTreeAvatar?: AvatarSource;
   },
 ): LineAvatar {
   // A lane with a mark of its own (voices.ts LANES): its mark and name.
@@ -89,19 +141,45 @@ export function lineAvatar(
   // Any other API-token agent: its (owner-given) name, its own picture or the generated one.
   if (m.from === "agent" && m.via === "token" && !lane?.mark) {
     const p = m.tok ? opts.participant?.(m.tok) : undefined;
-    const name = p?.name || m.tokenLane || m.label || "agent";
+    const name = p?.name || (m.tokenLane ? childShownName(m.tokenLane) : m.label) || "agent";
     const avatar = p ? p.avatar : m.avatar;
+    // A lane's subagent (child token, child-lane.ts) with no picture of its own:
+    // its parent lane's mark with a small index.
+    const child = childLane(m.tokenLane);
+    const childSrc =
+      child?.lane && !avatar
+        ? opts.childAvatar?.(child.lane, childIndex(child.sub))
+        : undefined;
     return {
-      src: opts.tokenAvatar?.({ name, ...(avatar ? { avatar } : {}) }),
+      src: childSrc ?? opts.tokenAvatar?.({ name, ...(avatar ? { avatar } : {}) }),
       name,
       initialFrom: name,
       seed: `tok:${m.tok ?? name}`,
       mine: false,
     };
   }
+  // The state tree's automatic reminders (source "eta"): their own sender, by the
+  // name the hub stamped (chat.stateTreeSender, 「状态树提醒」) and a tree mark,
+  // never an agent's — so "@codex: …" is not read as codex speaking. An agent's
+  // reply to one (eta.kind "reply") is that agent's line: the branch below.
+  if (m.from === "agent" && m.source === "eta" && m.eta?.kind !== "reply") {
+    const name =
+      (m.label && m.label !== LEGACY_ETA_LABEL ? m.label : "") ||
+      opts.stateTreeName ||
+      STATE_TREE_NAME_FALLBACK;
+    return {
+      src: opts.stateTreeAvatar ?? STATE_TREE_AVATAR,
+      name,
+      initialFrom: name,
+      seed: "state-tree",
+      mine: false,
+    };
+  }
   if (m.from === "agent") {
     // The node's assignee, when the line names one; else the controller's label.
-    const name = m.agentId || m.label || opts.agentName || "agent";
+    // An agent's reply to a reminder: the hub stamped its display name, "coco (codex)".
+    const name =
+      (m.source === "eta" && m.label) || m.agentId || m.label || opts.agentName || "agent";
     return { src: opts.agentAvatar, name, initialFrom: name, seed: `agent:${name}`, mine: false };
   }
   const mine = m.from === (opts.friend ? "friend" : "owner");
@@ -112,10 +190,40 @@ export function lineAvatar(
   // Only a line the voiceprint *decided* was someone else: an "unknown" one (a
   // short or soft sentence of his own, under the line) keeps his avatar, marked
   // unsure (owner, 2026-11-14 23:1x: "我的头像怎么变成S了").
+  const sc = m.speaker?.score;
+  const belowHim =
+    m.speaker?.decision === "unknown" && typeof sc === "number" && otherBelow.v > 0 && sc < otherBelow.v;
+  // One avatar per voice in the room (docs/voice-mode.md, "Speaker clusters";
+  // flag voice.speaker-avatars): the line's cluster, "A", "B"… or a household
+  // voice, each its own disc and run. Only where another voice's avatar would
+  // show anyway (a decided "other", or an undecided line well under his print).
+  const cluster = m.from === "owner" ? m.speaker?.cluster : undefined;
+  if (
+    (m.speaker?.decision === "other" || belowHim) &&
+    clusterShown(cluster, m.speaker?.clusterScore)
+  ) {
+    const house = isHousehold(cluster);
+    // A household voice takes the picture and name set for another voice (voice.otherAvatar*).
+    const name = (house && otherLook.name) || clusterName(cluster, opts.clusterWords ?? {});
+    const drawn = opts.clusterAvatar?.(cluster);
+    return {
+      src: house ? otherAvatarOf(drawn) : drawn,
+      name,
+      initialFrom: house ? name : cluster,
+      seed: `cluster:${cluster}`,
+      mine,
+    };
+  }
   const voice = m.from === "owner" ? m.speaker?.voice : undefined;
   if (voice && voice !== "me" && m.speaker?.decision === "other") {
-    const name = opts.otherVoice || "another voice";
-    return { src: opts.voiceAvatar?.(voice), name, initialFrom: name, seed: `voice:${voice}`, mine };
+    const name = otherLook.name || opts.otherVoice || "another voice";
+    return { src: otherAvatarOf(opts.voiceAvatar?.(voice)), name, initialFrom: name, seed: `voice:${voice}`, mine };
+  }
+  // Undecided but well under his print (voice.otherAvatarBelow): someone else's
+  // voice by the look of it, so another voice's disc rather than his faded picture.
+  if (m.from === "owner" && belowHim) {
+    const name = otherLook.name || opts.otherVoice || "another voice";
+    return { src: otherAvatarOf(opts.voiceAvatar?.("other")), name, initialFrom: name, seed: "voice:other", mine };
   }
   const unsure = m.from === "owner" && m.speaker?.decision === "unknown" ? true : undefined;
   const own = opts.avatarFor?.(m);

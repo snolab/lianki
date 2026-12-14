@@ -16,9 +16,9 @@
  *   "speech", a sentence in a language the device has no voice for (some
  *   Android Chromes list no voices at all) goes to the cloud instead of
  *   staying silent.
- * - Mic on: every reply is read, whatever the speaker toggle or focus says
- *   (the toggle itself is never changed, so it is "restored" when the mic
- *   stops). Mic off, on a phone (touch, `touch`): the speaker toggle alone
+ * - The speaker toggle always decides whether replies may be read, including
+ *   while the mic is on. Mic on removes the focus requirement, not the user's
+ *   mute. Mic off, on a phone (touch, `touch`): the speaker toggle alone
  *   decides (owner 2026-11-10: the focus rule needed the keyboard up, so a
  *   reader on /reader heard nothing). Mic off, on a computer: a reply is
  *   read with the toggle on, and either the mic has been used on this device
@@ -59,10 +59,12 @@
  * events and one-shot timers, never polling.
  */
 import { speechRate } from "./speech-rate";
-import { ECHO_WINDOW_MS, type EchoScore, echoContained, echoScore, normalizeEcho } from "./echo";
+import { messageTelemetry } from "./message-telemetry";
+import { type EchoScore, echoContained, echoGuard, normalizeEcho } from "./echo";
+import { reportPlayed, reportPlaying } from "./play-report";
 import { cloudOut, cloudSkip, existingCtx, outMode } from "./voice-out";
 import { type HeardVoice, noteHeard } from "./voice-heard";
-import { micAec, talkOver } from "./aec";
+import { cloudWhileMic, micAec, talkOver } from "./aec";
 import { pickLang, pickVoice } from "./wire";
 import { speakForm } from "./lexicon";
 import { type Silence, type SpeakMeta, dropRetiredKeys, silenceHere } from "./speak-rules";
@@ -90,6 +92,17 @@ import {
  * other voice: a clip that fails is skipped.
  */
 export type ClonePick = { kind: "clone" };
+/**
+ * Another person's polished line read back (polish-readback.ts, person-voice.ts):
+ * a synthetic voice from the person pool, picked by the page, never a clone and
+ * never a lane's voice. `who` names the person ("person:A"), for superseding. Like
+ * the clone it is never read in another voice: a clip that fails is skipped.
+ */
+export type PersonPick = {
+  kind: "person";
+  voice: Extract<LineVoice, { kind: "local" | "google" | "azure" }>;
+  who: string;
+};
 /** A line's own voice beyond the table (voices.ts parseLineVoice): device, melo, aura, eleven; or the clone. */
 export type LinePick = Exclude<LineVoice, { kind: "table" }> | ClonePick;
 
@@ -150,9 +163,25 @@ export function speakerOf(meta: SpeakMeta | undefined, said: string): string {
  * time (ms, `now()`) its first sentence starts no earlier than, so his devices
  * read it together (sync-speak.ts); already past, or absent: at once.
  */
-export type ReplyHow = { live?: boolean; pick?: ClonePick; startAt?: number };
+export type ReplyHow = { live?: boolean; pick?: ClonePick | PersonPick; startAt?: number };
 /** Who a read-back in the owner's clone is from, for superseding: no lane cuts it. */
 export const CLONE_SPEAKER = "clone:owner";
+
+/**
+ * Which voice read a sentence, for the hub's echo match (play-report.ts):
+ * "clone" for his own cloned voice (a strong "me" never overrides its echo),
+ * a provider kind ("melo", "aura", "google"…), else "device" (speechSynthesis)
+ * or "cloud" (the cloud route's own voice).
+ */
+export function playVoiceOf(
+  who: string | undefined,
+  pick: string | undefined,
+  route: string | undefined,
+): string {
+  if (who === CLONE_SPEAKER || pick === "clone") return "clone";
+  if (pick && pick !== "device") return pick;
+  return route === "speech" || pick === "device" ? "device" : "cloud";
+}
 
 /** A line's cut-in mode (wire.ts ChatMessage.cut), only when it arrived live. */
 export function cutOf(meta: SpeakMeta | undefined, how?: ReplyHow): "supersede" | "interject" | null {
@@ -414,6 +443,10 @@ export type CloudOut = {
       voice?: VoiceId;
       /** The line's own cloud voice (melo, aura) or ElevenLabs preview (eleven). */
       pick?: LinePick;
+      /** Scheduled AudioContext start time in seconds (multi-device sync). */
+      when?: number;
+      /** Prefer decoded Web Audio buffer playback when available. */
+      sync?: boolean;
     },
     ev: PlayEvents,
   ): Playback;
@@ -468,9 +501,11 @@ type Sentence = {
   jump?: true;
   /** Its line's first sentence: not started before this local time (ReplyHow.startAt). */
   startAt?: number;
+  /** Only in its own voice (a person's read-back, ReplyHow PersonPick): skipped if that fails. */
+  strict?: true;
 };
 /** What the agent said, and when (for the echo guard). */
-type Said = { text: string; start: number; end?: number };
+type Said = { text: string; start: number; end?: number; ref?: string | null };
 
 /** What the echo check says about one transcript. */
 export type EchoCheck = EchoScore & {
@@ -504,6 +539,11 @@ export function createVoice(d: {
   /** speechSynthesis has a voice for `lang` (absent: assume it has). */
   hasVoice?: (lang: string) => boolean;
   mode?: () => OutMode;
+  /**
+   * Config voice.cloudWhileMic (aec.ts cloudWhileMic): while the mic is on,
+   * read with the cloud voice, which the echo canceller hears. Absent: never.
+   */
+  cloudWhileMic?: () => boolean;
   /** Echo-cancelled barge-in (else capture is held while the agent speaks). */
   aec?: () => boolean;
   /**
@@ -516,6 +556,8 @@ export function createVoice(d: {
   /** A silence the owner should hear about (a page-error, page-errors.ts). */
   report?: (message: string) => void;
   now?: () => number;
+  /** Playback milestones; the default records sampled message telemetry. */
+  speechMetric?: (id: string, status: "start" | "end" | "error" | "cancel") => void;
   log?: (ev: Record<string, unknown>) => void;
   setTimer?: (f: () => void, ms: number) => unknown;
   clearTimer?: (t: unknown) => void;
@@ -535,6 +577,15 @@ export function createVoice(d: {
   const setTimer = d.setTimer ?? ((f, ms) => setTimeout(f, ms));
   const clearTimer = d.clearTimer ?? ((t) => clearTimeout(t as ReturnType<typeof setTimeout>));
   const now = d.now ?? (() => Date.now());
+  const speechMetric = d.speechMetric ?? ((id, status) => messageTelemetry().speech(id, status));
+  // A skipped chunk must not turn a later successful chunk into a completed message.
+  const failedLines = new Set<string>();
+  const cancelLines = (ids: Iterable<string>) => {
+    for (const id of new Set(ids)) {
+      speechMetric(id, "cancel");
+      failedLines.delete(id);
+    }
+  };
   const cloud = () => d.cloud?.() ?? null;
   const mode = (): OutMode => (d.mode?.() === "cloud" && cloud() ? "cloud" : "speech");
   const aec = () => d.aec?.() ?? true;
@@ -619,6 +670,8 @@ export function createVoice(d: {
     if (pick && pick.kind !== "device") return c;
     if (voice === "bright" && getKey("lk:agent-local-tts") !== "off") return c;
     if (mode() === "cloud") return c;
+    // The mic is open: our <audio> is inside the echo canceller's reference (echo-suppression.md).
+    if (mic && d.cloudWhileMic?.() && cloudSkip("x", lang) === null) return c;
     return noVoice(lang) && cloudSkip("x", lang) === null ? c : null;
   };
   /** A `device:<name>` this device can read (speechSynthesis and that voice). */
@@ -662,7 +715,11 @@ export function createVoice(d: {
   const canSpeak = () => !!d.synth() || !!cloud();
 
   const ended = () => {
-    if (current && current.said.end === undefined) current.said.end = now();
+    if (current && current.said.end === undefined) {
+      current.said.end = now();
+      // Cross-device echo (play-report.ts): the hub hears when this sentence stopped.
+      if (current.said.ref) reportPlayed(current.said.ref, current.said.end);
+    }
   };
 
   /** Read one sentence with speechSynthesis (from its last word boundary). */
@@ -765,11 +822,19 @@ export function createVoice(d: {
       return;
     }
     const e = epoch;
-    const done = () => {
+    const done = (status: "end" | "error" = "end") => {
       if (e !== epoch) return;
+      if (head.id && status === "error") {
+        failedLines.add(head.id);
+        speechMetric(head.id, "error");
+      }
       ended();
       current = null;
       queue.shift();
+      if (head.id && !queue.some((s) => s.id === head.id)) {
+        if (!failedLines.has(head.id)) speechMetric(head.id, "end");
+        failedLines.delete(head.id);
+      }
       next();
       if (!current) {
         // Queue dry: capture resumes after the tail.
@@ -787,14 +852,15 @@ export function createVoice(d: {
     const ev: PlayEvents = {
       onstart: () => {
         if (e !== epoch) return;
+        if (head.id) speechMetric(head.id, "start");
         for (const f of starts) f();
       },
       ontiming: (t) => {
         if (e !== epoch) return;
         for (const f of timings) f(t);
       },
-      onend: done,
-      onerror: done,
+      onend: () => done(),
+      onerror: () => done("error"),
       onvoice: (v) => {
         if (e === epoch) noteHeard(head.id, head.text, v);
       },
@@ -825,7 +891,13 @@ export function createVoice(d: {
         if (head.pick?.kind === "clone" && !refused) {
           // The clone server failed or timed out: skipped, never read in another voice.
           log({ ev: "voice-out", out: "clone", route: "none", fallback: reason, ...info });
-          return done();
+          return done("error");
+        }
+        if (head.strict) {
+          // A person's voice failed: skipped (never a lane's voice); refused: wait for a tap.
+          if (refused) return block(reason);
+          log({ ev: "voice-out", out: "person", route: "none", fallback: reason, ...info });
+          return done("error");
         }
         // Refused by the browser with nothing else that could read it (or the
         // speech fallback refused too): keep the sentence and wait for a tap.
@@ -834,11 +906,11 @@ export function createVoice(d: {
           // The fallback would be silent (no voice here) and might never end: skip it, and say so.
           log({ ev: "voice-out", out: "cloud", route: "none", fallback: reason, ...info });
           d.report?.(`voice-out: cloud could not read a sentence (${reason}); no speech voice, skipped`);
-          return done();
+          return done("error");
         }
         log({ ev: "voice-out", out: "cloud", route: "speech", fallback: reason, ...info });
         const p = speech(head, ev, e);
-        if (!p) return done();
+        if (!p) return done("error");
         current.p = p;
       },
     };
@@ -882,6 +954,15 @@ export function createVoice(d: {
     current.p = p;
     said.push(rec);
     if (said.length > 50) said.shift();
+    // What the room hears now, for the hub's cross-device echo match (play-report.ts):
+    // the spoken form, the written one too, and which voice (the clone reads him back).
+    rec.ref = reportPlaying({
+      text: head.text,
+      ...(head.written !== undefined ? { alt: head.written } : {}),
+      voice: playVoiceOf(head.who, head.pick?.kind, p.route),
+      at: rec.start,
+      ...(head.id ? { line: head.id } : {}),
+    });
     log({
       ev: "voice-out",
       out: c ? "cloud" : "speech",
@@ -956,6 +1037,7 @@ export function createVoice(d: {
     log({ ev: "voice-supersede", sentences: n });
     // Before any emit: the mirror drops these lines, so a fall of more than one is not "Stop reading".
     const list = [...ids];
+    cancelLines(list);
     if (list.length) for (const f of drops) f(list);
     return n;
   };
@@ -1044,10 +1126,10 @@ export function createVoice(d: {
     aec,
     /** Talk-over is in force (echo cancellation off, flag `voice.talk-over` on): no hold. */
     duplex,
-    /** Whether a reply arriving now is read: always with the mic on, else by the toggle and (mic used here, or focus). */
-    shouldSpeak: () => mic || focusRule(),
-    /** The speaker toggle as it applies now (forced on while the mic is on). */
-    readAloud: () => mic || d.enabled(),
+    /** The manual mute wins; the mic only removes the focus requirement. */
+    shouldSpeak: () => d.enabled() && (mic || focusRule()),
+    /** The speaker toggle, independent of whether the microphone is on. */
+    readAloud: () => d.enabled(),
     /** The mic turned on or off. Off: what the focus rule would not read stops. */
     setMic(on: boolean) {
       if (mic === on) return;
@@ -1069,7 +1151,8 @@ export function createVoice(d: {
      */
     reply(said: string, meta?: SpeakMeta, how?: ReplyHow): boolean {
       const clone = how?.pick?.kind === "clone" ? how.pick : undefined;
-      const who = clone ? CLONE_SPEAKER : speakerOf(meta, said);
+      const person = how?.pick?.kind === "person" ? how.pick : undefined;
+      const who = clone ? CLONE_SPEAKER : person ? person.who : speakerOf(meta, said);
       const mode = cutOf(meta, how);
       const cutN = mode === "supersede" ? cut(who) : 0;
       /** Nothing queued for this line: still move on from what was cut. */
@@ -1083,6 +1166,8 @@ export function createVoice(d: {
       if (!canSpeak() || !api.shouldSpeak()) return none();
       // The clone plays only on the audio route: no cloud output here, nothing to read it.
       if (clone && !cloud()) return none();
+      // A person's voice likewise; a provider one only where provider voices are on.
+      if (person && (!cloud() || (isProviderVoice(person.voice) && !cloudVoicesOn()))) return none();
       // Its lane's voice; a `【lane】` prefix is not read out (voices.ts).
       const text = laneOf({ lane: meta?.lane, text: said }).text;
       const v = voiceIdOf({ voice: meta?.voice, lane: meta?.lane, text: said });
@@ -1093,7 +1178,7 @@ export function createVoice(d: {
       const named = isProviderVoice(own) && !cloudVoicesOn() ? undefined : own;
       const t = now();
       // The same words in another voice are another line (a voice demo), not a re-delivery.
-      const key = `${clone ? CLONE_SPEAKER : typeof meta?.voice === "string" ? meta.voice : v}\n${text}`;
+      const key = `${clone ? CLONE_SPEAKER : person ? `${person.who}@${"id" in person.voice ? person.voice.id : person.voice.name}` : typeof meta?.voice === "string" ? meta.voice : v}\n${text}`;
       if (recent.some((r) => r.text === key && t - r.at < REPLY_DEDUPE_MS)) {
         log({ ev: "voice-reply-dup", chars: text.length });
         return none();
@@ -1103,9 +1188,13 @@ export function createVoice(d: {
       const lang = pickLang(text);
       // No voice of its own: the language → voice map's provider voice, if any (config voice.langVoices).
       const pick: LinePick | undefined =
-        clone ?? named ?? (meta?.voice === undefined ? langVoice(lang) : undefined);
+        clone ?? person?.voice ?? named ?? (meta?.voice === undefined ? langVoice(lang) : undefined);
       // An ElevenLabs preview stands for the whole line: one item, its text kept for a fallback.
-      const idOf = { ...(typeof meta?.id === "string" ? { id: meta.id } : {}), who };
+      const idOf = {
+        ...(typeof meta?.id === "string" ? { id: meta.id } : {}),
+        who,
+        ...(person ? { strict: true as const } : {}),
+      };
       const add = (
         pick?.kind === "eleven" && cloud() && text.trim()
           ? [{ text, lang, from: 0, at: 0, ...(voice ? { voice } : {}), pick }]
@@ -1150,6 +1239,7 @@ export function createVoice(d: {
         }
         // Before next/emit: keep the highlight mirror aligned with the trimmed queue.
         const dropped = skip.filter((id) => removed.has(id));
+        cancelLines(dropped);
         if (dropped.length) for (const f of drops) f(dropped);
         log({ ev: "voice-skip-backlog", lines: dropped.length, sentences: before - queue.length });
       }
@@ -1233,10 +1323,9 @@ export function createVoice(d: {
      */
     echoCheck(transcript: string, durationMs = 0): EchoCheck {
       const t = now();
-      const from = t - durationMs;
-      const recent = said.filter((r) => (r.end ?? t) >= from - ECHO_WINDOW_MS).map((r) => r.text);
-      const during = said.some((r) => r.start <= t && (r.end ?? t) >= from);
-      return { ...echoScore(transcript, recent), during };
+      // Containment in the sentences overlapping it in time, or Dice on the recent ones (echo.ts).
+      const { contained: _c, ...out } = echoGuard(transcript, said, t - durationMs, t, t);
+      return out;
     },
     /**
      * Talk-over (`duplex()`): judge a transcript heard from `from` to `to`
@@ -1308,6 +1397,7 @@ export function createVoice(d: {
       if (current && queue[0]?.id === id) halt(false);
       for (let i = queue.length - 1; i >= 0; i--) if (queue[i]!.id === id) queue.splice(i, 1);
       if (queue.length === before) return false;
+      cancelLines([id]);
       log({ ev: "voice-drop", sentences: before - queue.length });
       next();
       emit();
@@ -1315,6 +1405,7 @@ export function createVoice(d: {
     },
     /** Clear the queue and stop reading ("Stop reading", the focus rule). */
     stop() {
+      cancelLines(queue.flatMap((s) => (s.id ? [s.id] : [])));
       halt(false);
       unduck(0);
       clearTimer(idle);
@@ -1338,7 +1429,8 @@ export const speechEnabled = () => {
 
 /**
  * Replies are read only to someone typing here: this tab is visible and the
- * chat input has focus (checked as each reply arrives). The mic overrides it.
+ * chat input has focus (checked as each reply arrives). With the mic on,
+ * focus is unnecessary, but the speaker toggle still applies.
  */
 export function speakHere() {
   if (typeof document === "undefined" || document.visibilityState !== "visible") return false;
@@ -1494,18 +1586,45 @@ const voicedStore = {
   },
 };
 
+/**
+ * Patch an already-running session when this module is hot-loaded: keep its
+ * mic, subscribers and queue rather than replacing the shared session.
+ */
+export function respectReadoutPreference(v: Voice, enabled: () => boolean): Voice {
+  const guarded = v as Voice & { __manualReadout?: true };
+  if (guarded.__manualReadout) return v;
+  const shouldSpeak = v.shouldSpeak;
+  v.shouldSpeak = () => enabled() && shouldSpeak();
+  v.readAloud = enabled;
+  guarded.__manualReadout = true;
+  return v;
+}
+
 /** The session, shared by every copy of this module on the page. */
 export function voice(): Voice {
   const g = globalThis as unknown as Record<string, Voice | undefined>;
   const have = g[KEY];
-  if (have && have.v === V) return gateVoice(have);
+  if (have && have.v === V) return gateVoice(respectReadoutPreference(have, speechEnabled));
   const v = createVoice({
     synth,
     enabled: speechEnabled,
     here: speakHere,
     voiced: voicedStore,
     touch: () => !isDesktop(),
-    cloud: cloudOut,
+    cloud: () => {
+      const base = cloudOut();
+      if (!base) return null;
+      const syncHub = (
+        globalThis as unknown as {
+          __lkAudioSync?: { enabled?: boolean; hasPeers?(): boolean; playSynced?: CloudOut["play"] };
+        }
+      ).__lkAudioSync;
+      if (!syncHub?.enabled || !syncHub.hasPeers?.() || !syncHub.playSynced) return base;
+      return {
+        ...base,
+        play: (s, ev) => syncHub.playSynced!(s, ev),
+      };
+    },
     // getVoices() can be empty (some Android Chromes always): the cloud reads those.
     hasVoice: (lang) => {
       try {
@@ -1515,6 +1634,7 @@ export function voice(): Voice {
       }
     },
     mode: outMode,
+    cloudWhileMic: () => cloudWhileMic(),
     preroll: () => outputBed().begin(),
     owner: audioOwner({ id: audioOwnerId("li"), prio: AUDIO_PRIO.li }),
     // The open track's mode (aec.ts), so hold and barge-in match what the mic does.

@@ -324,6 +324,7 @@ test("permission picker toggles only offered scopes and preserves other selectio
     const onChange = (value: import("../lib/api-tokens").ScopeId[]) => changes.push(value);
     await render(<PermissionPicker value={["chat:read"]} onChange={onChange} />);
     expect(host.querySelector('[data-scope="eval"]')).toBeNull();
+    expect(host.querySelector('[data-scope="identity:self"]')).toBeNull();
     expect(host.textContent).toContain("never");
     await click('[data-scope="study"]');
     expect(changes.at(-1)).toEqual(["chat:read", "study"]);
@@ -493,7 +494,8 @@ test("a valid short expiry creates the requested fixture token; the saved row on
   let created = false;
   let deleteOnline = false;
   await withUi(
-    (async (_url, init) => {
+    (async (url, init) => {
+      if (!String(url).startsWith("/api/token")) return Response.json({ connections: [] });
       const method = init?.method ?? "GET";
       requests.push(method);
       if (method === "POST") {
@@ -542,9 +544,9 @@ test("a valid short expiry creates the requested fixture token; the saved row on
         const region = '[role="region"]';
         await click('[data-testid="token-share-copy"]');
         expect(copies.at(-1)).toContain(fixtureValue);
-        await click(region + " button:nth-child(2)");
-        expect(copies.at(-1)).toBe(fixtureValue);
         await click(region + " button:nth-child(3)");
+        expect(copies.at(-1)).toBe(fixtureValue);
+        await click(region + " button:nth-child(4)");
         expect(host.querySelector('[data-testid="new-token"]')).toBeNull();
         expect(host.querySelector('[data-testid="token-guide-text"]')?.textContent).not.toContain(
           fixtureValue,

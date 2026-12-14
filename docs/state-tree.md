@@ -150,6 +150,16 @@ Live progress (lib/progress-tree.ts, workers/push/src/progress.ts)
   answer to an ask card, never an approval. One line per estimate, whatever
   number of pages are open; a done node gets none.
 
+  Completion clears pending receipt/escalation and reminder state (`etaSilent`,
+  `silentN`, `silentAt`, etc.), preserving the estimate history and verification.
+  The alarm also cleans completed records left by older versions. A failed
+  notification must not roll a concurrent completion back to an open task.
+  Reminders include the task description after the colon. Owner-facing reminders
+  from one assignee in a fixed 60-second window update one chat line (at most
+  16 tasks); a newer status replaces that task's wording. Agent-facing receipt
+  prompts and agent replies remain separate, so their IDs and ACK codes keep
+  their meaning. A new window or another assignee gets a separate line.
+
   ETA overrun — a standing rule for every lane (owner, 2026-11-08 20:24 JST).
   A task that reaches its ETA unfinished owes the owner, within 5 minutes
   (ETA_EXPLAIN_MS), the REASON and a new "N minutes from now", in one call:
@@ -191,7 +201,8 @@ Live progress (lib/progress-tree.ts, workers/push/src/progress.ts)
   Waiting-owner reminders keep #823's day spacing (below).
 
   Blocked and paused (2026-11-11). `blocked` means someone can act now:
-  --who names them ("owner" or a lane; an "@" in front is dropped) and
+  --who names them ("owner", a lane, or an agent in a lane, below; an "@"
+  in front is dropped) and
   --needs what (the CLI refuses --status blocked without --who). The hub
   nudges that one at once and then at chat.nudgeBackoffMin spacing until
   the node leaves blocked or who/needs change (a change starts over;
@@ -199,7 +210,45 @@ Live progress (lib/progress-tree.ts, workers/push/src/progress.ts)
   卡住了，等你——<needs>"; a lane by a quiet line "@<lane>: <task> (<id>) is
   blocked on you: <needs>…" with eta.lane set, which the root listener sees
   and lane-listen hands to that lane's agent. A lane's nudge with no
-  listener is held (nudgeQueued) for the next one to connect. `waiting`
+  listener is held (nudgeQueued) for the next one to connect.
+  Name the agent, not just its lane (owner, 2026-11-26): when one session
+  or sub-agent can unblock it, --who <agent>@<lane> (or "<agent> (<lane>)";
+  stored as coco@codex; lib/progress.ts parseWho). The agent is any name up
+  to 40 characters with no spaces, "@", "()" or ":" (coco, 哈基米, a child
+  token's name); the lane still routes the line (eta.lane = codex), so
+  lane-listen hands it to the codex lane, and the line names the agent:
+    "@coco (codex): R键重播 (/words/r-replay) is blocked on you: 中文 TTS 修复.
+     agy cannot go on until you act; then tell agy."
+  The owning side is the node's assignee, shown the same way: an agent that
+  reports as --agent coco@codex (or a grant for that name) reads
+  "coco (codex) cannot go on"; so do its "ETA reached" and "has not acked"
+  lines. A bare --who codex reads "@codex" as before.
+  Sender (owner, 2026-11-26: 「状态树发给我们的任务提醒应该用另一个名字」). Every
+  automatic line (ETA reached, not acked, blocked, late, silent, waiting)
+  carries the state tree's own sender name as its label — config key
+  chat.stateTreeSender, default 「状态树提醒」, editable at /dev/config — and
+  the chat draws it with a tree mark (avatar-rules.ts STATE_TREE_AVATAR),
+  never an agent's avatar, so "@codex: …" is not read as codex speaking.
+  Old lines (label "ETA timer (automatic)") show the localized name
+  (stateTreeName, learning-partner.content.ts).
+  Replies (owner, 2026-11-26: 「被提醒的那个 agent 应该在这里回一条消息」;
+  lib/eta-reply.ts). Once a reminder went out — an "ETA reached" line, or a
+  blocked nudge that reached a listener — the agent's next ack
+  (`progress.ts ack <code>`) or report on that node makes the hub post ONE
+  short quiet line in the thread in that agent's name — the lane's display
+  name from config chat.lanes / the built-in lanes (voices.ts), else the id
+  (label "哈基米" for agy, "x (哈基米)" for an agent x in it; agentId keeps the
+  id, eta.kind "reply", eta.re = the reminder line's id), quoting the task.
+  Reminders name lanes the same way ("@coco: …"); routing reads eta.lane:
+    「哈基米：收到「R键重播」，处理中」              ack, no new time
+    「哈基米：收到「R键重播」，处理中（ETA 20 分钟）」  a report with a future ETA
+    「哈基米：「R键重播」已处理」                    done
+  Generated from the ack or report itself, so no agent has to remember it.
+  The words are config keys chat.etaReplyAck / chat.etaReplyDoing /
+  chat.etaReplyDone ({agent}, {task}, {min}; their descriptions are the
+  translators' context). One reply per reminder (replyFor = "eta:<etaAt>" or
+  "nudge:<who|needs>"); a blocked node re-reported unchanged answers nothing.
+  `waiting`
   means paused on an outside event: no nudges, no overrun. Neither gets an
   "ETA reached" line or "未说明原因", and a new --eta needs no --late; coming
   back to work with the same, passed etaAt marks it pinged and silent, as
@@ -256,6 +305,32 @@ Live progress (lib/progress-tree.ts, workers/push/src/progress.ts)
   per agent, done tasks with estimate vs actual and the median actual/estimate
   ratio — multiply your next --eta by it.
 
+  Estimates (owner, 2026-11-27: "never guess"). Every --eta comes from the
+  estimate skill (.agents/skills/estimate/SKILL.md): `--eta auto` or
+  `--eta auto:<kind>` on a report, or scripts/dev/estimate.ts for a time to
+  quote. lib/estimate (pure, for the CLI, the hub and the Gantt) takes the
+  done history below, guesses each record's kind (ui-fix, review, deploy,
+  investigation, browser-automation, backend-feature, docs, test, ops,
+  other) from its title and path, keeps actuals of 1 minute to 1 day, and
+  weights them by likeness (same kind 1, shared words up to 2; the top 40).
+  The answer is their weighted P5/P50/P95 in log space, blended with the
+  kind's prior (weight 5 / (effective n + 5)); the lane's own guess bias
+  (median actual/estimate, shrunk toward 1) scales only the prior and a
+  --guess. Each estimate goes to a local log (~/.config/lianki/estimates.jsonl,
+  never committed); an estimate with a node closes itself when the history
+  shows the node done (any estimator run syncs), others by `estimate.ts
+  close <id>`. From the closed ones the log moves the kind's prior toward
+  real actuals, multiplies by the lane's median actual/P50 (shrunk), and
+  widens or narrows the band so about 90% of actuals fall inside P5–P95.
+  `estimate.ts stats` shows that coverage and ratio per kind. The Gantt
+  draws the band from etaMinAt/etaAt as for any range. Each finished task
+  shows its estimate vs actual after "done" ("1.2H→1.3H"; the first plan's
+  length, else start → etaAt, against start → done; in the late colour and
+  bold when over by more than 10%). When the Gantt opens it asks the hub for
+  the done history ({type:"history"}, newest 200), and those finished in the
+  last 7 days join it as done bars, their estimate the ghost (gantt-view.ts
+  historyTasks; shown when "hide done" is off).
+
   Done history (docs/planning-tools.md, step 3). The live tree still drops a
   done node 24 h after its last write (the bar, the Gantt and this tree show
   only recent work), but each node that goes done first leaves a record
@@ -294,6 +369,7 @@ Legend: [ ] open · [~] in progress · [!] blocked · [x] done · (!) waits on y
 ≈en done: Wins keep coming · doing: Many fronts at once · next: Ready to go
 
 ## Plan — everything in parallel (2026-10-30)
+
 ≈ done: 捷报频传 · doing: 多线并进 · next: 蓄势待发
 ≈en done: Wins keep coming · doing: Many fronts at once · next: Ready to go
 
@@ -307,9 +383,9 @@ Legend: [ ] open · [~] in progress · [!] blocked · [x] done · (!) waits on y
   ≈en doing: Several fixes at once · next: Waiting on your OK
   - [~] Unified bar preview: bar + tree button + 2 columns + floating lines + frontier lines → preview on your phone
   - [~] Minimized float fix
-        hot-loaded, ships with the bar
+    hot-loaded, ships with the bar
   - [~] Unread badge fix
-        hot-loaded, ships with the bar
+    hot-loaded, ships with the bar
   - [ ] (!) OK the bar preview @owner
   - [ ] Ship the bar after your OK
   - [ ] Mic stays on after a page refresh (needs your description of the bug)
@@ -361,9 +437,11 @@ Legend: [ ] open · [~] in progress · [!] blocked · [x] done · (!) waits on y
 Critical path: swipe fix → verify on ?swipe=native → switch the flag; bar → your OK → ship; liagent reviews → v0.1.2 + pin.
 
 ## @owner — your to-do
+
 ≈ doing: 待君定夺
 ≈en doing: Your call awaits
-- [ ] (!) Add a v* tag ruleset on snolab/liagent (block update/delete) @owner
+
+- [ ] (!) Add a v\* tag ruleset on snolab/liagent (block update/delete) @owner
 - [ ] (later) npm login / trusted publishing for liagent @owner
 - Payments (Pro passes) — not live yet: no Stripe secrets on the Worker (any order) @owner
   - [ ] (!) Stripe: set STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET
@@ -379,8 +457,10 @@ Critical path: swipe fix → verify on ?swipe=native → switch the flag; bar �
   - [ ] Known gap: WeChat Pay shows a QR on phones; fails in WeChat's in-app browser @main-lane
 
 ## /words
+
 ≈ done: 精益求精
 ≈en done: Polished again
+
 - [x] Audio prefetch; tap reads word → meaning → example (#291); example first since 2026-11-03: word → example → meaning
 - [x] Glass toolbar + help, tablet glass nav, sleeping tray, 80% over-scroll (#293) (done 2026-10-30)
 - [x] Faded "back" slip stays opaque (#294)
@@ -389,17 +469,22 @@ Critical path: swipe fix → verify on ?swipe=native → switch the flag; bar �
 - [ ] Owner's session spec of 2026-11-03: tall slips, fixed window, review-first, familiar bank, voice commands — [words-session-spec.md](words-session-spec.md) @main-lane
 
 ## Learning Partner (chat)
+
 ≈ done: 声情并茂
 ≈en done: Voice comes alive
+
 - [x] Hands-free voice, read-aloud queue, barge-in with ducking (#289, #292) (done 2026-10-30)
 - [x] Mic counts as focus (#295)
 
 ## Dev tools
+
 - [ ] Iframe-overlay previews vs islands — decide @main-lane
 
 ## Later (after this tree works)
+
 ≈ next: 来日方长
 ≈en next: Plenty of time ahead
+
 - Live updates over WebSocket, agents reporting progress
 - Node addressing, subtree scopes, grants
 - Your to-do list derived automatically from "(!)" items

@@ -30,12 +30,27 @@ describe("sayParts", () => {
   });
 
   test("mixed-language example splits runs at every script switch with adjacent punctuation", () => {
+    // By default (skipForeignParens = true), bracketed translations in another script are dropped.
     expect(
       sayParts(
         { term: "islog", back: "记录日志", ex: "We log each event. (我们记录每个事件。)" },
         "en",
         false,
         "zh",
+      ),
+    ).toEqual([
+      { kind: "word", text: "islog", lang: "en" },
+      { kind: "example", text: "We log each event.", lang: "en" },
+      { kind: "meaning", text: "记录日志", lang: "zh" },
+    ]);
+
+    expect(
+      sayParts(
+        { term: "islog", back: "记录日志", ex: "We log each event. (我们记录每个事件。)" },
+        "en",
+        false,
+        "zh",
+        false,
       ),
     ).toEqual([
       { kind: "word", text: "islog", lang: "en" },

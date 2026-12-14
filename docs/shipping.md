@@ -690,6 +690,11 @@ client JS chunks and CSS of each layout and page it loads — and
   (route groups dropped from the key: `/(app)/words/page` → `/words`). A
   change to `app/(app)/layout.tsx` moves every `(app)` route; a change to a
   component used by one page moves that page only.
+- A file's hash covers the chunks it names for loading later (`React.lazy` /
+  `import()`, followed transitively): those are in no client manifest, and
+  Turbopack keeps their names when their content changes. The chat is loaded
+  this way from the root layout, so a chat-only deploy moves `shell` (every
+  page asks); a lazy chunk of one route moves that route alone.
 - Content, not file names, and the build id is **never in client code**: it
   is `<html data-build>` (root layout), read by `lib/build-id.ts`. With the id
   inlined, the minifier picked different names in that chunk on every build,
@@ -858,3 +863,10 @@ reaches (`scripts/gate/affected.ts unit`). The qa suites it reaches
 decided on 2026-11-15 that QA is for the release path ("只有上主线才需要 QA");
 a preview or feature branch gets `qa:all` in CI once its PR is in the merge
 queue. `LIANKI_QA_ALWAYS=1` runs the qa step for any push.
+
+"The pushed change" is each pushed sha diffed against what the remote already
+holds for that ref (the hook's `<remote_sha>`, passed as `LIANKI_PUSH_BASES`)
+when that is an ancestor of the push, else against its merge base with
+`origin/main`. main merges by squash, so a long-lived branch's merge base with
+main never advances; before this (2026-11-15) every preview push looked like
+the whole branch and ran the full suite and all QA.
