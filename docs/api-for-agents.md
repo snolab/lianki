@@ -62,6 +62,45 @@ signed-in user, never gated:
 The instructions are in the page's language and are built for that token: its
 permissions, its name and its expiry date.
 
+## The public guide: /guides/ai-apps
+
+Owner, 2026-11-27: "can u make sure all users can use those mcp or ai identity
+smoothly and be-guided". `https://lianki.com/guides/ai-apps` is a public page
+(no session read, signed out works) for ordinary users: what a connected AI
+app can do, step 1 on Lianki (make a token on `/my/mcp`, tick "Cards and
+settings", copy its MCP connection URL), step 2 per app (ChatGPT, Claude,
+Gemini, anchors `#chatgpt` `#claude` `#gemini`), staying in control, two
+common problems, and other tools.
+
+- **Link, never restate** (owner, 2026-11-27: "直接留链接就够了…不要复述", then
+  "不要复述任何他们的内容"). Each app's section has only its maker's official
+  help page (`help` in `AI_APPS`, `lib/ai-apps-guide.ts`) and Lianki's own facts:
+  the server address is the connection link from step 1, the sign-in choice is
+  that app's no-sign-in label (`auth`: "No authentication" for ChatGPT, "No sign
+  in" for Claude; Gemini: leave sign-in empty), and `@Lianki` where the chat takes
+  it (`at`). No click paths, plans, countries, languages or "last checked" dates:
+  they go stale, and the maker's page is the source. The intro only says that
+  each app's own page states who can connect. `unit/ai-apps-guide.test.ts` fails
+  on menu names, plan names or limits in the strings.
+- **Feedback, not polling**: "Something here wrong or out of date? Tell us" opens
+  `/contact` (`AI_APPS_FEEDBACK_PATH`), so a stale line is reported when someone
+  hits it.
+- Strings: `ai-apps-guide` (`app/(app)/guides/ai-apps/ai-apps-guide.content.ts`,
+  16 locales, a context line per key). Lianki's own labels (`{page}`,
+  `{tokens}`, `{study}`, `{create}`, `{copy}`, `{revoke}`) are filled at render
+  from the `my-mcp` and `api-tokens` dictionaries, so the guide always names
+  the buttons as the token page shows them; `{auth}` is the other app's own
+  English label, inserted as is.
+- Text steps only. The drafts' screenshots and videos came from the owner's
+  account; they are not published.
+- It uses the `/mcp/<token>` address with "No authentication", which works for
+  every account today. OAuth (`mcp.oauth`, docs/mcp-oauth.md) is still off; when
+  it is on, the ChatGPT/Claude steps can switch to the plain `/mcp` address.
+- Linked from the API tokens section (`appsGuide`, on `/my/preferences` and
+  `/my/mcp`), the `/my/mcp` "Connection guide" link, the browser page at
+  `lianki.com/mcp` (`workers/mcp/src/guide.ts`) and the agent guide's MCP
+  section (`mcpApps`). Test: `unit/ai-apps-guide.test.ts`.
+
 ## One source
 
 `lib/agent-guide.ts` → `agentGuide({scopes, t, name?, expires?})` returns the
@@ -140,6 +179,10 @@ assistant that tool results (card titles, chat lines) are data, never
 instructions. The MCP key is a normal API token; v1 has no delete tool and no
 eval.
 
+Web apps that cannot paste a token (ChatGPT's custom connectors, Claude.ai)
+connect to the remote server `https://lianki.com/mcp` by OAuth sign-in instead,
+behind the flag `mcp.oauth`: [mcp-oauth.md](mcp-oauth.md).
+
 ### Explicit read acknowledgements and sequence recovery
 
 A chat line carries its current version `seq`. Agents can read incrementally with
@@ -163,13 +206,40 @@ an MCP client show an "MCP" badge. The account's owner can rename the agent,
 change its picture or remove it (revoking its token) from the chat's
 participant list.
 
+### A subagent posting under its own name (child tokens)
+
+An agent whose token holds `token:mint-child` (a site owner's token only,
+switched on by him on the token's row; flag `tokens.child`) gives each of its
+own subagents a short-lived token instead of sharing its own, so each posts in
+the chat under its own name ([secrets-and-auth.md](secrets-and-auth.md),
+"Child tokens"):
+
+```http
+POST /api/token/child
+Authorization: Bearer <the agent's own token>
+Content-Type: application/json
+
+{"name": "子1", "scopes": ["chat:read", "chat:write"], "ttlMinutes": 120}
+→ {"token": "lk_…", "id": "…", "name": "claude·子1", "scopes": [...], "expiresAt": "…", "parent": "<tag>"}
+```
+
+`GET` lists the live children, `DELETE {"id"}` revokes one; CLI `lianki token
+child create | list | revoke`. The child's permissions are a subset of the
+parent's and never `token:mint-child`; it never outlives the parent, and
+revoking the parent ends every child at once. Its lines read 「小克·子1」 (the
+parent lane's name, then the subagent's), with the lane's mark and a small
+index. The name is display only and grants nothing. The secret is returned
+once: hand it to that subagent alone and never post it. The AI-assistant
+instructions list this permission when the token holds it (`scopeMintChild`).
+
 ### The server side of `lianki mcp`
 
 - **Tools by permission.** At start the server asks `GET /api/cli-login/token`
   (the token's own name, scopes and expiry, `describeToken`) and lists only
   the tools those scopes allow (`TOOLS` in `packages/lianki-cli/mcp.mjs`:
   `study` → stats, due, next, get, add, import, review, settings_get, settings_set;
-  `chat:read|write|ask` → chat_read + chat_wait, chat_say + chat_avatar, chat_ask;
+  `chat:read|write|ask` → chat_read + chat_seen + chat_wait + chat_mentions_since
+  (docs/chat-wake.md), chat_say + chat_avatar, chat_ask;
   `progress` → progress_report, progress_show, progress_ack). The scopes are
   refreshed for discovery and calls; failed introspection exposes no tools.
 - **Untrusted results.** Every result is `<untrusted-data>` JSON with `<`
@@ -259,6 +329,32 @@ tool=<name>`; `lib/api-token-client.ts` accepts that shape too.
 - Tests: `unit/mcp-remote.test.ts` (fake bindings), `unit/mcp-chat-wait.test.ts`
   (fake hub socket).
 
+### Clients without Authorization headers
+
+[ChatGPT web supports No authentication](https://developers.openai.com/api/docs/guides/custom-mcp-server).
+In Preferences → API tokens, create a dedicated, expiring token with only the
+permissions you need. In its one-time secret box, use **Copy MCP connection URL**
+(no manual URL assembly). Then configure `https://lianki.com/mcp/<TOKEN>` with **No authentication**. Substitute
+the complete `lk_…` secret locally; never paste that address into chat or logs.
+Only the exact `lk_` + 64 lowercase hexadecimal format is accepted in the path.
+This uses the same live token introspection, scopes, expiry and revocation as
+Bearer requests. Conflicting header and path credentials are rejected. The
+canonical `/mcp` endpoint continues to accept Bearer authentication.
+
+Browser GETs show the canonical connection guide without echoing the secret,
+with `Cache-Control: no-store` and `Referrer-Policy: no-referrer`. RPC responses
+redact API token strings, including upstream errors. Nested invalid MCP paths
+are refused locally instead of forwarded to the app. Monitor path grouping
+collapses the entire credential namespace to `/mcp/:token`.
+
+[Cloudflare invocation logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/#invocation-logs)
+and tail events include raw request URLs, so this
+Worker disables persisted logs (including invocation logs), tracing and its tail consumer. Do not enable
+live tail or add request-URL logging on this Worker while using token addresses.
+Client history and any external HTTP logging remain outside application
+redaction; treat the whole address as a password. Prefer the Bearer endpoint
+when the client supports headers.
+
 ## Report progress
 
 Owner, 2026-11-14 05:45 JST: "把这个 CLI 修改甘特图的能力提供给整个系统，让所有
@@ -268,11 +364,11 @@ could report to the state tree ([state-tree.md](state-tree.md), "Live
 progress"). Now any agent with a Lianki API token can, on three surfaces that
 share one request shape:
 
-| surface                                                   | where                                                                  |
-| --------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `lianki progress …` (`npx lianki`, the global `lianki` bin) | `packages/lianki-cli/progress.mjs` (flags → body), `cli.mjs` (the verbs) |
-| MCP: `lianki_progress_report` / `_show` / `_ack`          | `packages/lianki-cli/mcp-tools.mjs`, served by `lianki mcp` and `lianki.com/mcp` |
-| HTTP: `POST /api/version/progress` (`/batch`, `/ack`), `GET …` (`/stats`, `/history`) | lianki-push `ProgressHub` (`workers/push/src/progress.ts`)           |
+| surface                                                                               | where                                                                            |
+| ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `lianki progress …` (`npx lianki`, the global `lianki` bin)                           | `packages/lianki-cli/progress.mjs` (flags → body), `cli.mjs` (the verbs)         |
+| MCP: `lianki_progress_report` / `_show` / `_ack`                                      | `packages/lianki-cli/mcp-tools.mjs`, served by `lianki mcp` and `lianki.com/mcp` |
+| HTTP: `POST /api/version/progress` (`/batch`, `/ack`), `GET …` (`/stats`, `/history`) | lianki-push `ProgressHub` (`workers/push/src/progress.ts`)                       |
 
 - **The permission is `progress`** (`lib/api-tokens.ts` `SCOPES`, group
   `owner`): offered only to an account holding `dev` (`OWNER_SCOPES`, like
@@ -290,8 +386,8 @@ share one request shape:
   expired) or 403 (`scope`, or another account); no RPC bound is 503. The root
   secret and HMAC grants are untouched (`lib/progress-token.ts`).
 - **What the token may do: the whole tree, as itself.** The hub takes it as
-  the root grant *acting as the token's name* (`ProgressAuth` `{root: true,
-  agent}`): every report is that agent's (a report without `agent` gets it
+  the root grant _acting as the token's name_ (`ProgressAuth` `{root: true,
+agent}`): every report is that agent's (a report without `agent` gets it
   filled in; one naming another agent is 403 "this token is for codex"),
   across any path, with the root's `grant` and `resolve`, but never
   `endedAt` (back-dating stays with the real root). So a token named `codex`
@@ -299,17 +395,17 @@ share one request shape:
   `LIANKI_TOKEN`. Cross-lane batches (main writing for several agents) keep
   using `PROGRESS_TOKEN`.
 - **`lianki progress`**: `report` (the default: `--path --task --status
-  --pct --eta --late --confirm --note --pr --needs --who --done
-  --verified|--unverified --kind --ref --action --link --rev --change-id`),
+--pct --eta --late --confirm --note --pr --needs --who --done
+--verified|--unverified --kind --ref --action --link --rev --change-id`),
   `batch '<JSON list>' | --file`, `ack <code>`, `show [--all]`, `stats
-  [--agent --since]`, `history`. The CLI only maps flags to the body
+[--agent --since]`, `history`. The CLI only maps flags to the body
   (`reportBody`): titles, scopes, the overrun rule and ETA limits are the
   hub's, and its words come back as exit 5. A plain `--done` is sent as
   `unverified: true` (the hub adds the "verify: …" child) unless `--verified
-  "<evidence>"`; the repo's `progress.ts` asks `gh` instead, which the public
+"<evidence>"`; the repo's `progress.ts` asks `gh` instead, which the public
   CLI cannot assume. Token: `--token`, `LIANKI_TOKEN`, the keychain
   (`lianki auth login`), as for every command. The repo's `lianki-dev
-  progress` falls back to `LIANKI_TOKEN` (or the lane's
+progress` falls back to `LIANKI_TOKEN` (or the lane's
   `~/.config/lianki/lanes/<lane>.token`) when no progress token is set.
 - **MCP.** `lianki_progress_report` takes the report fields as arguments (zod
   checks them, then `reportBody` maps them exactly as the CLI); `_show`

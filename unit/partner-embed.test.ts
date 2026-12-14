@@ -30,6 +30,7 @@ import {
 import {
   PARTNER_SUBPROTOCOL,
   createPartnerClient,
+  partnerWarning,
   pageLabel,
 } from "@lianki/debug-chat/embed/partner-client";
 import { EMBED_NAME, EMBED_STRINGS, embedLang } from "@lianki/debug-chat/ui-strings";
@@ -467,6 +468,29 @@ function clientSetup(tickets: (string | null)[] = ["t1", "t2", "t3", "t4"]) {
 }
 
 describe("partner client: the ticket socket", () => {
+  it("keeps socket and send failures visible above the chat-only notice", async () => {
+    const { c, flush } = clientSetup();
+    const copy = { sendFailed: "Could not send", chatOnly: "Chat only" };
+    try {
+      await flush();
+      const ws = FakeWs.made[0];
+      ws.open();
+      ws.hear({ type: "state", listeners: 0, chatOnly: true });
+      expect(partnerWarning(c.get(), copy)).toBe(copy.chatOnly);
+      ws.hear({ type: "rate-limited" });
+      expect(partnerWarning(c.get(), copy)).toBe("Too many messages: try again soon.");
+      ws.send = () => {
+        throw new Error("synthetic closed socket");
+      };
+      expect(c.send("synthetic message")).toBe(false);
+      expect(partnerWarning(c.get(), copy)).toBe(copy.sendFailed);
+      expect(partnerWarning({ chatOnly: true }, copy, "Share failed")).toBe("Share failed");
+      expect(partnerWarning({}, copy)).toBeUndefined();
+    } finally {
+      c.stop();
+    }
+  });
+
   it("offers the ticket in the subprotocol list, never in the URL", async () => {
     const { flush } = clientSetup();
     await flush();
@@ -818,7 +842,7 @@ describe("the userscript's side (src/partner.ts)", () => {
     stop();
   });
 
-  it("in the page's own realm: no ticket, no download, no eval, no callbacks; only our own note", async () => {
+  it("in the page's own realm: no ticket, no download, no eval, no callbacks and no automatic status card", async () => {
     const g = globalThis as { __partnerTest?: unknown; eval: typeof eval };
     g.__partnerTest = undefined;
     const realEval = g.eval;
@@ -832,25 +856,15 @@ describe("the userscript's side (src/partner.ts)", () => {
       expect(evals).toBe(0);
       expect(g.__partnerTest).toBeUndefined();
       expect(h.reports).toEqual(["partner-mode page-realm github.com"]);
-      // The note: a plain div with a closed root, holding text, a link and ×.
-      const host = d.documentElement.children[0];
-      expect(host.tag).toBe("div");
-      expect(host.shadowMode).toBe("closed");
-      const box = host.shadow!.children[0];
-      const [text, close] = box.children;
-      expect(text.textContent).toContain(EMBED_NAME.en);
-      expect(text.children[0].tag).toBe("a");
-      expect(close.tag).toBe("button");
-      close.fire("click");
-      expect(JSON.parse(String(h.store.get(PARTNER_HIDDEN_KEY)))).toEqual(["github.com"]);
       expect(d.documentElement.children).toEqual([]);
+      expect(stop).toBe(NOOP);
       stop();
     } finally {
       g.eval = realEval;
     }
   });
 
-  it("the reviewer's bypass: a Proxy getter on window.Object with injectInto 'page' still gets only the note", async () => {
+  it("the reviewer's bypass: a Proxy getter on window.Object with injectInto 'page' still gets no privileged UI or automatic card", async () => {
     const g = globalThis as { Object: ObjectConstructor; __partnerTest?: unknown };
     const O = Object;
     const desc = O.getOwnPropertyDescriptor(globalThis, "Object")!;
@@ -866,13 +880,28 @@ describe("the userscript's side (src/partner.ts)", () => {
     expect(h.calls).toEqual([]);
     expect(g.__partnerTest).toBeUndefined();
     expect(h.reports).toEqual(["partner-mode page-realm github.com"]);
-    expect(d.documentElement.children[0].tag).toBe("div");
+    expect(d.documentElement.children).toEqual([]);
   });
 
   it("an unknown manager (no isolation word) fails closed: no ticket", async () => {
     const h = hostDeps({ code: FAKE_BUNDLE, info: { scriptHandler: "SomeManager" } });
     await startPartner({ ...h.deps, doc: asDoc(new FakeDoc()) });
     expect(h.calls).toEqual([]);
+  });
+
+  it("an explicitly requested page-realm note can be dismissed without starting chat", () => {
+    const d = new FakeDoc();
+    let hidden = 0;
+    const remove = pageRealmNote(asDoc(d), "https://lianki.com", () => hidden++);
+    const host = d.documentElement.children[0];
+    const box = host.shadow!.children[0];
+    const close = box.children.find((child) => child.tag === "button")!;
+    expect(close).toBeDefined();
+    close.fire("click");
+    expect(hidden).toBe(1);
+    expect(d.documentElement.children).toEqual([]);
+    remove();
+    expect(hidden).toBe(1);
   });
 
   it("the page-realm note is drawn into <body> when there is no documentElement", () => {
@@ -1071,6 +1100,9 @@ describe("build-partner-embed: shadowed globals", () => {
     expect(b.code).toContain(PROLOGUE);
     expect(b.inputs.some((p) => p.endsWith("embed/partner-embed.tsx"))).toBe(true);
     expect(b.code).toContain("mountPartner");
+    expect(b.code).toContain("local speech recognition is off on other sites");
+    expect(b.inputs.some((p) => /onnxruntime-web[\\/].*dist[\\/]/.test(p))).toBe(false);
+    expect(b.code).not.toContain("file:///");
   }, 60_000);
 
   it("takes the app's colours and halo from globals.css, light and dark", () => {

@@ -10,10 +10,10 @@ import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test";
 import { readFileSync } from "node:fs";
 import { Window } from "happy-dom";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { resetUiStores, useUi } from "@lianki/ui-state";
-import { stubGlobals } from "./support/globals";
+import { importReactDomClient, stubGlobals } from "./support/globals";
 import { FullScreenMenuItem } from "@lianki/debug-chat/FullScreenMenuItem";
 import { chatPrefs } from "@lianki/debug-chat/ui-store";
 import { CHAT_LOCALES, EXTRA, EXTRA_CONTEXT } from "@lianki/debug-chat/chat-ui-locales";
@@ -27,6 +27,9 @@ import {
   pulseRow,
   runMenuCue,
 } from "@lianki/debug-chat/ui-cue";
+
+// Not a static import: react-dom must first load with a DOM (unit/support/globals.ts).
+const { createRoot } = await importReactDomClient();
 
 const words = { label: "Full screen", onWord: "On", offWord: "Off" };
 
@@ -67,9 +70,13 @@ describe("the Full screen row's markup", () => {
     expect(item).toContain("setFull(!full, true)");
     expect(item).toContain("onWord={ux.menuSwitchOn}");
     expect(src).not.toContain('data-testid="debug-menu-fullscreen"');
-    // setFull writes the device's choice (ui-store.ts chatPrefs `full`).
+    // setFull writes the device's choice (ui-store.ts chatPrefs `full`, and how it is drawn, `fullMode`).
     const set = src.slice(src.indexOf("const setFull = "), src.indexOf("leaveFull.current ="));
-    expect(set).toContain("chatPrefs().setState({ full: on })");
+    expect(set).toContain(
+      "chatPrefs().setState(on ? { full: true, fullMode: mode } : { full: false })",
+    );
+    // The menu row keeps today's look: `auto` (a sidebar when wide).
+    expect(set).toContain('mode: FullMode = "auto"');
   });
 });
 

@@ -96,12 +96,12 @@ export function isolateCss(css: string): string {
  * The shadow root's own reset, first in the cascade: the host shows nothing
  * of the page's styles, and the widget's root starts from the font stack, in px.
  */
-export function baseCss(): string {
+export function baseCss(zIndex = 2147483647): string {
   // The resets go in the `base` layer, under Tailwind's `utilities`: an
   // unlayered reset would beat every utility (text-base, px-2…).
   return [
     `@layer theme, base, components, utilities;`,
-    `:host{all:initial!important;display:block!important;position:fixed!important;inset:auto 0 0 auto!important;width:0!important;height:0!important;overflow:visible!important;z-index:2147483647!important;contain:none!important}`,
+    `:host{all:initial!important;display:block!important;position:fixed!important;inset:auto 0 0 auto!important;width:0!important;height:0!important;overflow:visible!important;z-index:${zIndex}!important;contain:none!important}`,
     `@layer base{`,
     `.lk-partner-root{all:initial;display:block;font-family:${FONT_STACK};font-size:14px;line-height:1.4;font-weight:400;font-style:normal;letter-spacing:normal;word-spacing:normal;text-transform:none;text-align:start;text-indent:0;text-shadow:none;white-space:normal;direction:ltr;color:var(--foreground,oklch(0.25 0.02 65));-webkit-text-size-adjust:100%;text-size-adjust:100%;-webkit-font-smoothing:antialiased;cursor:auto;visibility:visible;pointer-events:none}`,
     `.lk-partner-root *,.lk-partner-root *::before,.lk-partner-root *::after{box-sizing:border-box;border:0 solid;margin:0;padding:0;font-family:inherit}`,
@@ -211,13 +211,14 @@ export type ShadowHost = {
  * Appended to <html>, not <body>, so a transform or filter the page puts on
  * body cannot become the fixed widget's containing block.
  */
-export function createShadowHost(doc: Document, css: string[]): ShadowHost {
+export function createShadowHost(doc: Document, css: string[], zIndex = 2147483647): ShadowHost {
   const host = doc.createElement(HOST_TAG);
   applyHostStyle(host);
+  host.style.setProperty("z-index", String(zIndex), "important");
   // The chat's own: a selection in it is never attached (AttachMenu.tsx inChat).
   host.setAttribute("data-lk-chat-host", "");
   const root = host.attachShadow({ mode: "closed" });
-  const styles = attachStyles(root, [baseCss(), ...css.map(isolateCss)]);
+  const styles = attachStyles(root, [baseCss(zIndex), ...css.map(isolateCss)]);
   const container = doc.createElement("div");
   container.className = "lk-partner-root";
   root.append(container);

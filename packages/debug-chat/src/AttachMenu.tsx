@@ -17,13 +17,17 @@ import {
   announceChatAttach,
   createSelectionMemory,
   oneLine,
+  isSensitive,
 } from "./attach";
+import { selectionLocation } from "./selection-location";
 import { BAR_CONTROL } from "./bar-geometry";
+import { pressMenu } from "./press-menu";
 import { HistoryIcon, Icon, type IconName, TreeIcon } from "./icons";
 import type { ChatContext, ChatStrings } from "./wire";
 
 type Memory = ReturnType<typeof createSelectionMemory>;
 const MEMORY = "__lkPageSelection";
+const MEMORY_VERSION = 2;
 
 /** The chat's own elements: its box (and anything portalled with the mark) and an embed's shadow host. */
 const CHAT_SELECTOR = CHAT_FENCE;
@@ -40,10 +44,11 @@ function pageSelection(embedded: boolean, scope?: string): Memory | null {
   const g = globalThis as unknown as Record<string, unknown>;
   const ownerKey = `${MEMORY}Scope`;
   const stopKey = `${MEMORY}Stop`;
-  if (g[MEMORY] && g[ownerKey] === scope) return g[MEMORY] as Memory;
+  if (g[MEMORY] && g[ownerKey] === scope && g[`${MEMORY}Version`] === MEMORY_VERSION) return g[MEMORY] as Memory;
   // Account changes start with no remembered private selection; a hot swap keeps it.
   (g[stopKey] as (() => void) | undefined)?.();
-  if (g[MEMORY]) {
+  const updating = !!g[MEMORY] && g[ownerKey] === scope;
+  if (g[MEMORY] && !updating) {
     const selection = document.getSelection();
     if (selection && !inChat(selection.anchorNode) && !inChat(selection.focusNode))
       selection.removeAllRanges();
@@ -51,6 +56,7 @@ function pageSelection(embedded: boolean, scope?: string): Memory | null {
   const m = createSelectionMemory({
     doc: document as never,
     inChat,
+    locate: () => selectionLocation(document, el => inChat(el) || isSensitive(el) || !!el.closest("[data-lk-private-screen]")),
     where: () => ({
       path: location.pathname,
       title: document.title,
@@ -59,7 +65,9 @@ function pageSelection(embedded: boolean, scope?: string): Memory | null {
     }),
   });
   g[stopKey] = m.start();
+  if (updating) m._events.onChange();
   g[MEMORY] = m;
+  g[`${MEMORY}Version`] = MEMORY_VERSION;
   g[ownerKey] = scope;
   return m;
 }
@@ -116,6 +124,7 @@ export function AttachButton({
   attached = false,
   selectable = false,
   onToggle,
+  onClose,
   buttonRef,
 }: {
   t: ChatStrings;
@@ -126,9 +135,19 @@ export function AttachButton({
   /** A page selection could be attached (allowed, not attached yet): the dot dim. */
   selectable?: boolean;
   onToggle: () => void;
+  /** Close the menu (a press-drag released elsewhere, or Escape). */
+  onClose?: () => void;
   buttonRef?: RefObject<HTMLButtonElement | null>;
 }) {
   useEffect(() => (announce ? announceChatAttach() : undefined), [announce]);
+  /**
+   * Press, drag, release (press-menu.ts; owner, 2026-11-27): the press opens
+   * the menu at once and follows the pointer; letting go on an item picks it.
+   * The click that ends a press that opened it is not a second toggle.
+   */
+  const pressOpened = useRef(false);
+  const follow = useRef<{ end: () => void } | null>(null);
+  useEffect(() => () => follow.current?.end(), []);
   // Without its Add and Attach groups, the menu holds only the state tree.
   const label = announce ? t.attachOpen : t.attachTree;
   return (
@@ -141,8 +160,34 @@ export function AttachButton({
       title={label}
       aria-haspopup="menu"
       aria-expanded={open}
-      onPointerDown={keep}
-      onClick={onToggle}
+      onPointerDown={(e) => {
+        keep(e);
+        pressOpened.current = false;
+        if (e.button !== 0 || open) return;
+        pressOpened.current = true;
+        onToggle();
+        const btn = e.currentTarget;
+        follow.current?.end();
+        follow.current = pressMenu({
+          win: window,
+          menu: () =>
+            (btn.getRootNode() as Document | ShadowRoot).querySelector<HTMLElement>(
+              '[data-testid="debug-chat-attach-menu"]',
+            ),
+          opener: () => btn,
+          start: { x: e.clientX, y: e.clientY, pointerId: e.pointerId },
+          close: onClose ?? onToggle,
+        });
+      }}
+      onClick={(e) => {
+        // The press already opened it; a keyboard click (detail 0) always toggles.
+        if (pressOpened.current && e.detail !== 0) {
+          pressOpened.current = false;
+          return;
+        }
+        pressOpened.current = false;
+        onToggle();
+      }}
       // One line box high, as the bar's other controls (bar-geometry.ts).
       style={BAR_CONTROL}
       data-lk-tap
@@ -186,6 +231,7 @@ export function AttachMenu({
   onPickFiles,
   onInbox,
   onHistory,
+  share,
   onClose,
 }: {
   anchorRef: RefObject<HTMLButtonElement | null>;
@@ -209,6 +255,13 @@ export function AttachMenu({
   onInbox?: () => void;
   /** The host keeps the chat's history: the View group's History opens it. */
   onHistory?: () => void;
+  /**
+   * The pill's Li frame on another site (docs/userscript-li-chat.md, M3): it
+   * cannot see the page, so "Attach to message" holds Share selection and
+   * Share page title and link instead, each asking the userscript then.
+   * Neither sends: they fill the attachment chip or the draft.
+   */
+  share?: { onSelection: () => void; onPage: () => void };
   onClose: () => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
@@ -272,7 +325,7 @@ export function AttachMenu({
     <div
       ref={box}
       role="menu"
-      aria-label={attach ? t.attachOpen : t.attachGroupView}
+      aria-label={attach || share ? t.attachOpen : t.attachGroupView}
       data-testid="debug-chat-attach-menu"
       // Sized to the screen, not the (maybe narrow) bar, and scrolls when taller than
       // the room above it (owner, 2026-11-14: it ran off the top and could not scroll).
@@ -378,6 +431,46 @@ export function AttachMenu({
           </button>
         );
       })}
+      {!attach && share && (
+        <>
+          <div className={heading}>{t.attachGroupMessage}</div>
+          {(
+            [
+              ["selection", t.shareSelection, share.onSelection],
+              ["page", t.sharePage, share.onPage],
+            ] as const
+          ).map(([id, label, pick]) => (
+            <button
+              key={id}
+              type="button"
+              role="menuitem"
+              data-testid={`debug-chat-share-${id}`}
+              onPointerDown={keep}
+              onClick={(e) => {
+                // Only his own press (the page cannot reach into this frame anyway).
+                if (!e.isTrusted) return;
+                onClose();
+                pick();
+              }}
+              className={`${row} hover:bg-[oklch(0.5_0_0/0.08)]`}
+            >
+              <span
+                className={badge}
+                style={{ background: "oklch(0.6 0.11 22.3 / 0.14)", color: "oklch(0.5 0.132 22.3)" }}
+              >
+                {id === "selection" ? (
+                  <span aria-hidden className="font-serif text-lg leading-none">
+                    “
+                  </span>
+                ) : (
+                  <Icon name="link" />
+                )}
+              </span>
+              <span className="min-w-0 flex-1 truncate">{label}</span>
+            </button>
+          ))}
+        </>
+      )}
       <div className={heading}>{t.attachGroupView}</div>
       {onInbox && (
         <button
@@ -471,7 +564,6 @@ function Quote({ ctx, t, testid }: { ctx: ChatContext; t: ChatStrings; testid: s
       data-testid={testid}
       aria-label={t.attachQuoted}
       aria-expanded={whole}
-      title={ctx.title ? `${ctx.title}${ctx.path ? ` · ${ctx.path}` : ""}` : ctx.path}
       onPointerDown={keep}
       onClick={() => setWhole((w) => !w)}
       className={`pointer-events-auto block min-w-0 flex-1 text-start text-gray-600 dark:text-gray-300 ${whole ? "max-h-40 overflow-y-auto whitespace-pre-wrap break-words" : "truncate"}`}

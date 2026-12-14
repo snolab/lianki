@@ -56,6 +56,16 @@ const NOW = new Date("2026-11-10T07:00:00.000Z");
 const BY = "owner@x.com";
 
 beforeEach(() => clearConfigCache());
+test("pill snap settings are public, validated and default to inherited width / immediate activation", () => {
+  expect(CONFIG["chat.pillZoneEdgePx"].default).toBe(0);
+  expect(CONFIG["chat.pillZoneDwellMs"].default).toBe(0);
+  expect(PUBLIC_CONFIG_KEYS).toContain("chat.pillZoneEdgePx");
+  expect(PUBLIC_CONFIG_KEYS).toContain("chat.pillZoneDwellMs");
+  expect(parseConfigValue("chat.pillZoneDwellMs", -1).ok).toBe(false);
+  setPublicConfig({ "chat.pillZoneEdgePx": 48, "chat.pillZoneDwellMs": 300 });
+  expect(publicCfg("chat.pillZoneEdgePx")).toBe(48);
+  expect(publicCfg("chat.pillZoneDwellMs")).toBe(300);
+});
 afterEach(() => {
   clearConfigCache();
   setPublicConfig(null);
@@ -85,6 +95,18 @@ describe("registry", () => {
       expect(isConfigKey(k)).toBe(false);
   });
 
+  test("stt.ownerRoutes: named routes and socket URLs only", () => {
+    for (const v of [
+      "",
+      "rtc:lianki",
+      "rtc:lianki wss://mac.ts.net/lianki-stt",
+      "wss:session, ws://localhost:5193/",
+    ])
+      expect(parseConfigValue("stt.ownerRoutes", v).ok).toBe(true);
+    for (const v of ["rtc:evil", "ws://mac.ts.net/x", "https://lianki.com", "wss://", 1])
+      expect(parseConfigValue("stt.ownerRoutes", v).ok).toBe(false);
+  });
+
   test("values are checked: type, whole numbers, bounds", () => {
     expect(parseConfigValue("words.undoMs", 9000)).toEqual({ ok: true, value: 9000 });
     expect(parseConfigValue("words.undoMs", "9000").ok).toBe(false);
@@ -100,6 +122,12 @@ describe("registry", () => {
     expect(parseStoredConfig("words.undoMs", '"9000"')).toBeUndefined();
     expect(parseStoredConfig("words.undoMs", "1")).toBeUndefined();
     expect(parseStoredConfig("words.undoMs", null)).toBeUndefined();
+  });
+
+  test("the who-is-here stack shows 3 avatars by default, public (owner, 2026-11-16 简化)", () => {
+    expect(CONFIG["chat.presenceShown"].default).toBe(3);
+    expect(defaultConfig()["chat.presenceShown"]).toBe(3);
+    expect(PUBLIC_CONFIG_KEYS).toContain("chat.presenceShown");
   });
 
   test("read order: default → global → the user's own, only where a key allows it", () => {
