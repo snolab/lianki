@@ -742,7 +742,7 @@ export function linesTxt(lines: readonly Line[], names = { me: "Me", others: "Ot
 export function linesVtt(lines: readonly Line[], names = { me: "Me", others: "Others" }): string {
   const cues = lines.map(
     (l) =>
-      `${stamp(l.startMs, ".")} --> ${stamp(l.endMs, ".")}\n<v ${who(l, names).replace(/[<>&]/g, "")}>${l.text.replace(/-->/g, "→")}`,
+      `${stamp(l.startMs, ".")} --> ${stamp(l.endMs, ".")}\n<v ${who(l, names).replace(/[<>&]/g, "")}>${l.text.replace(/--!?>/g, "→")}`,
   );
   return `WEBVTT\n\n${cues.join("\n\n")}\n`;
 }

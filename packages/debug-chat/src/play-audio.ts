@@ -64,10 +64,18 @@ export function isIpHost(host: string): boolean {
   return host.startsWith("[") || /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
 }
 
+const trimDots = (s: string): string => {
+  let start = 0;
+  let end = s.length;
+  while (start < end && s.charCodeAt(start) === 46) start++;
+  while (end > start && s.charCodeAt(end - 1) === 46) end--;
+  return s.slice(start, end);
+};
+
 /** Deny-list entries (a cfg string "a.com, b.org"): lower case, no dots around. */
 export function denyList(raw: string | readonly string[] | undefined | null): string[] {
   const parts = typeof raw === "string" ? raw.split(/[\s,]+/) : (raw ?? []);
-  return parts.map((s) => s.trim().toLowerCase().replace(/^\.+|\.+$/g, "")).filter(Boolean);
+  return parts.map((s) => trimDots(s.trim().toLowerCase())).filter(Boolean);
 }
 
 /** Is `host` on the list (the name itself or under it)? */
