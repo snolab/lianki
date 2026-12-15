@@ -5,7 +5,9 @@
  * request there passes this first. Pure decisions plus two injected calls
  * (verify, active), so unit/preview-gate.test.ts pins every rule.
  *
- * - No valid token, no entry: 503 for everything, static files included.
+ * - No valid token, no entry: 503 for everything, static files included —
+ *   except the dev site's own app files (GateDeps.pwa: manifest, service
+ *   worker, badged icons), which hold no data and must load without cookies.
  * - A token is a dev access token the owner minted on lianki.com
  *   (lib/dev-access.ts), checked by lianki.com over the dev bridge. Browsers
  *   trade it once at /_lk/dev-auth (a form POST; from a link, the token rides
@@ -19,7 +21,20 @@
  * - Only Host: <publicHost> is served. Tailscale identity headers are never
  *   believed here (they are stripped), so the tunnel can never pass for his
  *   tailnet device.
+ * - A browser opening a page here without a session (a top-level navigation)
+ *   gets the same 503 as a small page with one link: the owner-only entry on
+ *   lianki.com (lib/dev-server-switch.ts, previewEntryUrl), which runs the
+ *   profile menu's switch and comes back to the same path. Assets, APIs and
+ *   sockets keep the plain 503.
  */
+
+import { previewEntryUrl } from "../../lib/dev-server-switch";
+import {
+  LIVE_GATE_HEADER,
+  filterTunnelHeaders,
+  isServiceWorkerScript,
+  tunnelHeaderDropped,
+} from "../../lib/live-view/tunnel-headers";
 
 export const AUTH_PATH = "/_lk/dev-auth";
 export const UP_PATH = "/_lk/up";
@@ -58,12 +73,29 @@ export type Verified = {
 
 export type GateDeps = {
   publicHost: string;
-  /** The account the dev server's login route signs in (OWNER_EMAILS[0]). */
-  ownerEmail: string;
+  /**
+   * The account the dev server's login route signs in: the oldest active
+   * `dev` grant (account_permission), asked of lianki.com ("" when it cannot be read: nobody passes).
+   */
+  ownerEmail: string | (() => Promise<string>);
   /** HMAC key for the session cookie (local; .dev-whole-page.json). */
   sessionKey: string;
+  /**
+   * LIVE_GATE_SECRET's local copy (.dev-whole-page.json `liveSecret`): the
+   * lianki Worker's entry for the same-origin live preview
+   * (lib/live-view/page-proxy.ts), sent in LIVE_GATE_HEADER. Unset or shorter
+   * than LIVE_SECRET_MIN: that entry is shut.
+   */
+  liveSecret?: string;
   verify(token: string): Promise<Verified | null>;
   active(ids: string[]): Promise<string[]>;
+  /**
+   * The dev site's own app (lib/dev-site/pwa.ts): a path → its manifest,
+   * service worker or badged icon, or null. Served without a session: Chrome
+   * fetches a manifest and its icons without cookies, so behind the gate the
+   * app could not be installed ("无法安装应用", 2026-11-15). They hold no data.
+   */
+  pwa?: (pathname: string) => { type: string; body: string | Uint8Array } | null;
   now?: () => number;
   log?: (msg: string) => void;
 };
@@ -80,8 +112,20 @@ export type GateRequest = {
   signal?: AbortSignal;
 };
 export type GateResult =
-  | { kind: "respond"; status: number; headers: Record<string, string | string[]>; body: string }
-  | { kind: "forward"; tokenId: string; untilMs: number };
+  | {
+      kind: "respond";
+      status: number;
+      headers: Record<string, string | string[]>;
+      body: string | Uint8Array;
+    }
+  | { kind: "forward"; tokenId: string; untilMs: number; via?: "worker" };
+
+/** The Worker entry's pseudo token id (never a dev_access_token id: those are random base64url). */
+export const WORKER_TOKEN_ID = "live-worker";
+/** A socket opened through the Worker entry is closed after this long (the page reconnects). */
+export const WORKER_SOCKET_MS = 60 * 60 * 1000;
+/** A Worker secret shorter than this never matches. */
+export const LIVE_SECRET_MIN = 32;
 
 const NO_STORE = {
   "cache-control": "no-store, max-age=0",
@@ -89,6 +133,26 @@ const NO_STORE = {
   "referrer-policy": "no-referrer",
   "x-content-type-options": "nosniff",
 };
+
+/**
+ * The gate's only service worker: it deletes this origin's caches and
+ * unregisters itself. A worker the app registered on the preview origin before
+ * the gate refused them (2026-11-05) kept answering /_next/static from its
+ * cache-first store; dev chunk names do not change with their code, so the
+ * page ran a day-old bundle (an icon map without `books`, a TypeError). A 403
+ * only fails the worker's update check and leaves it running; this replaces it.
+ * No fetch handler: from activation on, every request goes to the network.
+ */
+export const SW_KILL_SWITCH = `self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("activate", (e) =>
+  e.waitUntil(
+    caches
+      .keys()
+      .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+      .then(() => self.registration.unregister()),
+  ),
+);
+`;
 
 const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
 
@@ -192,6 +256,71 @@ export function handshakeHtml(): string {
   if (t) { document.querySelector("[name=token]").value = t; document.getElementById("f").submit(); }
 })();
 </script>`;
+}
+
+/**
+ * A top-level browser navigation (the address bar, a tapped link): GET,
+ * Sec-Fetch-Mode: navigate, Sec-Fetch-Dest: document (when sent), and an
+ * Accept that asks for HTML. Assets, fetches, frames and sockets are not.
+ */
+export function isNavigation(req: { method: string; headers: Headers }): boolean {
+  if (req.method !== "GET") return false;
+  if ((one(req.headers["sec-fetch-mode"]) ?? "").trim().toLowerCase() !== "navigate") return false;
+  const dest = (one(req.headers["sec-fetch-dest"]) ?? "").trim().toLowerCase();
+  if (dest && dest !== "document") return false;
+  return /(^|,)\s*text\/html\s*(;|,|$)/i.test(one(req.headers.accept) ?? "");
+}
+
+const PAGE_CSS =
+  ":root{color-scheme:light dark;--bg:oklch(0.98 0.005 250);--fg:oklch(0.25 0.02 250);--mute:oklch(0.5 0.02 250);--btn:oklch(0.55 0.18 255);--btn-fg:oklch(0.99 0 0)}" +
+  "@media (prefers-color-scheme:dark){:root{--bg:oklch(0.18 0.01 250);--fg:oklch(0.93 0.01 250);--mute:oklch(0.7 0.02 250);--btn:oklch(0.65 0.16 255);--btn-fg:oklch(0.15 0.01 250)}}" +
+  "body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,sans-serif}" +
+  "main{max-width:24rem;padding:2rem 1rem;text-align:center}h1{font-size:1.25rem;margin:0 0 .5rem}p{margin:.25rem 0;color:var(--mute)}" +
+  "a{display:inline-block;margin-top:1.5rem;padding:.75rem 1.25rem;border-radius:999px;background:var(--btn);color:var(--btn-fg);text-decoration:none;font-weight:600}";
+const PAGE_CSS_HASH = new Bun.CryptoHasher("sha256").update(PAGE_CSS).digest("base64");
+/** No script, no external anything: only the one inline style, by hash. */
+export const CLOSED_PAGE_CSP = `default-src 'none'; style-src 'sha256-${PAGE_CSS_HASH}'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'`;
+
+const escAttr = (s: string) =>
+  s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/**
+ * The page's language from the visitor's Accept-Language: Chinese when their
+ * most preferred language is, English otherwise and when none is sent (owner,
+ * 2026-11-15: English is the default language).
+ */
+export function closedPageLang(acceptLanguage?: string | null): "zh" | "en" {
+  const first = (acceptLanguage ?? "")
+    .split(",")
+    .map((part, i) => {
+      const [tag = "", ...params] = part.trim().split(";");
+      const q = Number(
+        params
+          .find((x) => x.trim().startsWith("q="))
+          ?.trim()
+          .slice(2) ?? 1,
+      );
+      return { tag: tag.trim().toLowerCase(), q: Number.isFinite(q) ? q : 0, i };
+    })
+    .filter((x) => x.tag && x.tag !== "*" && x.q > 0)
+    .sort((a, b) => b.q - a.q || a.i - b.i)[0];
+  return first && /^zh(-|$)/.test(first.tag) ? "zh" : "en";
+}
+
+/** The 503 page for a navigation without a session: the way in is lianki.com, for the owner. */
+export function closedPageHtml(pathAndQuery: string, acceptLanguage?: string | null): string {
+  const href = escAttr(previewEntryUrl(pathAndQuery));
+  if (closedPageLang(acceptLanguage) === "en")
+    return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta name="robots" content="noindex"><title>Lianki preview build</title><style>${PAGE_CSS}</style>
+<main><h1>Lianki preview build · <span lang="zh">预览版</span></h1>
+<p>This is the owner's preview build. Enter it from lianki.com.</p>
+<p lang="zh">这是开发者自用的预览版，需要从 lianki.com 进入。</p>
+<a href="${href}" rel="noreferrer">Enter via lianki.com / <span lang="zh">从 lianki.com 进入预览版</span></a></main>`;
+  return `<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta name="robots" content="noindex"><title>Lianki 预览版</title><style>${PAGE_CSS}</style>
+<main><h1>Lianki 预览版 · Preview build</h1>
+<p>这是开发者自用的预览版，需要从 lianki.com 进入。</p>
+<p lang="en">This is the owner's preview build. Enter it from lianki.com.</p>
+<a href="${href}" rel="noreferrer">从 lianki.com 进入预览版 / Enter via lianki.com</a></main>`;
 }
 
 /** Failure counting for the handshake and bearer checks, per IP. */
@@ -519,7 +648,7 @@ export function createGate(d: GateDeps) {
 
   const respond = (
     status: number,
-    body: string,
+    body: string | Uint8Array,
     headers: Record<string, string | string[]> = {},
   ): GateResult => ({
     kind: "respond",
@@ -530,6 +659,21 @@ export function createGate(d: GateDeps) {
   const closed = (why: string) => {
     log(`gate: 503 (${why})`); // the reason only, never a token
     return respond(503, "503 — Lianki dev server: a dev access token is required.\n");
+  };
+  /** The same 503; a page with the way in (via lianki.com) for a browser navigation. */
+  const closedFor = (req: GateRequest, why: string) => {
+    if (!isNavigation(req)) return closed(why);
+    log(`gate: 503 page (${why})`);
+    const u = new URL(req.url, "http://x");
+    return respond(
+      503,
+      closedPageHtml(`${u.pathname}${u.search}`, one(req.headers["accept-language"])),
+      {
+        "content-type": "text/html; charset=utf-8",
+        "content-security-policy": CLOSED_PAGE_CSP,
+        "x-frame-options": "DENY",
+      },
+    );
   };
 
   async function stillActive(tid: string): Promise<boolean> {
@@ -546,8 +690,11 @@ export function createGate(d: GateDeps) {
     return ok;
   }
 
-  const okFor = (v: Verified | null) =>
-    Boolean(v && v.email.toLowerCase() === d.ownerEmail.toLowerCase());
+  const okFor = async (v: Verified | null) => {
+    if (!v) return false;
+    const owner = typeof d.ownerEmail === "string" ? d.ownerEmail : await d.ownerEmail();
+    return Boolean(owner) && v.email.toLowerCase() === owner.toLowerCase();
+  };
 
   async function handshake(req: GateRequest, ip: string): Promise<GateResult> {
     if (req.method === "GET") {
@@ -579,7 +726,7 @@ export function createGate(d: GateDeps) {
     const r = await verify(token.trim(), ip, req.signal);
     if ("refused" in r) return refusedAnswer(r.refused);
     const v = r.v;
-    if (!okFor(v) || !v) {
+    if (!(await okFor(v)) || !v) {
       fails.add(ip);
       return closed("handshake: bad, used, expired or revoked token");
     }
@@ -590,6 +737,13 @@ export function createGate(d: GateDeps) {
     return respond(303, "", {
       location: next,
       "set-cookie": `${SESSION_COOKIE}=${cookie}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${Math.max(1, Math.floor((exp - now()) / 1000))}`,
+      // Entering starts clean: a browser that kept hours-old chunks or a redirect
+      // (Cloudflare's 4 h browser TTL, before no-store) looped on the way in
+      // without ever asking us again (2026-11-14, Windows). This POST is the one
+      // request such a browser still sends, so it carries the reset. The cache
+      // only: "storage" also wiped localStorage — lk:debug, his settings — and the
+      // chat disappeared with it.
+      "clear-site-data": '"cache"',
     });
   }
 
@@ -599,6 +753,18 @@ export function createGate(d: GateDeps) {
       if (host !== d.publicHost) return closed("wrong host");
       const ip = (one(req.headers["cf-connecting-ip"]) ?? "?").trim();
       const path = new URL(req.url, "http://x").pathname;
+      // The dev site's manifest, service worker and icons: public, no session.
+      const app = req.method === "GET" || req.method === "HEAD" ? d.pwa?.(path) : null;
+      if (app)
+        return respond(200, req.method === "HEAD" ? "" : app.body, { "content-type": app.type });
+      // Any other service worker from dev code would outlive the preview and control
+      // every later page of the origin: never served here, signed in or not.
+      // In its place, a worker that removes itself and its caches: a 403
+      // leaves one registered earlier in place for good, serving stale chunks.
+      if (isServiceWorkerScript(path, one(req.headers["service-worker"])))
+        return respond(200, SW_KILL_SWITCH, {
+          "content-type": "text/javascript; charset=utf-8",
+        });
       if (path === UP_PATH)
         // The profile menu's one check when it opens: the gate answers (the
         // tunnel is up), and still with 503 — nothing here is a way in.
@@ -613,6 +779,25 @@ export function createGate(d: GateDeps) {
           location: PROD_ORIGIN,
           "set-cookie": `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`,
         });
+
+      // The lianki Worker, for the same-origin live preview: its own secret,
+      // never a cookie. It has already checked the owner's session and the
+      // signed pointer; here it is let through as the owner, like a token.
+      const worker = one(req.headers[LIVE_GATE_HEADER]);
+      if (worker !== undefined) {
+        if (fails.blocked(ip)) return respond(429, "429\n", { "retry-after": "600" });
+        const s = d.liveSecret ?? "";
+        if (s.length < LIVE_SECRET_MIN || !safeEqual(worker.trim(), s)) {
+          fails.add(ip);
+          return closed("worker: bad secret");
+        }
+        return {
+          kind: "forward",
+          tokenId: WORKER_TOKEN_ID,
+          untilMs: now() + WORKER_SOCKET_MS,
+          via: "worker",
+        };
+      }
 
       const auth = one(req.headers.authorization) ?? "";
       if (auth) {
@@ -629,7 +814,7 @@ export function createGate(d: GateDeps) {
           v = r.v;
           if (v) bearer.set(key, { v, at: now() });
         }
-        if (!okFor(v) || !v) {
+        if (!(await okFor(v)) || !v) {
           bearer.delete(key);
           fails.add(ip);
           return closed("bearer: bad token");
@@ -643,8 +828,8 @@ export function createGate(d: GateDeps) {
         readCookie(one(req.headers.cookie), SESSION_COOKIE),
         now(),
       );
-      if (!s) return closed("no session");
-      if (!(await stillActive(s.tid))) return closed("token revoked or expired");
+      if (!s) return closedFor(req, "no session");
+      if (!(await stillActive(s.tid))) return closedFor(req, "token revoked or expired");
       return { kind: "forward", tokenId: s.tid, untilMs: s.exp };
     },
   };
@@ -653,19 +838,19 @@ export function createGate(d: GateDeps) {
 /**
  * What goes upstream from the tunnel: no token, no gate cookie, no browser
  * better-auth cookie (the guard adds the owner's session itself), no
- * Tailscale identity, and the dev server's own origin as Host/Origin.
+ * Tailscale identity. Preserve the authenticated public Host/Origin so the
+ * app's same-origin checks see the origin the browser actually opened.
  */
 export function upstreamHeaders(
   h: Headers,
   o: { publicHost: string; origin: string; drop: string[] },
 ): Headers {
   const out: Headers = {};
-  const originHost = new URL(o.origin).host;
   for (const [k, v] of Object.entries(h)) {
     const key = k.toLowerCase();
     if (key === "authorization" || key.startsWith("tailscale-") || key.startsWith("cf-")) continue;
-    if (key === "x-forwarded-host" || key === "x-forwarded-proto" || key === "x-forwarded-for")
-      continue;
+    if (key === LIVE_GATE_HEADER) continue; // the Worker's secret never goes past the gate
+    if (key === "forwarded" || key.startsWith("x-forwarded-")) continue;
     if (o.drop.includes(key)) continue;
     out[key] = v;
   }
@@ -673,35 +858,96 @@ export function upstreamHeaders(
     .split(";")
     .map((c) => c.trim())
     .filter(
-      (c) => c && !c.startsWith(`${SESSION_COOKIE}=`) && !/^(__Secure-)?better-auth\./.test(c),
+      (c) =>
+        c && !c.startsWith(`${SESSION_COOKIE}=`) && !/^(__Secure-|__Host-)?better-auth\./.test(c),
     );
   if (cookies.length) out.cookie = cookies.join("; ");
   else delete out.cookie;
-  out.host = originHost;
+  out.host = o.publicHost;
   const pub = `https://${o.publicHost}`;
   const org = one(h.origin);
-  if (org === pub) out.origin = o.origin;
-  else if (org) delete out.origin; // another site's Origin never reaches the app
+  if (org === pub) out.origin = pub;
+  else if (org) out.origin = "null"; // retain invalid-origin evidence; never fall back to Referer
   const ref = one(h.referer);
-  if (ref?.startsWith(`${pub}/`)) out.referer = o.origin + ref.slice(pub.length);
+  if (ref?.startsWith(`${pub}/`)) out.referer = ref;
   else delete out.referer;
   return out;
 }
 
 /**
- * What goes back down: no better-auth cookie (a browser on the tunnel never
- * holds an owner session of its own, so revoking the token is the end of
- * it), and redirects to the dev server's own origin pointed at the tunnel.
+ * What goes back down: nothing that changes the browser's state for the
+ * origin (lib/live-view/tunnel-headers.ts): no Set-Cookie at all (the gate's
+ * own cookie is set by the gate, never by the app, and a browser on the
+ * tunnel never holds an owner session of its own, so revoking the token is
+ * the end of it), no Clear-Site-Data, CSP, CORS, HSTS or
+ * Service-Worker-Allowed (the guard adds its own frame-ancestors after this).
+ * Redirects to the dev server's own origin are pointed at the tunnel.
  */
 export function downstreamHeaders(h: Headers, o: { publicHost: string; origin: string }): Headers {
-  const out: Headers = { ...h };
-  const sc = h["set-cookie"];
-  const list = Array.isArray(sc) ? sc : sc ? [sc] : [];
-  const kept = list.filter((c) => !/^(__Secure-)?better-auth\./.test(c.trim()));
-  if (kept.length) out["set-cookie"] = kept;
-  else delete out["set-cookie"];
+  const out: Headers = filterTunnelHeaders({ ...h });
   const loc = one(h.location);
   if (loc?.startsWith(o.origin))
     out.location = `https://${o.publicHost}${loc.slice(o.origin.length)}`;
   return out;
+}
+
+const TOKEN_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+
+/**
+ * An upstream response head (a websocket's 101 above all), filtered like
+ * downstreamHeaders: the status line, then only well-formed `name: value`
+ * lines whose name may pass. A folded continuation line is dropped too, so
+ * it cannot ride on a dropped header. `head` is everything before the blank
+ * line; the result ends with it.
+ */
+export function filterResponseHead(head: string): string {
+  const [status = "", ...lines] = head.split("\r\n");
+  const kept = lines.filter((l) => {
+    const i = l.indexOf(":");
+    return i > 0 && TOKEN_NAME.test(l.slice(0, i)) && !tunnelHeaderDropped(l.slice(0, i));
+  });
+  return `${[status, ...kept].join("\r\n")}\r\n\r\n`;
+}
+
+/** The longest upstream response head read before its socket is given up. */
+export const MAX_HEAD_BYTES = 16 * 1024;
+
+/**
+ * Splits an upgraded upstream socket's first bytes into its response head
+ * (filtered, filterResponseHead) and what follows. Feed it every chunk:
+ * `null` while the head is incomplete, then the bytes to write downstream
+ * (the filtered head and the rest of that chunk), and every later chunk
+ * unchanged. `"too-large"`: no head within MAX_HEAD_BYTES; close both ends.
+ */
+export function upgradeHeadFilter(max = MAX_HEAD_BYTES) {
+  let buf = new Uint8Array(0);
+  let done = false;
+  return (chunk: Uint8Array): Uint8Array | null | "too-large" => {
+    if (done) return chunk;
+    const all = new Uint8Array(buf.length + chunk.length);
+    all.set(buf);
+    all.set(chunk, buf.length);
+    const end = blankLine(all);
+    if (end < 0 ? all.length > max : end > max) return "too-large";
+    if (end < 0) {
+      buf = all;
+      return null;
+    }
+    done = true;
+    buf = new Uint8Array(0);
+    let text = "";
+    for (const b of all.subarray(0, end)) text += String.fromCharCode(b); // latin1, byte for byte
+    const head = Uint8Array.from(filterResponseHead(text), (c) => c.charCodeAt(0) & 0xff);
+    const rest = all.subarray(end + 4);
+    const out = new Uint8Array(head.length + rest.length);
+    out.set(head);
+    out.set(rest, head.length);
+    return out;
+  };
+}
+
+function blankLine(b: Uint8Array): number {
+  for (let i = 0; i + 3 < b.length; i++)
+    if (b[i] === 13 && b[i + 1] === 10 && b[i + 2] === 13 && b[i + 3] === 10) return i;
+  return -1;
 }

@@ -14,7 +14,7 @@
 import type { BetterAuthPlugin } from "better-auth";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { isEmailConfigured, sendEmail } from "@/lib/email";
-import { mailLocale } from "@/lib/sign-in-mail";
+import { TOO_MANY_ATTEMPTS } from "@/lib/sign-in-errors";
 import {
   CODE_CHECK_PATHS,
   IP_ONLY_CHECK_PATHS,
@@ -28,15 +28,23 @@ import {
   DEVICE_COOKIE,
   DEVICE_COOKIE_MAX_AGE_S,
   approximateLocation,
-  loginNoticeMail,
+  loginNoticeValues,
   recordSignIn,
 } from "./login-notice";
 import { clientIp, type ThrottleDb } from "./throttle";
+import { composeMail } from "@/lib/mail-templates/compose";
+import { withMailLog } from "@/lib/mail-log/send";
+import type { MailLogDb } from "@/lib/mail-log/store";
+import { recipientMailLocale } from "@/lib/mail-templates/recipient-locale";
+import type { TemplateDb } from "@/lib/mail-templates/store";
 
 export interface SecurityPluginEnv {
   getDb: () => ThrottleDb | null;
   /** Cloudflare's request.cf, for the notice's location. */
-  getCf?: () => { city?: unknown; region?: unknown; country?: unknown } | null | undefined;
+  getCf?: () =>
+    | { city?: unknown; region?: unknown; country?: unknown; timezone?: unknown }
+    | null
+    | undefined;
   /** Keep the notice mail alive after the response (Workers `ctx.waitUntil`). */
   waitUntil?: (p: Promise<unknown>) => void;
 }
@@ -74,13 +82,17 @@ export function securityPlugin(env: SecurityPluginEnv): BetterAuthPlugin {
             }
             if (!verdict.ok) {
               console.log(JSON.stringify({ event: "auth.throttled", path: ctx.path }));
+              const retryAfterS = Math.ceil(verdict.retryAfterMs / 1000);
+              // retryAfterS repeats Retry-After in the body, where the sign-in
+              // page can read it ("locked, try again in N min"; lib/sign-in-errors.ts).
               throw new APIError(
                 "TOO_MANY_REQUESTS",
                 {
                   message: "Too many attempts. Please try again later.",
-                  code: "TOO_MANY_ATTEMPTS",
+                  code: TOO_MANY_ATTEMPTS,
+                  retryAfterS,
                 },
-                { "Retry-After": String(Math.ceil(verdict.retryAfterMs / 1000)) },
+                { "Retry-After": String(retryAfterS) },
               );
             }
           }),
@@ -137,13 +149,45 @@ export function securityPlugin(env: SecurityPluginEnv): BetterAuthPlugin {
             try {
               cf = env.getCf?.();
             } catch {}
-            const mail = loginNoticeMail(mailLocale(ctx), {
-              when: new Date(),
-              location: approximateLocation(cf, ctx.headers),
-              userAgent,
-            });
-            const send = sendEmail({ to: user.email, ...mail })
-              .then(({ id }) => console.log(JSON.stringify({ event: "login.notice.sent", id })))
+            // The account's language, not this browser's: whoever signs in
+            // here may not be the owner of the account.
+            // Through the template store (docs/mail-templates.md); a broken
+            // edit falls back to the built-in. Never throws: English at worst.
+            const tdb = db as unknown as TemplateDb;
+            const locale = await recipientMailLocale(tdb, { userId: user.id });
+            const { subject, text, html, log } = await composeMail(
+              tdb,
+              "login-notice",
+              locale,
+              loginNoticeValues(locale, {
+                when: new Date(),
+                location: approximateLocation(cf, ctx.headers, locale),
+                userAgent,
+                // No account time zone is stored yet: the zone of this
+                // sign-in, else UTC (labelled). lib/security/login-notice.ts.
+                eventTimeZone: typeof cf?.timezone === "string" ? cf.timezone : null,
+              }),
+            );
+            // Through the send log (lib/mail-log), on this same D1.
+            const send = withMailLog(
+              () => db as unknown as MailLogDb,
+              sendEmail,
+            )({
+              to: user.email,
+              subject,
+              text,
+              html,
+              log: { ...log, userId: user.id },
+            })
+              .then(({ id, suppressed }) =>
+                console.log(
+                  JSON.stringify(
+                    suppressed
+                      ? { event: "login.notice.suppressed", pref: suppressed }
+                      : { event: "login.notice.sent", id },
+                  ),
+                ),
+              )
               .catch((e) =>
                 console.error(
                   JSON.stringify({ event: "login.notice.failed", error: String(e).slice(0, 300) }),

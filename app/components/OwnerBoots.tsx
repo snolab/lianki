@@ -1,20 +1,103 @@
 import { ServiceWorkerRegistration } from "./ServiceWorkerRegistration";
 import { NewVersionNotice } from "./NewVersionNotice";
-import { DebugEval, type PartnerStrings } from "./DebugEval";
+import type { PartnerStrings } from "./DebugEval";
+import { DebugEvalLazy } from "./DebugEvalLazy";
 import { LeaveGuard } from "./LeaveGuard";
+import { NoCreditsNotice, type NoCreditsStrings } from "./NoCreditsNotice";
+import type { BoxConfig } from "@/lib/box-oauth/client";
+import type { RecheckConf } from "@lianki/debug-chat/whisper-recheck";
 
 /**
  * What every page but the partner frame mounts: the service worker, the
- * version notice, the unsaved-changes guard (LeaveGuard), and DebugEval (the owner's debug socket, pairing / Allow
+ * version notice, the unsaved-changes guard (LeaveGuard), the not-enough-credits notice, and DebugEval (the owner's debug socket, pairing / Allow
  * UI, remote eval, hot islands). Never on /embed/partner.
  */
-export function OwnerBoots({ strings, leave }: { strings: PartnerStrings; leave: string }) {
+export function OwnerBoots({
+  strings,
+  leave,
+  credits,
+  open = false,
+  dev = false,
+  etaBar = false,
+  chatFull = false,
+  liHub = false,
+  lexicon,
+  cloudVoices,
+  talkOver = false,
+  polishReadback,
+  foldOthers = true,
+  whisperRecheck,
+  pttMaxCaptureMs,
+  mergeReopenSec,
+  box = null,
+  autoUpdate = false,
+  account = null,
+  cacheLines = 0,
+}: {
+  /** The signed-in account's id (null: a guest): keys the chat's device copy (lib/chat-cache.ts). */
+  account?: string | null;
+  /** Config `chat.cacheLines`: the chat's last lines kept on the device; 0 = none. */
+  cacheLines?: number;
+  /** Flag `voice.talk-over` + dev: with echo cancellation off, Li's read-aloud does not hold the mic. */
+  talkOver?: boolean;
+  /** Flag `voice.polish-readback` + dev: his polished voice lines read back in his cloned voice. */
+  polishReadback?: { on: boolean; timeoutMs?: number };
+  /** Flag `voice.fold-others`: fold utterances recognized as another voice into a compact line by default. */
+  foldOthers?: boolean;
+  /** Flag `stt.whisper-recheck` + dev: his Mac's Whisper re-reads each run (whisper-recheck.ts). */
+  whisperRecheck?: RecheckConf;
+  /** Config voice.pttMaxCaptureMs: bounded held-audio memory. */
+  pttMaxCaptureMs?: number;
+  /** Config stt.mergeReopenSec: a posted voice line takes the speech that follows. */
+  mergeReopenSec?: number;
+  /** Flag `app.auto-update`: a new version applies itself on a clean page (lib/auto-update.ts). */
+  autoUpdate?: boolean;
+  /** Provider voices on (flag voice.cloud-voices + dev) and the language → voice map. */
+  cloudVoices?: { on: boolean; map: Record<string, string> };
+  /** The read-aloud pronunciation table (config `voice.lexicon`); none: its default. */
+  lexicon?: unknown;
+  /** On a box (docs/box-oauth.md): its sign-in config, so the chat uses lianki.com's hub. */
+  box?: BoxConfig | null;
+  strings: PartnerStrings;
+  leave: string;
+  /** The not-enough-credits notice's words (credits-needed.content.ts); none: not shown. */
+  credits?: NoCreditsStrings;
+  /** The Learning Partner for every signed-in user (partner.ai-reply on; docs/partner-ai.md). */
+  open?: boolean;
+  /** The viewer holds `dev` (lib/permissions.ts): the chat's developer parts are allowed. */
+  dev?: boolean;
+  /** Flag chat.eta-bar: the owner's ETA bar in the chat (lib/eta-ping.ts). */
+  etaBar?: boolean;
+  /** The chat's full screen for every chat user (partner.fullscreen on); off, the owner only. */
+  chatFull?: boolean;
+  /** Flag `voice.li-hub`: Li's sound hub observes the owner's pages (docs/li-sound-hub.md). */
+  liHub?: boolean;
+}) {
   return (
     <>
       <ServiceWorkerRegistration />
       <LeaveGuard message={leave} />
-      <NewVersionNotice />
-      <DebugEval strings={strings} />
+      {credits ? <NoCreditsNotice strings={credits} /> : null}
+      <NewVersionNotice autoUpdate={autoUpdate} />
+      <DebugEvalLazy
+        strings={strings}
+        partnerOpen={open}
+        dev={dev}
+        fullScreen={chatFull}
+        etaBar={etaBar}
+        liHub={liHub}
+        lexicon={lexicon}
+        cloudVoices={cloudVoices}
+        talkOver={talkOver}
+        polishReadback={polishReadback}
+        foldOthers={foldOthers}
+        whisperRecheck={whisperRecheck}
+        pttMaxCaptureMs={pttMaxCaptureMs}
+        mergeReopenSec={mergeReopenSec}
+        box={box}
+        account={account}
+        cacheLines={cacheLines}
+      />
     </>
   );
 }

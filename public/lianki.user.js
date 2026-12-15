@@ -10,7 +10,9 @@
 // @grant       GM_getValue
 // @grant       GM_deleteValue
 // @grant       GM_info
-// @version     2.24.25
+// @grant       unsafeWindow
+// @grant       GM_registerMenuCommand
+// @version     2.24.38
 // @author      lianki.com
 // @description LiCards by Lianki: turn any web page into a spaced-repetition card and review it right on the page (Alt+F). Offline-first with IndexedDB sync. Press , or . (or media keys) to control video speed with difficulty markers.
 // @description:zh    链卡（Lianki）：把任意网页变成间隔重复卡片，直接在网页上复习（Alt+F）。离线优先，IndexedDB 同步。按 , 或 .（或媒体键）调节视频速度，并标记难度。
@@ -1556,6 +1558,67 @@
     return out;
   }
 
+  // packages/core/src/reviewFocus.ts
+  var FOCUS_INBOX_KEY = "lk:focus-inbox";
+  var DEFAULT_FOCUS_HOURS = 4;
+  function parseFocus(raw, now = Date.now()) {
+    if (!raw) return null;
+    try {
+      const v = JSON.parse(raw);
+      const query = typeof v?.query === "string" ? v.query.trim().slice(0, MAX_FOCUS_QUERY) : "";
+      if (!query) return null;
+      const until = typeof v.until === "number" && Number.isFinite(v.until) ? v.until : null;
+      if (until !== null && until <= now) return null;
+      return { query, until };
+    } catch {
+      return null;
+    }
+  }
+  function serializeFocus(focus) {
+    return JSON.stringify({ query: focus.query, until: focus.until });
+  }
+  function makeFocus(query, hours = DEFAULT_FOCUS_HOURS, now = Date.now()) {
+    const q = query.trim();
+    if (!q) return null;
+    return { query: q, until: hours === null ? null : now + hours * 3600000 };
+  }
+  function focusMatches(focus, card) {
+    if (!focus) return true;
+    const hay = `${card.url ?? ""} ${card.title ?? ""}`.toLowerCase();
+    return focus.query
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean)
+      .every((term) => hay.includes(term));
+  }
+  var MAX_FOCUS_QUERY = 200;
+  var EN_FOCUS_WORDS = {
+    off: "off",
+    untilCleared: "until cleared",
+    minsLeft: "{n}m left",
+    hoursLeft: "{n}h left",
+  };
+  function describeFocus(focus, now = Date.now(), words = EN_FOCUS_WORDS) {
+    if (!focus) return words.off;
+    if (focus.until === null) return `${focus.query} · ${words.untilCleared}`;
+    const mins = Math.max(0, Math.round((focus.until - now) / 60000));
+    const n = (w, v) => w.replace("{n}", String(v));
+    if (mins < 60) return `${focus.query} · ${n(words.minsLeft, mins)}`;
+    return `${focus.query} · ${n(words.hoursLeft, Math.round(mins / 60))}`;
+  }
+  function parseFocusInbox(raw, now = Date.now()) {
+    if (!raw) return null;
+    try {
+      const v = JSON.parse(raw);
+      if (!v || typeof v !== "object" || !("focus" in v)) return null;
+      if (v.focus === null) return { focus: null };
+      const focus = parseFocus(JSON.stringify(v.focus), now);
+      return focus ? { focus } : null;
+    } catch {
+      return null;
+    }
+  }
+
   // packages/core/src/difficulty.ts
   var RATE_FLOOR = 0.5;
   var RATE_CEIL = 2;
@@ -1654,6 +1717,1873 @@
     return dueMs > w.lo && dueMs < w.hi;
   }
 
+  // packages/core/src/titleClean.ts
+  var TITLE_PATTERN_MAX = 48;
+  var TITLE_HOST_MAX = 40;
+  var TITLE_RULES_ADD_MAX = 10;
+  var TITLE_RULES_OFF_MAX = 64;
+  var WINDOW = 512;
+  var ANY_MAX = 64;
+  var ANY_PER_PATTERN = 3;
+  var PASSES = 3;
+  var RULES_MAX = 128;
+  var on = (host, ...patterns) => patterns.map((pattern) => ({ host, pattern }));
+  var COUNTING_SITES = [
+    "youtube.com",
+    "instagram.com",
+    "linkedin.com",
+    "reddit.com",
+    "discord.com",
+    "quora.com",
+    "twitch.tv",
+    "tiktok.com",
+    "pinterest.com",
+    "threads.net",
+    "web.whatsapp.com",
+    "web.telegram.org",
+  ];
+  var DEFAULT_TITLE_RULES = [
+    ...on(
+      "",
+      "(9+)",
+      "(99+)",
+      "(999+)",
+      "(## new)",
+      "(## unread)",
+      "(## message)",
+      "(## messages)",
+      "(## new message)",
+      "(## new messages)",
+      "(## notification)",
+      "(## notifications)",
+      "(## 条消息)",
+      "(## 条新消息)",
+      "(## 条未读)",
+      "(## 条通知)",
+      "(## 条私信)",
+      "(## 封私信)",
+      "(## 件の通知)",
+      "(## 件の新着)",
+      "(## 개의 알림)",
+    ),
+    ...on("zhihu.com", "(##*条消息)", "(##*封私信)"),
+    ...COUNTING_SITES.flatMap((host) => on(host, "(#)")),
+    ...on("facebook.com", "(#)", "(#+)"),
+    ...on("x.com", "(#)", "(#+)"),
+    ...on("twitter.com", "(#)", "(#+)"),
+  ];
+  function titleRuleId(rule) {
+    const s = `${rule.host}|${rule.pattern}`;
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(16).padStart(8, "0");
+  }
+  var isSpace = (c) =>
+    c === 32 || (c >= 9 && c <= 13) || c === 160 || c === 12288 || c === 8203 || c === 65279;
+  var isDigit = (c) => c >= 48 && c <= 57;
+  function fold(s) {
+    let out = "";
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c >= 65281 && c <= 65374) {
+        const ascii = String.fromCharCode(c - 65248).toLowerCase();
+        out += ascii;
+      } else if (c === 12304 || c === 12308) out += "[";
+      else if (c === 12305 || c === 12309) out += "]";
+      else {
+        const ch = s[i];
+        const lower = ch.toLowerCase();
+        out += lower.length === 1 ? lower : ch;
+      }
+    }
+    return out;
+  }
+  function compile(pattern) {
+    if (typeof pattern !== "string" || pattern.length > TITLE_PATTERN_MAX) return null;
+    if (/:\/\/|^\/\/|\.ts\.net|localhost|127\.0\.0\.1/i.test(pattern)) return null;
+    const tokens = [];
+    let lit = "";
+    const flush = () => {
+      if (lit) tokens.push({ k: "lit", s: fold(lit) });
+      lit = "";
+    };
+    for (let i = 0; i < pattern.length; i++) {
+      const ch = pattern[i];
+      if (ch === "\\") {
+        i++;
+        if (i >= pattern.length) return null;
+        lit += pattern[i];
+      } else if (ch === "#") {
+        flush();
+        if (pattern[i + 1] === "#") {
+          i++;
+          tokens.push({ k: "num", max: 4, plus: true });
+        } else tokens.push({ k: "num", max: 2, plus: false });
+      } else if (ch === "*") {
+        flush();
+        tokens.push({ k: "any" });
+      } else if (isSpace(pattern.charCodeAt(i))) {
+        flush();
+        tokens.push({ k: "space" });
+      } else lit += ch;
+    }
+    flush();
+    while (tokens[0]?.k === "space") tokens.shift();
+    while (tokens[tokens.length - 1]?.k === "space") tokens.pop();
+    if (!tokens.length || tokens[0].k === "any") return null;
+    if (tokens.filter((t) => t.k === "any").length > ANY_PER_PATTERN) return null;
+    const out = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const t = tokens[i];
+      out.push(t);
+      if (t.k !== "any") continue;
+      while (tokens[i + 1]?.k === "space") i++;
+      if (tokens[i + 1]?.k !== "lit") return null;
+    }
+    return out;
+  }
+  var isTitlePattern = (pattern) => compile(pattern) !== null;
+  function titleHostOf(input) {
+    if (typeof input !== "string") return null;
+    const raw = input.trim().toLowerCase();
+    if (!raw) return null;
+    let host;
+    try {
+      host = new URL(raw.includes("://") ? raw : `https://${raw}`).hostname;
+    } catch {
+      return null;
+    }
+    host = host.replace(/^www\./, "");
+    if (host.length > TITLE_HOST_MAX) return null;
+    if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host)) return null;
+    if (/\.ts\.net$|\.local$|\.internal$|\.\d+$/.test(host)) return null;
+    return host;
+  }
+  var isTitleHost = (host) =>
+    host === "" || (typeof host === "string" && titleHostOf(host) === host);
+  function matchAt(tokens, text, from) {
+    let i = from;
+    for (let n = 0; n < tokens.length; n++) {
+      const t = tokens[n];
+      if (t.k === "lit") {
+        if (!text.startsWith(t.s, i)) return -1;
+        i += t.s.length;
+      } else if (t.k === "space") {
+        while (i < text.length && isSpace(text.charCodeAt(i))) i++;
+      } else if (t.k === "num") {
+        const start = i;
+        while (i < text.length && isDigit(text.charCodeAt(i))) {
+          i++;
+          if (i - start > t.max) return -1;
+        }
+        if (i === start) return -1;
+        if (t.plus && text[i] === "+") i++;
+      } else {
+        const next = tokens[n + 1].s;
+        const limit = Math.min(i + ANY_MAX, text.length);
+        let found = -1;
+        for (let j = i; j <= limit; j++) {
+          if (text.startsWith(next, j)) {
+            found = j;
+            break;
+          }
+          const c = text[j];
+          if (
+            c === ")" ||
+            c === "]" ||
+            c ===
+              `
+`
+          )
+            return -1;
+        }
+        if (found < 0) return -1;
+        i = found;
+      }
+    }
+    return i;
+  }
+  var compiledOf = new WeakMap();
+  function compileRules(rules) {
+    let c = compiledOf.get(rules);
+    if (c) return c;
+    c = [];
+    for (const r of rules.slice(0, RULES_MAX)) {
+      const tokens = compile(r?.pattern);
+      if (tokens) c.push({ host: typeof r.host === "string" ? r.host : "", tokens });
+    }
+    compiledOf.set(rules, c);
+    return c;
+  }
+  function hostFromUrl(url) {
+    if (!url) return "";
+    try {
+      return new URL(url).hostname.toLowerCase();
+    } catch {
+      return "";
+    }
+  }
+  var onHost = (ruleHost, host) =>
+    ruleHost === "" || host === ruleHost || host.endsWith(`.${ruleHost}`);
+  var hasWords = (s) => /[\p{L}\p{N}]/u.test(s);
+  function cleanTitle(title, opts = {}) {
+    if (typeof title !== "string" || !title) return title;
+    const rules = opts.rules ?? DEFAULT_TITLE_RULES;
+    const host = hostFromUrl(opts.url);
+    const usable = compileRules(rules).filter((r) => onHost(r.host, host));
+    if (!usable.length) return title;
+    const text = fold(title.slice(0, WINDOW));
+    const skipSpace = (i) => {
+      while (i < text.length && isSpace(text.charCodeAt(i))) i++;
+      return i;
+    };
+    let at = skipSpace(0);
+    let cut = -1;
+    for (let pass = 0; pass < PASSES; pass++) {
+      let end = -1;
+      for (const r of usable) {
+        end = matchAt(r.tokens, text, at);
+        if (end >= 0) break;
+      }
+      if (end < 0) break;
+      at = skipSpace(end);
+      cut = at;
+    }
+    if (cut < 0) return title;
+    const rest = title.slice(cut);
+    return hasWords(rest) ? rest : title;
+  }
+  var BARE_COUNT = compile("(##)");
+  function parseTitleRulesPref(v) {
+    const o = v && typeof v === "object" ? v : {};
+    const off = (Array.isArray(o.off) ? o.off : [])
+      .filter((id) => typeof id === "string" && /^[0-9a-f]{8}$/.test(id))
+      .slice(0, TITLE_RULES_OFF_MAX);
+    const add = (Array.isArray(o.add) ? o.add : [])
+      .filter((r) => !!r && isTitleHost(r.host) && isTitlePattern(r.pattern))
+      .slice(0, TITLE_RULES_ADD_MAX)
+      .map((r) => ({ host: r.host, pattern: r.pattern }));
+    return { off, add };
+  }
+  var activeOf = new WeakMap();
+  function activeTitleRules(pref) {
+    if (!pref || typeof pref !== "object") return DEFAULT_TITLE_RULES;
+    const memo = activeOf.get(pref);
+    if (memo) return memo;
+    const { off, add } = parseTitleRulesPref(pref);
+    const rules =
+      !off.length && !add.length
+        ? DEFAULT_TITLE_RULES
+        : [...DEFAULT_TITLE_RULES.filter((r) => !off.includes(titleRuleId(r))), ...add];
+    activeOf.set(pref, rules);
+    return rules;
+  }
+
+  // lib/read/gdoc-tail.ts
+  var OP = /\{"ty":"is","ibi":(\d+),"s":"((?:[^"\\]|\\.)*)"\}|\{"ty":"ds","si":(\d+),"ei":(\d+)\}/g;
+  function parseBindOps(chunk) {
+    const ops = [];
+    let consumed = 0;
+    for (const m of chunk.matchAll(OP)) {
+      consumed = (m.index ?? 0) + m[0].length;
+      if (m[1] === undefined) {
+        ops.push({ si: Number(m[3]), ei: Number(m[4]) });
+        continue;
+      }
+      try {
+        ops.push({ i: Number(m[1]), s: JSON.parse(`"${m[2]}"`) });
+      } catch {}
+    }
+    return { ops, consumed };
+  }
+
+  // src/pill-chat-strings.ts
+  var PILL_CHAT_LOCALES = [
+    "en",
+    "zh",
+    "hi",
+    "es",
+    "fr",
+    "ar",
+    "bn",
+    "pt",
+    "ru",
+    "ur",
+    "id",
+    "de",
+    "ja",
+    "sw",
+    "mr",
+    "ko",
+  ];
+  var PILL_CHAT_STRINGS = {
+    en: {
+      liTitle: "Chat with Li",
+      promptTitle: "Allow Li chat on {host}?",
+      promptBody:
+        "Li runs in its own window from lianki.com. This site cannot read what you type there. Li does not see this page unless you share something.",
+      promptWarn: "Li can make mistakes. Do not paste passwords or private data from this page.",
+      allowOnce: "Allow once",
+      allowAlways: "Always on this site",
+      neverHere: "Never on this site",
+      notNow: "Not now",
+      sitesTitle: "Li chat: sites",
+      sitesMenu: "Li chat: sites…",
+      sitesEmpty: "No sites yet.",
+      sitesAllowed: "Allowed",
+      sitesNever: "Never",
+      forget: "Forget",
+      close: "Close",
+      blocked: "This site blocks Li's private window, so Li cannot open here.",
+      openLianki: "Chat on lianki.com",
+    },
+    zh: {
+      liTitle: "和 Li 聊天",
+      promptTitle: "允许在 {host} 上使用 Li 聊天吗？",
+      promptBody:
+        "Li 在来自 lianki.com 的独立窗口里运行。这个网站读不到你在里面输入的内容。除非你主动分享，Li 也看不到这个页面。",
+      promptWarn: "Li 可能会出错。不要把这个页面上的密码或私人信息粘贴进来。",
+      allowOnce: "仅这一次",
+      allowAlways: "在此网站总是允许",
+      neverHere: "在此网站永不允许",
+      notNow: "暂不",
+      sitesTitle: "Li 聊天：网站",
+      sitesMenu: "Li 聊天：网站…",
+      sitesEmpty: "还没有任何网站。",
+      sitesAllowed: "已允许",
+      sitesNever: "永不",
+      forget: "移除",
+      close: "关闭",
+      blocked: "这个网站阻止了 Li 的独立窗口，Li 无法在这里打开。",
+      openLianki: "去 lianki.com 聊天",
+    },
+    hi: {
+      liTitle: "Li से चैट करें",
+      promptTitle: "{host} पर Li चैट की अनुमति दें?",
+      promptBody:
+        "Li, lianki.com की अपनी अलग विंडो में चलता है। यह साइट वहाँ आपके द्वारा लिखी गई बातें नहीं पढ़ सकती। जब तक आप कुछ साझा न करें, Li यह पेज नहीं देखता।",
+      promptWarn: "Li से गलतियाँ हो सकती हैं। इस पेज से पासवर्ड या निजी जानकारी यहाँ पेस्ट न करें।",
+      allowOnce: "एक बार अनुमति दें",
+      allowAlways: "इस साइट पर हमेशा",
+      neverHere: "इस साइट पर कभी नहीं",
+      notNow: "अभी नहीं",
+      sitesTitle: "Li चैट: साइटें",
+      sitesMenu: "Li चैट: साइटें…",
+      sitesEmpty: "अभी कोई साइट नहीं।",
+      sitesAllowed: "अनुमति है",
+      sitesNever: "कभी नहीं",
+      forget: "हटाएँ",
+      close: "बंद करें",
+      blocked: "यह साइट Li की निजी विंडो को रोकती है, इसलिए Li यहाँ नहीं खुल सकता।",
+      openLianki: "lianki.com पर चैट करें",
+    },
+    es: {
+      liTitle: "Chatear con Li",
+      promptTitle: "¿Permitir el chat de Li en {host}?",
+      promptBody:
+        "Li funciona en su propia ventana de lianki.com. Este sitio no puede leer lo que escribes ahí. Li no ve esta página a menos que compartas algo.",
+      promptWarn: "Li puede equivocarse. No pegues contraseñas ni datos privados de esta página.",
+      allowOnce: "Permitir una vez",
+      allowAlways: "Siempre en este sitio",
+      neverHere: "Nunca en este sitio",
+      notNow: "Ahora no",
+      sitesTitle: "Chat de Li: sitios",
+      sitesMenu: "Chat de Li: sitios…",
+      sitesEmpty: "Todavía no hay sitios.",
+      sitesAllowed: "Permitido",
+      sitesNever: "Nunca",
+      forget: "Olvidar",
+      close: "Cerrar",
+      blocked: "Este sitio bloquea la ventana privada de Li, así que Li no puede abrirse aquí.",
+      openLianki: "Chatear en lianki.com",
+    },
+    fr: {
+      liTitle: "Discuter avec Li",
+      promptTitle: "Autoriser le chat Li sur {host} ?",
+      promptBody:
+        "Li fonctionne dans sa propre fenêtre servie par lianki.com. Ce site ne peut pas lire ce que vous y tapez. Li ne voit pas cette page, sauf si vous partagez quelque chose.",
+      promptWarn:
+        "Li peut se tromper. Ne collez pas de mots de passe ni de données privées de cette page.",
+      allowOnce: "Autoriser une fois",
+      allowAlways: "Toujours sur ce site",
+      neverHere: "Jamais sur ce site",
+      notNow: "Pas maintenant",
+      sitesTitle: "Chat Li : sites",
+      sitesMenu: "Chat Li : sites…",
+      sitesEmpty: "Aucun site pour l’instant.",
+      sitesAllowed: "Autorisé",
+      sitesNever: "Jamais",
+      forget: "Oublier",
+      close: "Fermer",
+      blocked: "Ce site bloque la fenêtre privée de Li : Li ne peut pas s’ouvrir ici.",
+      openLianki: "Discuter sur lianki.com",
+    },
+    ar: {
+      liTitle: "الدردشة مع Li",
+      promptTitle: "هل تسمح بدردشة Li على {host}؟",
+      promptBody:
+        "يعمل Li في نافذته الخاصة من lianki.com. لا يستطيع هذا الموقع قراءة ما تكتبه هناك. ولا يرى Li هذه الصفحة إلا إذا شاركت شيئًا منها.",
+      promptWarn: "قد يخطئ Li. لا تلصق كلمات مرور أو بيانات خاصة من هذه الصفحة.",
+      allowOnce: "السماح مرة واحدة",
+      allowAlways: "دائمًا على هذا الموقع",
+      neverHere: "أبدًا على هذا الموقع",
+      notNow: "ليس الآن",
+      sitesTitle: "دردشة Li: المواقع",
+      sitesMenu: "دردشة Li: المواقع…",
+      sitesEmpty: "لا توجد مواقع بعد.",
+      sitesAllowed: "مسموح",
+      sitesNever: "أبدًا",
+      forget: "إزالة",
+      close: "إغلاق",
+      blocked: "يحظر هذا الموقع نافذة Li الخاصة، لذا لا يمكن فتح Li هنا.",
+      openLianki: "الدردشة على lianki.com",
+    },
+    bn: {
+      liTitle: "Li-এর সঙ্গে চ্যাট করুন",
+      promptTitle: "{host}-এ Li চ্যাটের অনুমতি দেবেন?",
+      promptBody:
+        "Li চলে lianki.com-এর নিজস্ব আলাদা উইন্ডোতে। আপনি সেখানে যা লেখেন, এই সাইট তা পড়তে পারে না। আপনি কিছু শেয়ার না করলে Li এই পেজ দেখে না।",
+      promptWarn: "Li ভুল করতে পারে। এই পেজ থেকে পাসওয়ার্ড বা ব্যক্তিগত তথ্য এখানে পেস্ট করবেন না।",
+      allowOnce: "একবার অনুমতি দিন",
+      allowAlways: "এই সাইটে সবসময়",
+      neverHere: "এই সাইটে কখনো না",
+      notNow: "এখন না",
+      sitesTitle: "Li চ্যাট: সাইট",
+      sitesMenu: "Li চ্যাট: সাইট…",
+      sitesEmpty: "এখনো কোনো সাইট নেই।",
+      sitesAllowed: "অনুমতি আছে",
+      sitesNever: "কখনো না",
+      forget: "সরান",
+      close: "বন্ধ করুন",
+      blocked: "এই সাইট Li-এর ব্যক্তিগত উইন্ডো আটকে দেয়, তাই Li এখানে খোলা যায় না।",
+      openLianki: "lianki.com-এ চ্যাট করুন",
+    },
+    pt: {
+      liTitle: "Conversar com Li",
+      promptTitle: "Permitir o chat do Li em {host}?",
+      promptBody:
+        "O Li funciona em sua própria janela do lianki.com. Este site não consegue ler o que você digita lá. O Li não vê esta página, a menos que você compartilhe algo.",
+      promptWarn: "O Li pode errar. Não cole senhas nem dados privados desta página.",
+      allowOnce: "Permitir uma vez",
+      allowAlways: "Sempre neste site",
+      neverHere: "Nunca neste site",
+      notNow: "Agora não",
+      sitesTitle: "Chat do Li: sites",
+      sitesMenu: "Chat do Li: sites…",
+      sitesEmpty: "Nenhum site ainda.",
+      sitesAllowed: "Permitido",
+      sitesNever: "Nunca",
+      forget: "Esquecer",
+      close: "Fechar",
+      blocked: "Este site bloqueia a janela privada do Li, então o Li não pode abrir aqui.",
+      openLianki: "Conversar no lianki.com",
+    },
+    ru: {
+      liTitle: "Чат с Li",
+      promptTitle: "Разрешить чат Li на {host}?",
+      promptBody:
+        "Li работает в собственном окне с lianki.com. Этот сайт не может прочитать то, что вы там вводите. Li не видит эту страницу, если вы сами чем-то не поделитесь.",
+      promptWarn: "Li может ошибаться. Не вставляйте пароли и личные данные с этой страницы.",
+      allowOnce: "Разрешить один раз",
+      allowAlways: "Всегда на этом сайте",
+      neverHere: "Никогда на этом сайте",
+      notNow: "Не сейчас",
+      sitesTitle: "Чат Li: сайты",
+      sitesMenu: "Чат Li: сайты…",
+      sitesEmpty: "Пока нет сайтов.",
+      sitesAllowed: "Разрешено",
+      sitesNever: "Никогда",
+      forget: "Забыть",
+      close: "Закрыть",
+      blocked: "Этот сайт блокирует отдельное окно Li, поэтому Li здесь не откроется.",
+      openLianki: "Общаться на lianki.com",
+    },
+    ur: {
+      liTitle: "Li سے چیٹ کریں",
+      promptTitle: "کیا {host} پر Li چیٹ کی اجازت دیں؟",
+      promptBody:
+        "Li، lianki.com کی اپنی الگ ونڈو میں چلتا ہے۔ یہ سائٹ وہ نہیں پڑھ سکتی جو آپ وہاں لکھتے ہیں۔ جب تک آپ کچھ شیئر نہ کریں، Li یہ صفحہ نہیں دیکھتا۔",
+      promptWarn: "Li غلطی کر سکتا ہے۔ اس صفحے سے پاس ورڈ یا نجی معلومات یہاں پیسٹ نہ کریں۔",
+      allowOnce: "ایک بار اجازت دیں",
+      allowAlways: "اس سائٹ پر ہمیشہ",
+      neverHere: "اس سائٹ پر کبھی نہیں",
+      notNow: "ابھی نہیں",
+      sitesTitle: "Li چیٹ: سائٹس",
+      sitesMenu: "Li چیٹ: سائٹس…",
+      sitesEmpty: "ابھی کوئی سائٹ نہیں۔",
+      sitesAllowed: "اجازت ہے",
+      sitesNever: "کبھی نہیں",
+      forget: "ہٹائیں",
+      close: "بند کریں",
+      blocked: "یہ سائٹ Li کی نجی ونڈو کو روکتی ہے، اس لیے Li یہاں نہیں کھل سکتا۔",
+      openLianki: "lianki.com پر چیٹ کریں",
+    },
+    id: {
+      liTitle: "Ngobrol dengan Li",
+      promptTitle: "Izinkan obrolan Li di {host}?",
+      promptBody:
+        "Li berjalan di jendelanya sendiri dari lianki.com. Situs ini tidak bisa membaca apa yang Anda ketik di sana. Li tidak melihat halaman ini kecuali Anda membagikan sesuatu.",
+      promptWarn: "Li bisa keliru. Jangan tempel kata sandi atau data pribadi dari halaman ini.",
+      allowOnce: "Izinkan sekali",
+      allowAlways: "Selalu di situs ini",
+      neverHere: "Jangan pernah di situs ini",
+      notNow: "Nanti saja",
+      sitesTitle: "Obrolan Li: situs",
+      sitesMenu: "Obrolan Li: situs…",
+      sitesEmpty: "Belum ada situs.",
+      sitesAllowed: "Diizinkan",
+      sitesNever: "Tidak pernah",
+      forget: "Lupakan",
+      close: "Tutup",
+      blocked: "Situs ini memblokir jendela pribadi Li, jadi Li tidak bisa dibuka di sini.",
+      openLianki: "Ngobrol di lianki.com",
+    },
+    de: {
+      liTitle: "Mit Li chatten",
+      promptTitle: "Li-Chat auf {host} erlauben?",
+      promptBody:
+        "Li läuft in einem eigenen Fenster von lianki.com. Diese Website kann nicht lesen, was du dort tippst. Li sieht diese Seite nicht, außer du teilst etwas.",
+      promptWarn:
+        "Li kann Fehler machen. Füge keine Passwörter oder privaten Daten von dieser Seite ein.",
+      allowOnce: "Einmal erlauben",
+      allowAlways: "Immer auf dieser Website",
+      neverHere: "Nie auf dieser Website",
+      notNow: "Jetzt nicht",
+      sitesTitle: "Li-Chat: Websites",
+      sitesMenu: "Li-Chat: Websites…",
+      sitesEmpty: "Noch keine Websites.",
+      sitesAllowed: "Erlaubt",
+      sitesNever: "Nie",
+      forget: "Vergessen",
+      close: "Schließen",
+      blocked:
+        "Diese Website blockiert das private Fenster von Li, daher kann Li hier nicht öffnen.",
+      openLianki: "Auf lianki.com chatten",
+    },
+    ja: {
+      liTitle: "Li とチャット",
+      promptTitle: "{host} で Li チャットを許可しますか？",
+      promptBody:
+        "Li は lianki.com の専用ウィンドウで動きます。このサイトは、そこで入力した内容を読めません。共有しない限り、Li もこのページを見ません。",
+      promptWarn:
+        "Li は間違えることがあります。このページのパスワードや個人情報は貼り付けないでください。",
+      allowOnce: "今回だけ許可",
+      allowAlways: "このサイトで常に許可",
+      neverHere: "このサイトでは許可しない",
+      notNow: "今はしない",
+      sitesTitle: "Li チャット：サイト",
+      sitesMenu: "Li チャット：サイト…",
+      sitesEmpty: "まだサイトはありません。",
+      sitesAllowed: "許可",
+      sitesNever: "許可しない",
+      forget: "削除",
+      close: "閉じる",
+      blocked: "このサイトは Li の専用ウィンドウをブロックしているため、ここでは Li を開けません。",
+      openLianki: "lianki.com でチャット",
+    },
+    sw: {
+      liTitle: "Ongea na Li",
+      promptTitle: "Ruhusu gumzo la Li kwenye {host}?",
+      promptBody:
+        "Li inaendeshwa kwenye dirisha lake kutoka lianki.com. Tovuti hii haiwezi kusoma unachoandika humo. Li haioni ukurasa huu isipokuwa ukishiriki kitu.",
+      promptWarn: "Li inaweza kukosea. Usibandike nenosiri au data binafsi kutoka ukurasa huu.",
+      allowOnce: "Ruhusu mara moja",
+      allowAlways: "Daima kwenye tovuti hii",
+      neverHere: "Kamwe kwenye tovuti hii",
+      notNow: "Si sasa",
+      sitesTitle: "Gumzo la Li: tovuti",
+      sitesMenu: "Gumzo la Li: tovuti…",
+      sitesEmpty: "Bado hakuna tovuti.",
+      sitesAllowed: "Imeruhusiwa",
+      sitesNever: "Kamwe",
+      forget: "Sahau",
+      close: "Funga",
+      blocked: "Tovuti hii inazuia dirisha binafsi la Li, kwa hiyo Li haiwezi kufunguka hapa.",
+      openLianki: "Ongea kwenye lianki.com",
+    },
+    mr: {
+      liTitle: "Li शी गप्पा मारा",
+      promptTitle: "{host} वर Li चॅटला परवानगी द्यायची?",
+      promptBody:
+        "Li हे lianki.com च्या स्वतःच्या वेगळ्या विंडोमध्ये चालते. तुम्ही तिथे काय टाइप करता ते ही साइट वाचू शकत नाही. तुम्ही काही शेअर केल्याशिवाय Li हे पेज पाहत नाही.",
+      promptWarn: "Li कडून चुका होऊ शकतात. या पेजवरील पासवर्ड किंवा खासगी माहिती इथे पेस्ट करू नका.",
+      allowOnce: "एकदाच परवानगी द्या",
+      allowAlways: "या साइटवर नेहमी",
+      neverHere: "या साइटवर कधीही नाही",
+      notNow: "आता नाही",
+      sitesTitle: "Li चॅट: साइट्स",
+      sitesMenu: "Li चॅट: साइट्स…",
+      sitesEmpty: "अजून कोणतीही साइट नाही.",
+      sitesAllowed: "परवानगी आहे",
+      sitesNever: "कधीही नाही",
+      forget: "काढा",
+      close: "बंद करा",
+      blocked: "ही साइट Li ची खासगी विंडो अडवते, त्यामुळे Li इथे उघडू शकत नाही.",
+      openLianki: "lianki.com वर चॅट करा",
+    },
+    ko: {
+      liTitle: "Li와 채팅",
+      promptTitle: "{host}에서 Li 채팅을 허용할까요?",
+      promptBody:
+        "Li는 lianki.com의 별도 창에서 실행됩니다. 이 사이트는 그 안에 입력한 내용을 읽을 수 없습니다. 직접 공유하지 않는 한 Li도 이 페이지를 보지 않습니다.",
+      promptWarn: "Li는 실수할 수 있습니다. 이 페이지의 비밀번호나 개인 정보를 붙여 넣지 마세요.",
+      allowOnce: "이번만 허용",
+      allowAlways: "이 사이트에서 항상 허용",
+      neverHere: "이 사이트에서 허용 안 함",
+      notNow: "나중에",
+      sitesTitle: "Li 채팅: 사이트",
+      sitesMenu: "Li 채팅: 사이트…",
+      sitesEmpty: "아직 사이트가 없습니다.",
+      sitesAllowed: "허용됨",
+      sitesNever: "허용 안 함",
+      forget: "삭제",
+      close: "닫기",
+      blocked: "이 사이트는 Li의 별도 창을 차단하므로 여기서는 Li를 열 수 없습니다.",
+      openLianki: "lianki.com에서 채팅",
+    },
+  };
+  function pillChatLang(lang = globalThis.navigator?.language) {
+    const base = String(lang ?? "")
+      .toLowerCase()
+      .split(/[-_]/)[0];
+    return PILL_CHAT_LOCALES.includes(base) ? base : "en";
+  }
+  var pillChatStrings = (lang) => PILL_CHAT_STRINGS[pillChatLang(lang)];
+
+  // src/userscript-strings.ts
+  var USERSCRIPT_STRINGS = {
+    en: {
+      again: "Again",
+      hard: "Hard",
+      good: "Good",
+      easy: "Easy",
+      open: "Open",
+      syncedCloud: "Synced to your Lianki account",
+      savedOffline: "Offline: saved in this browser, syncs later",
+      savedLocal: "Saved in this browser only: sign in to sync (it's free)",
+      due: "due: {n}",
+      slower: "Slower (,/v)",
+      faster: "Faster (./b)",
+      liCards: "LiCards (Alt+F)",
+      reviewCard: "Review this card (Alt+F)",
+      addCard: "Add to LiCards (Alt+F)",
+      adding: "Adding the card…",
+      errOffline: "You're offline. Please try again when you're back online.",
+      errSignIn: "Please sign in to Lianki.",
+      errServer: "Lianki's server is busy. Please try again in a moment.",
+      errOther: "Something went wrong. Please try again.",
+      signIn: "Sign in to Lianki",
+      copyError: "Copy error details",
+      copied: "Copied!",
+      delete: "Delete",
+      hints: "A/H=Again · S/J=Hard · W/K=Good · D/L=Easy · T/M=Delete · F=Focus · Esc=Close",
+      notes: "Notes…",
+      restore: "Restore it (R)",
+      restoreHint: "Restoring keeps its review history.",
+      reviewed: "Reviewed! Next: {due}",
+      deleted: "Deleted!",
+      loadingNext: "Loading the next card…",
+      opening: `Opening:
+{title}`,
+      skipped: `Skipped a page that didn't open:
+{url}`,
+      skippedNone: "Skipped a page that didn't open; nothing else is due.",
+      youDeleted: "You deleted this card.",
+      redirectConfirm: `This page moved from:
+{from}
+
+To:
+{to}
+
+Update the card to the new address?`,
+      offline: "Offline",
+      syncing: "Syncing…",
+      speedUnrated: "not rated yet · , slower · . faster",
+      heatOn: "Difficulty overlay on",
+      heatOff: "Difficulty overlay off",
+      gdocStart: "Stream to Lianki",
+      gdocStop: "Stop streaming",
+      gdocFailed: "Sync failed, retrying",
+      gdocOpen: "Open in Lianki",
+      focusApply: "Focus",
+      focusPlaceholder: "Only cards matching… (empty clears)",
+      focusActive: "focus: {focus} (press F to change)",
+      focusUntilCleared: "until cleared",
+      focusMinsLeft: "{n}m left",
+      focusHoursLeft: "{n}h left",
+    },
+    zh: {
+      again: "重来",
+      hard: "困难",
+      good: "良好",
+      easy: "简单",
+      open: "打开",
+      syncedCloud: "已同步到你的 Lianki 账户",
+      savedOffline: "离线：已保存在此浏览器中，稍后同步",
+      savedLocal: "仅保存在此浏览器中：登录即可同步（免费）",
+      due: "待复习：{n}",
+      slower: "减速（,/v）",
+      faster: "加速（./b）",
+      liCards: "链卡（Alt+F）",
+      reviewCard: "复习这张卡片（Alt+F）",
+      addCard: "加入链卡（Alt+F）",
+      adding: "正在添加卡片…",
+      errOffline: "当前没有网络。恢复联网后请重试。",
+      errSignIn: "请登录 Lianki。",
+      errServer: "Lianki 服务器繁忙，请稍后重试。",
+      errOther: "出了点问题，请重试。",
+      signIn: "登录 Lianki",
+      copyError: "复制错误详情",
+      copied: "已复制！",
+      delete: "删除",
+      hints: "A/H=重来 · S/J=困难 · W/K=良好 · D/L=简单 · T/M=删除 · F=聚焦 · Esc=关闭",
+      notes: "笔记…",
+      restore: "恢复（R）",
+      restoreHint: "恢复后会保留它的复习记录。",
+      reviewed: "已复习！下次：{due}",
+      deleted: "已删除！",
+      loadingNext: "正在加载下一张卡片…",
+      opening: `正在打开：
+{title}`,
+      skipped: `已跳过一个打不开的页面：
+{url}`,
+      skippedNone: "已跳过一个打不开的页面；没有其他要复习的了。",
+      youDeleted: "你已删除这张卡片。",
+      redirectConfirm: `这个页面已从：
+{from}
+
+移到：
+{to}
+
+把卡片更新为新地址吗？`,
+      offline: "离线",
+      syncing: "同步中…",
+      speedUnrated: "尚未标记 · , 减速 · . 加速",
+      heatOn: "难度标记已开启",
+      heatOff: "难度标记已关闭",
+      gdocStart: "同步到 Lianki",
+      gdocStop: "停止同步",
+      gdocFailed: "同步失败，重试中",
+      gdocOpen: "在 Lianki 中打开",
+      focusApply: "聚焦",
+      focusPlaceholder: "只看匹配的卡片…（留空则清除）",
+      focusActive: "聚焦：{focus}（按 F 更改）",
+      focusUntilCleared: "直到清除",
+      focusMinsLeft: "剩 {n} 分钟",
+      focusHoursLeft: "剩 {n} 小时",
+    },
+    hi: {
+      again: "फिर से",
+      hard: "कठिन",
+      good: "अच्छा",
+      easy: "आसान",
+      open: "खोलें",
+      syncedCloud: "आपके Lianki खाते में सिंक",
+      savedOffline: "ऑफ़लाइन: इस ब्राउज़र में सहेजा गया, बाद में सिंक होगा",
+      savedLocal: "केवल इस ब्राउज़र में सहेजा गया: सिंक करने के लिए साइन इन करें (मुफ़्त)",
+      due: "बाकी: {n}",
+      slower: "धीमा (,/v)",
+      faster: "तेज़ (./b)",
+      liCards: "LiCards (Alt+F)",
+      reviewCard: "यह कार्ड दोहराएँ (Alt+F)",
+      addCard: "LiCards में जोड़ें (Alt+F)",
+      adding: "कार्ड जोड़ा जा रहा है…",
+      errOffline: "आप ऑफ़लाइन हैं। ऑनलाइन होने पर फिर से कोशिश करें।",
+      errSignIn: "कृपया Lianki में साइन इन करें।",
+      errServer: "Lianki का सर्वर व्यस्त है। कृपया थोड़ी देर में फिर कोशिश करें।",
+      errOther: "कुछ गड़बड़ हुई। कृपया फिर से कोशिश करें।",
+      signIn: "Lianki में साइन इन करें",
+      copyError: "त्रुटि विवरण कॉपी करें",
+      copied: "कॉपी हो गया!",
+      delete: "हटाएँ",
+      hints: "A/H=फिर से · S/J=कठिन · W/K=अच्छा · D/L=आसान · T/M=हटाएँ · F=फ़ोकस · Esc=बंद करें",
+      notes: "नोट्स…",
+      restore: "वापस लाएँ (R)",
+      restoreHint: "वापस लाने पर इसका दोहराव इतिहास बना रहता है।",
+      reviewed: "दोहराया गया! अगली बार: {due}",
+      deleted: "हटा दिया!",
+      loadingNext: "अगला कार्ड लोड हो रहा है…",
+      opening: `खोला जा रहा है:
+{title}`,
+      skipped: `एक न खुलने वाला पेज छोड़ा गया:
+{url}`,
+      skippedNone: "एक न खुलने वाला पेज छोड़ा गया; और कुछ बाकी नहीं।",
+      youDeleted: "आपने यह कार्ड हटा दिया।",
+      redirectConfirm: `यह पेज यहाँ से:
+{from}
+
+यहाँ गया:
+{to}
+
+कार्ड को नए पते पर अपडेट करें?`,
+      offline: "ऑफ़लाइन",
+      syncing: "सिंक हो रहा है…",
+      speedUnrated: "अभी रेट नहीं · , धीमा · . तेज़",
+      heatOn: "कठिनाई ओवरले चालू",
+      heatOff: "कठिनाई ओवरले बंद",
+      gdocStart: "Lianki पर लाइव भेजें",
+      gdocStop: "लाइव भेजना बंद करें",
+      gdocFailed: "सिंक नहीं हुआ, फिर से कोशिश हो रही है",
+      gdocOpen: "Lianki में खोलें",
+      focusApply: "फ़ोकस",
+      focusPlaceholder: "केवल मेल खाते कार्ड… (खाली छोड़ें तो हट जाएगा)",
+      focusActive: "फ़ोकस: {focus} (बदलने के लिए F दबाएँ)",
+      focusUntilCleared: "हटाने तक",
+      focusMinsLeft: "{n} मिनट बाकी",
+      focusHoursLeft: "{n} घंटे बाकी",
+    },
+    es: {
+      again: "Otra vez",
+      hard: "Difícil",
+      good: "Bien",
+      easy: "Fácil",
+      open: "Abrir",
+      syncedCloud: "Sincronizado con tu cuenta de Lianki",
+      savedOffline: "Sin conexión: guardado en este navegador, se sincroniza después",
+      savedLocal: "Guardado solo en este navegador: inicia sesión para sincronizar (es gratis)",
+      due: "pendientes: {n}",
+      slower: "Más lento (,/v)",
+      faster: "Más rápido (./b)",
+      liCards: "LiCards (Alt+F)",
+      reviewCard: "Repasar esta tarjeta (Alt+F)",
+      addCard: "Añadir a LiCards (Alt+F)",
+      adding: "Añadiendo la tarjeta…",
+      errOffline: "No tienes conexión. Inténtalo de nuevo cuando vuelvas a estar en línea.",
+      errSignIn: "Inicia sesión en Lianki.",
+      errServer: "El servidor de Lianki está ocupado. Inténtalo de nuevo en un momento.",
+      errOther: "Algo salió mal. Inténtalo de nuevo.",
+      signIn: "Iniciar sesión en Lianki",
+      copyError: "Copiar detalles del error",
+      copied: "¡Copiado!",
+      delete: "Borrar",
+      hints:
+        "A/H=Otra vez · S/J=Difícil · W/K=Bien · D/L=Fácil · T/M=Borrar · F=Enfocar · Esc=Cerrar",
+      notes: "Notas…",
+      restore: "Restaurarla (R)",
+      restoreHint: "Al restaurarla se conserva su historial de repasos.",
+      reviewed: "¡Repasada! Próxima: {due}",
+      deleted: "¡Borrada!",
+      loadingNext: "Cargando la siguiente tarjeta…",
+      opening: `Abriendo:
+{title}`,
+      skipped: `Se omitió una página que no abrió:
+{url}`,
+      skippedNone: "Se omitió una página que no abrió; no hay nada más pendiente.",
+      youDeleted: "Borraste esta tarjeta.",
+      redirectConfirm: `Esta página se movió de:
+{from}
+
+A:
+{to}
+
+¿Actualizar la tarjeta a la nueva dirección?`,
+      offline: "Sin conexión",
+      syncing: "Sincronizando…",
+      speedUnrated: "sin valorar · , más lento · . más rápido",
+      heatOn: "Capa de dificultad activada",
+      heatOff: "Capa de dificultad desactivada",
+      gdocStart: "Enviar en directo a Lianki",
+      gdocStop: "Dejar de enviar",
+      gdocFailed: "No se pudo sincronizar; reintentando",
+      gdocOpen: "Abrir en Lianki",
+      focusApply: "Enfocar",
+      focusPlaceholder: "Solo tarjetas que contengan… (vacío lo quita)",
+      focusActive: "enfoque: {focus} (pulsa F para cambiar)",
+      focusUntilCleared: "hasta quitarlo",
+      focusMinsLeft: "quedan {n} min",
+      focusHoursLeft: "quedan {n} h",
+    },
+    fr: {
+      again: "À revoir",
+      hard: "Difficile",
+      good: "Correct",
+      easy: "Facile",
+      open: "Ouvrir",
+      syncedCloud: "Synchronisé avec votre compte Lianki",
+      savedOffline: "Hors ligne : enregistré dans ce navigateur, synchronisé plus tard",
+      savedLocal:
+        "Enregistré uniquement dans ce navigateur : connectez-vous pour synchroniser (c'est gratuit)",
+      due: "à réviser : {n}",
+      slower: "Plus lent (,/v)",
+      faster: "Plus rapide (./b)",
+      liCards: "LiCards (Alt+F)",
+      reviewCard: "Réviser cette carte (Alt+F)",
+      addCard: "Ajouter à LiCards (Alt+F)",
+      adding: "Ajout de la carte…",
+      errOffline: "Vous êtes hors ligne. Réessayez une fois reconnecté.",
+      errSignIn: "Connectez-vous à Lianki.",
+      errServer: "Le serveur de Lianki est occupé. Réessayez dans un instant.",
+      errOther: "Un problème est survenu. Réessayez.",
+      signIn: "Se connecter à Lianki",
+      copyError: "Copier les détails de l'erreur",
+      copied: "Copié !",
+      delete: "Supprimer",
+      hints:
+        "A/H=À revoir · S/J=Difficile · W/K=Correct · D/L=Facile · T/M=Supprimer · F=Cibler · Esc=Fermer",
+      notes: "Notes…",
+      restore: "La restaurer (R)",
+      restoreHint: "La restauration conserve son historique de révisions.",
+      reviewed: "Révisée ! Prochaine : {due}",
+      deleted: "Supprimée !",
+      loadingNext: "Chargement de la carte suivante…",
+      opening: `Ouverture :
+{title}`,
+      skipped: `Page ignorée car elle ne s'ouvrait pas :
+{url}`,
+      skippedNone: "Page ignorée car elle ne s'ouvrait pas ; rien d'autre à réviser.",
+      youDeleted: "Vous avez supprimé cette carte.",
+      redirectConfirm: `Cette page a été déplacée de :
+{from}
+
+Vers :
+{to}
+
+Mettre à jour la carte avec la nouvelle adresse ?`,
+      offline: "Hors ligne",
+      syncing: "Synchronisation…",
+      speedUnrated: "pas encore noté · , plus lent · . plus rapide",
+      heatOn: "Repères de difficulté activés",
+      heatOff: "Repères de difficulté désactivés",
+      gdocStart: "Diffuser vers Lianki",
+      gdocStop: "Arrêter la diffusion",
+      gdocFailed: "Échec de la synchro, nouvel essai",
+      gdocOpen: "Ouvrir dans Lianki",
+      focusApply: "Cibler",
+      focusPlaceholder: "Seulement les cartes contenant… (vide pour effacer)",
+      focusActive: "ciblage : {focus} (F pour changer)",
+      focusUntilCleared: "jusqu'à effacement",
+      focusMinsLeft: "encore {n} min",
+      focusHoursLeft: "encore {n} h",
+    },
+    ar: {
+      again: "مجددًا",
+      hard: "صعب",
+      good: "جيد",
+      easy: "سهل",
+      open: "فتح",
+      syncedCloud: "متزامن مع حسابك على Lianki",
+      savedOffline: "غير متصل: محفوظ في هذا المتصفح، وتتم المزامنة لاحقًا",
+      savedLocal: "محفوظ في هذا المتصفح فقط: سجّل الدخول للمزامنة (مجانًا)",
+      due: "المستحقة: {n}",
+      slower: "أبطأ (,/v)",
+      faster: "أسرع (./b)",
+      liCards: "LiCards (Alt+F)",
+      reviewCard: "راجع هذه البطاقة (Alt+F)",
+      addCard: "أضف إلى LiCards (Alt+F)",
+      adding: "جارٍ إضافة البطاقة…",
+      errOffline: "أنت غير متصل. حاول مجددًا عند عودة الاتصال.",
+      errSignIn: "يُرجى تسجيل الدخول إلى Lianki.",
+      errServer: "خادم Lianki مشغول. حاول مجددًا بعد قليل.",
+      errOther: "حدث خطأ ما. يُرجى المحاولة مجددًا.",
+      signIn: "تسجيل الدخول إلى Lianki",
+      copyError: "نسخ تفاصيل الخطأ",
+      copied: "تم النسخ!",
+      delete: "حذف",
+      hints: "A/H=مجددًا · S/J=صعب · W/K=جيد · D/L=سهل · T/M=حذف · F=تركيز · Esc=إغلاق",
+      notes: "ملاحظات…",
+      restore: "استعادتها (R)",
+      restoreHint: "الاستعادة تحتفظ بسجل مراجعاتها.",
+      reviewed: "تمت المراجعة! التالية: {due}",
+      deleted: "تم الحذف!",
+      loadingNext: "جارٍ تحميل البطاقة التالية…",
+      opening: `جارٍ الفتح:
+{title}`,
+      skipped: `تم تخطي صفحة لم تُفتح:
+{url}`,
+      skippedNone: "تم تخطي صفحة لم تُفتح؛ لا شيء آخر مستحق.",
+      youDeleted: "لقد حذفت هذه البطاقة.",
+      redirectConfirm: `انتقلت هذه الصفحة من:
+{from}
+
+إلى:
+{to}
+
+هل تريد تحديث البطاقة إلى العنوان الجديد؟`,
+      offline: "غير متصل",
+      syncing: "جارٍ المزامنة…",
+      speedUnrated: "لم يُقيَّم بعد · , أبطأ · . أسرع",
+      heatOn: "طبقة الصعوبة مفعّلة",
+      heatOff: "طبقة الصعوبة متوقفة",
+      gdocStart: "بثّ مباشر إلى Lianki",
+      gdocStop: "إيقاف البث",
+      gdocFailed: "تعذّرت المزامنة، تجري إعادة المحاولة",
+      gdocOpen: "فتح في Lianki",
+      focusApply: "تركيز",
+      focusPlaceholder: "البطاقات المطابقة فقط… (اتركه فارغًا للإلغاء)",
+      focusActive: "التركيز: {focus} (اضغط F للتغيير)",
+      focusUntilCleared: "حتى الإلغاء",
+      focusMinsLeft: "متبقٍ {n} د",
+      focusHoursLeft: "متبقٍ {n} س",
+    },
+    bn: {
+      again: "আবার",
+      hard: "কঠিন",
+      good: "ভালো",
+      easy: "সহজ",
+      open: "খুলুন",
+      syncedCloud: "আপনার Lianki অ্যাকাউন্টে সিঙ্ক হয়েছে",
+      savedOffline: "অফলাইন: এই ব্রাউজারে রাখা, পরে সিঙ্ক হবে",
+      savedLocal: "শুধু এই ব্রাউজারে রাখা: সিঙ্ক করতে সাইন ইন করুন (বিনামূল্যে)",
+      due: "বাকি: {n}",
+      slower: "ধীরে (,/v)",
+      faster: "দ্রুত (./b)",
+      liCards: "LiCards (Alt+F)",
+      reviewCard: "এই কার্ড পুনরালোচনা করুন (Alt+F)",
+      addCard: "LiCards-এ যোগ করুন (Alt+F)",
+      adding: "কার্ড যোগ হচ্ছে…",
+      errOffline: "আপনি অফলাইনে আছেন। অনলাইনে ফিরলে আবার চেষ্টা করুন।",
+      errSignIn: "অনুগ্রহ করে Lianki-তে সাইন ইন করুন।",
+      errServer: "Lianki-র সার্ভার ব্যস্ত। একটু পরে আবার চেষ্টা করুন।",
+      errOther: "কিছু সমস্যা হয়েছে। আবার চেষ্টা করুন।",
+      signIn: "Lianki-তে সাইন ইন করুন",
+      copyError: "ত্রুটির বিবরণ কপি করুন",
+      copied: "কপি হয়েছে!",
+      delete: "মুছুন",
+      hints: "A/H=আবার · S/J=কঠিন · W/K=ভালো · D/L=সহজ · T/M=মুছুন · F=ফোকাস · Esc=বন্ধ",
+      notes: "নোট…",
+      restore: "ফিরিয়ে আনুন (R)",
+      restoreHint: "ফিরিয়ে আনলে এর পুনরালোচনার ইতিহাস থাকে।",
+      reviewed: "পুনরালোচনা হয়েছে! পরের বার: {due}",
+      deleted: "মুছে ফেলা হয়েছে!",
+      loadingNext: "পরের কার্ড লোড হচ্ছে…",
+      opening: `খোলা হচ্ছে:
+{title}`,
+      skipped: `না খোলা একটি পেজ বাদ দেওয়া হয়েছে:
+{url}`,
+      skippedNone: "না খোলা একটি পেজ বাদ দেওয়া হয়েছে; আর কিছু বাকি নেই।",
+      youDeleted: "আপনি এই কার্ড মুছে ফেলেছেন।",
+      redirectConfirm: `এই পেজ সরেছে এখান থেকে:
+{from}
+
+এখানে:
+{to}
+
+কার্ডটি নতুন ঠিকানায় আপডেট করবেন?`,
+      offline: "অফলাইন",
+      syncing: "সিঙ্ক হচ্ছে…",
+      speedUnrated: "এখনো রেট করা হয়নি · , ধীরে · . দ্রুত",
+      heatOn: "কঠিনতা ওভারলে চালু",
+      heatOff: "কঠিনতা ওভারলে বন্ধ",
+      gdocStart: "Lianki-তে লাইভ পাঠান",
+      gdocStop: "লাইভ পাঠানো বন্ধ করুন",
+      gdocFailed: "সিঙ্ক হয়নি, আবার চেষ্টা চলছে",
+      gdocOpen: "Lianki-তে খুলুন",
+      focusApply: "ফোকাস",
+      focusPlaceholder: "শুধু মিলে যাওয়া কার্ড… (খালি রাখলে মুছে যাবে)",
+      focusActive: "ফোকাস: {focus} (বদলাতে F চাপুন)",
+      focusUntilCleared: "মুছে না ফেলা পর্যন্ত",
+      focusMinsLeft: "আর {n} মিনিট",
+      focusHoursLeft: "আর {n} ঘণ্টা",
+    },
+    pt: {
+      again: "De novo",
+      hard: "Difícil",
+      good: "Bom",
+      easy: "Fácil",
+      open: "Abrir",
+      syncedCloud: "Sincronizado com sua conta Lianki",
+      savedOffline: "Offline: salvo neste navegador, sincroniza depois",
+      savedLocal: "Salvo só neste navegador: entre para sincronizar (é grátis)",
+      due: "pendentes: {n}",
+      slower: "Mais devagar (,/v)",
+      faster: "Mais rápido (./b)",
+      liCards: "LiCards (Alt+F)",
+      reviewCard: "Revisar este cartão (Alt+F)",
+      addCard: "Adicionar ao LiCards (Alt+F)",
+      adding: "Adicionando o cartão…",
+      errOffline: "Você está sem conexão. Tente de novo quando voltar a ficar online.",
+      errSignIn: "Entre no Lianki.",
+      errServer: "O servidor do Lianki está ocupado. Tente de novo em instantes.",
+      errOther: "Algo deu errado. Tente novamente.",
+      signIn: "Entrar no Lianki",
+      copyError: "Copiar detalhes do erro",
+      copied: "Copiado!",
+      delete: "Excluir",
+      hints: "A/H=De novo · S/J=Difícil · W/K=Bom · D/L=Fácil · T/M=Excluir · F=Focar · Esc=Fechar",
+      notes: "Notas…",
+      restore: "Restaurar (R)",
+      restoreHint: "Restaurar mantém o histórico de revisões.",
+      reviewed: "Revisado! Próxima: {due}",
+      deleted: "Excluído!",
+      loadingNext: "Carregando o próximo cartão…",
+      opening: `Abrindo:
+{title}`,
+      skipped: `Pulamos uma página que não abriu:
+{url}`,
+      skippedNone: "Pulamos uma página que não abriu; nada mais pendente.",
+      youDeleted: "Você excluiu este cartão.",
+      redirectConfirm: `Esta página mudou de:
+{from}
+
+Para:
+{to}
+
+Atualizar o cartão para o novo endereço?`,
+      offline: "Offline",
+      syncing: "Sincronizando…",
+      speedUnrated: "ainda sem nota · , mais devagar · . mais rápido",
+      heatOn: "Camada de dificuldade ativada",
+      heatOff: "Camada de dificuldade desativada",
+      gdocStart: "Transmitir para o Lianki",
+      gdocStop: "Parar a transmissão",
+      gdocFailed: "Falha na sincronização, tentando de novo",
+      gdocOpen: "Abrir no Lianki",
+      focusApply: "Focar",
+      focusPlaceholder: "Só cartões que contenham… (vazio limpa)",
+      focusActive: "foco: {focus} (pressione F para mudar)",
+      focusUntilCleared: "até limpar",
+      focusMinsLeft: "faltam {n} min",
+      focusHoursLeft: "faltam {n} h",
+    },
+    ru: {
+      again: "Снова",
+      hard: "Трудно",
+      good: "Хорошо",
+      easy: "Легко",
+      open: "Открыть",
+      syncedCloud: "Синхронизировано с аккаунтом Lianki",
+      savedOffline: "Офлайн: сохранено в этом браузере, синхронизируется позже",
+      savedLocal: "Сохранено только в этом браузере: войдите, чтобы синхронизировать (бесплатно)",
+      due: "к повторению: {n}",
+      slower: "Медленнее (,/v)",
+      faster: "Быстрее (./b)",
+      liCards: "LiCards (Alt+F)",
+      reviewCard: "Повторить эту карточку (Alt+F)",
+      addCard: "Добавить в LiCards (Alt+F)",
+      adding: "Добавляем карточку…",
+      errOffline: "Нет подключения к сети. Попробуйте снова, когда оно появится.",
+      errSignIn: "Войдите в Lianki.",
+      errServer: "Сервер Lianki занят. Попробуйте чуть позже.",
+      errOther: "Что-то пошло не так. Попробуйте ещё раз.",
+      signIn: "Войти в Lianki",
+      copyError: "Скопировать подробности ошибки",
+      copied: "Скопировано!",
+      delete: "Удалить",
+      hints:
+        "A/H=Снова · S/J=Трудно · W/K=Хорошо · D/L=Легко · T/M=Удалить · F=Фокус · Esc=Закрыть",
+      notes: "Заметки…",
+      restore: "Восстановить (R)",
+      restoreHint: "При восстановлении история повторений сохраняется.",
+      reviewed: "Повторено! Дальше: {due}",
+      deleted: "Удалено!",
+      loadingNext: "Загружаем следующую карточку…",
+      opening: `Открываем:
+{title}`,
+      skipped: `Пропущена страница, которая не открылась:
+{url}`,
+      skippedNone: "Пропущена страница, которая не открылась; больше повторять нечего.",
+      youDeleted: "Вы удалили эту карточку.",
+      redirectConfirm: `Страница переехала с:
+{from}
+
+На:
+{to}
+
+Обновить карточку на новый адрес?`,
+      offline: "Офлайн",
+      syncing: "Синхронизация…",
+      speedUnrated: "ещё не оценено · , медленнее · . быстрее",
+      heatOn: "Метки сложности включены",
+      heatOff: "Метки сложности выключены",
+      gdocStart: "Транслировать в Lianki",
+      gdocStop: "Остановить трансляцию",
+      gdocFailed: "Не удалось синхронизировать, пробуем снова",
+      gdocOpen: "Открыть в Lianki",
+      focusApply: "Фокус",
+      focusPlaceholder: "Только карточки с текстом… (пусто — сбросить)",
+      focusActive: "фокус: {focus} (F — изменить)",
+      focusUntilCleared: "до сброса",
+      focusMinsLeft: "осталось {n} мин",
+      focusHoursLeft: "осталось {n} ч",
+    },
+    ur: {
+      again: "دوبارہ",
+      hard: "مشکل",
+      good: "اچھا",
+      easy: "آسان",
+      open: "کھولیں",
+      syncedCloud: "آپ کے Lianki اکاؤنٹ سے ہم آہنگ",
+      savedOffline: "آف لائن: اس براؤزر میں محفوظ، بعد میں ہم آہنگ ہوگا",
+      savedLocal: "صرف اس براؤزر میں محفوظ: ہم آہنگ کرنے کے لیے سائن ان کریں (مفت)",
+      due: "باقی: {n}",
+      slower: "آہستہ (,/v)",
+      faster: "تیز (./b)",
+      liCards: "LiCards (Alt+F)",
+      reviewCard: "یہ کارڈ دہرائیں (Alt+F)",
+      addCard: "LiCards میں شامل کریں (Alt+F)",
+      adding: "کارڈ شامل ہو رہا ہے…",
+      errOffline: "آپ آف لائن ہیں۔ آن لائن ہونے پر دوبارہ کوشش کریں۔",
+      errSignIn: "براہِ کرم Lianki میں سائن ان کریں۔",
+      errServer: "Lianki کا سرور مصروف ہے۔ تھوڑی دیر میں دوبارہ کوشش کریں۔",
+      errOther: "کچھ غلط ہو گیا۔ براہِ کرم دوبارہ کوشش کریں۔",
+      signIn: "Lianki میں سائن ان کریں",
+      copyError: "خرابی کی تفصیل کاپی کریں",
+      copied: "کاپی ہو گیا!",
+      delete: "حذف کریں",
+      hints: "A/H=دوبارہ · S/J=مشکل · W/K=اچھا · D/L=آسان · T/M=حذف · F=فوکس · Esc=بند",
+      notes: "نوٹس…",
+      restore: "بحال کریں (R)",
+      restoreHint: "بحال کرنے سے اس کی دہرائی کی تاریخ برقرار رہتی ہے۔",
+      reviewed: "دہرا لیا! اگلی بار: {due}",
+      deleted: "حذف ہو گیا!",
+      loadingNext: "اگلا کارڈ لوڈ ہو رہا ہے…",
+      opening: `کھولا جا رہا ہے:
+{title}`,
+      skipped: `ایک نہ کھلنے والا صفحہ چھوڑ دیا گیا:
+{url}`,
+      skippedNone: "ایک نہ کھلنے والا صفحہ چھوڑا گیا؛ اور کچھ باقی نہیں۔",
+      youDeleted: "آپ نے یہ کارڈ حذف کر دیا۔",
+      redirectConfirm: `یہ صفحہ یہاں سے:
+{from}
+
+یہاں منتقل ہوا:
+{to}
+
+کیا کارڈ کو نئے پتے پر اپ ڈیٹ کریں؟`,
+      offline: "آف لائن",
+      syncing: "ہم آہنگی ہو رہی ہے…",
+      speedUnrated: "ابھی درجہ نہیں · , آہستہ · . تیز",
+      heatOn: "مشکل اوورلے آن",
+      heatOff: "مشکل اوورلے آف",
+      gdocStart: "Lianki پر لائیو بھیجیں",
+      gdocStop: "لائیو بھیجنا بند کریں",
+      gdocFailed: "ہم آہنگی نہیں ہوئی، دوبارہ کوشش جاری ہے",
+      gdocOpen: "Lianki میں کھولیں",
+      focusApply: "فوکس",
+      focusPlaceholder: "صرف ملتے جلتے کارڈ… (خالی چھوڑیں تو ہٹ جائے گا)",
+      focusActive: "فوکس: {focus} (بدلنے کے لیے F دبائیں)",
+      focusUntilCleared: "ہٹانے تک",
+      focusMinsLeft: "{n} منٹ باقی",
+      focusHoursLeft: "{n} گھنٹے باقی",
+    },
+    id: {
+      again: "Lagi",
+      hard: "Sulit",
+      good: "Baik",
+      easy: "Mudah",
+      open: "Buka",
+      syncedCloud: "Tersinkron ke akun Lianki Anda",
+      savedOffline: "Offline: tersimpan di browser ini, disinkronkan nanti",
+      savedLocal: "Hanya tersimpan di browser ini: masuk untuk menyinkronkan (gratis)",
+      due: "jatuh tempo: {n}",
+      slower: "Lebih lambat (,/v)",
+      faster: "Lebih cepat (./b)",
+      liCards: "LiCards (Alt+F)",
+      reviewCard: "Ulas kartu ini (Alt+F)",
+      addCard: "Tambahkan ke LiCards (Alt+F)",
+      adding: "Menambahkan kartu…",
+      errOffline: "Anda sedang offline. Coba lagi saat kembali online.",
+      errSignIn: "Silakan masuk ke Lianki.",
+      errServer: "Server Lianki sedang sibuk. Coba lagi sebentar lagi.",
+      errOther: "Terjadi kesalahan. Silakan coba lagi.",
+      signIn: "Masuk ke Lianki",
+      copyError: "Salin detail kesalahan",
+      copied: "Disalin!",
+      delete: "Hapus",
+      hints: "A/H=Lagi · S/J=Sulit · W/K=Baik · D/L=Mudah · T/M=Hapus · F=Fokus · Esc=Tutup",
+      notes: "Catatan…",
+      restore: "Pulihkan (R)",
+      restoreHint: "Memulihkan tetap menyimpan riwayat ulasannya.",
+      reviewed: "Diulas! Berikutnya: {due}",
+      deleted: "Dihapus!",
+      loadingNext: "Memuat kartu berikutnya…",
+      opening: `Membuka:
+{title}`,
+      skipped: `Melewati halaman yang tidak terbuka:
+{url}`,
+      skippedNone: "Melewati halaman yang tidak terbuka; tidak ada lagi yang jatuh tempo.",
+      youDeleted: "Anda menghapus kartu ini.",
+      redirectConfirm: `Halaman ini pindah dari:
+{from}
+
+Ke:
+{to}
+
+Perbarui kartu ke alamat baru?`,
+      offline: "Offline",
+      syncing: "Menyinkronkan…",
+      speedUnrated: "belum dinilai · , lebih lambat · . lebih cepat",
+      heatOn: "Lapisan kesulitan aktif",
+      heatOff: "Lapisan kesulitan nonaktif",
+      gdocStart: "Kirim langsung ke Lianki",
+      gdocStop: "Berhenti mengirim",
+      gdocFailed: "Gagal sinkron, mencoba lagi",
+      gdocOpen: "Buka di Lianki",
+      focusApply: "Fokus",
+      focusPlaceholder: "Hanya kartu yang cocok… (kosongkan untuk menghapus)",
+      focusActive: "fokus: {focus} (tekan F untuk mengubah)",
+      focusUntilCleared: "sampai dihapus",
+      focusMinsLeft: "sisa {n} mnt",
+      focusHoursLeft: "sisa {n} jam",
+    },
+    de: {
+      again: "Nochmal",
+      hard: "Schwer",
+      good: "Gut",
+      easy: "Einfach",
+      open: "Öffnen",
+      syncedCloud: "Mit deinem Lianki-Konto synchronisiert",
+      savedOffline: "Offline: in diesem Browser gespeichert, wird später synchronisiert",
+      savedLocal: "Nur in diesem Browser gespeichert: zum Synchronisieren anmelden (kostenlos)",
+      due: "fällig: {n}",
+      slower: "Langsamer (,/v)",
+      faster: "Schneller (./b)",
+      liCards: "LiCards (Alt+F)",
+      reviewCard: "Diese Karte wiederholen (Alt+F)",
+      addCard: "Zu LiCards hinzufügen (Alt+F)",
+      adding: "Karte wird hinzugefügt…",
+      errOffline: "Du bist offline. Versuche es erneut, wenn du wieder online bist.",
+      errSignIn: "Bitte melde dich bei Lianki an.",
+      errServer: "Lianki ist gerade ausgelastet. Bitte versuche es gleich noch einmal.",
+      errOther: "Etwas ist schiefgelaufen. Bitte versuche es erneut.",
+      signIn: "Bei Lianki anmelden",
+      copyError: "Fehlerdetails kopieren",
+      copied: "Kopiert!",
+      delete: "Löschen",
+      hints:
+        "A/H=Nochmal · S/J=Schwer · W/K=Gut · D/L=Einfach · T/M=Löschen · F=Fokus · Esc=Schließen",
+      notes: "Notizen…",
+      restore: "Wiederherstellen (R)",
+      restoreHint: "Beim Wiederherstellen bleibt der Wiederholungsverlauf erhalten.",
+      reviewed: "Wiederholt! Nächstes Mal: {due}",
+      deleted: "Gelöscht!",
+      loadingNext: "Nächste Karte wird geladen…",
+      opening: `Wird geöffnet:
+{title}`,
+      skipped: `Eine Seite, die sich nicht öffnete, wurde übersprungen:
+{url}`,
+      skippedNone:
+        "Eine Seite, die sich nicht öffnete, wurde übersprungen; sonst ist nichts fällig.",
+      youDeleted: "Du hast diese Karte gelöscht.",
+      redirectConfirm: `Diese Seite ist umgezogen von:
+{from}
+
+Nach:
+{to}
+
+Karte auf die neue Adresse ändern?`,
+      offline: "Offline",
+      syncing: "Wird synchronisiert…",
+      speedUnrated: "noch nicht bewertet · , langsamer · . schneller",
+      heatOn: "Schwierigkeitsanzeige an",
+      heatOff: "Schwierigkeitsanzeige aus",
+      gdocStart: "Live an Lianki senden",
+      gdocStop: "Senden beenden",
+      gdocFailed: "Synchronisieren fehlgeschlagen, neuer Versuch",
+      gdocOpen: "In Lianki öffnen",
+      focusApply: "Fokus",
+      focusPlaceholder: "Nur Karten mit… (leer = aufheben)",
+      focusActive: "Fokus: {focus} (F zum Ändern)",
+      focusUntilCleared: "bis zum Aufheben",
+      focusMinsLeft: "noch {n} Min.",
+      focusHoursLeft: "noch {n} Std.",
+    },
+    ja: {
+      again: "もう一度",
+      hard: "難しい",
+      good: "正解",
+      easy: "簡単",
+      open: "開く",
+      syncedCloud: "Lianki アカウントと同期済み",
+      savedOffline: "オフライン：このブラウザに保存、あとで同期",
+      savedLocal: "このブラウザにだけ保存：ログインで同期できます（無料）",
+      due: "復習待ち：{n}",
+      slower: "遅く（,/v）",
+      faster: "速く（./b）",
+      liCards: "LiCards（Alt+F）",
+      reviewCard: "このカードを復習（Alt+F）",
+      addCard: "LiCards に追加（Alt+F）",
+      adding: "カードを追加中…",
+      errOffline: "オフラインです。オンラインに戻ったらもう一度お試しください。",
+      errSignIn: "Lianki にログインしてください。",
+      errServer: "Lianki のサーバーが混み合っています。少ししてからお試しください。",
+      errOther: "問題が発生しました。もう一度お試しください。",
+      signIn: "Lianki にログイン",
+      copyError: "エラーの詳細をコピー",
+      copied: "コピーしました！",
+      delete: "削除",
+      hints: "A/H=もう一度 · S/J=難しい · W/K=正解 · D/L=簡単 · T/M=削除 · F=絞り込み · Esc=閉じる",
+      notes: "メモ…",
+      restore: "元に戻す（R）",
+      restoreHint: "元に戻すと復習の記録も残ります。",
+      reviewed: "復習しました！次回：{due}",
+      deleted: "削除しました！",
+      loadingNext: "次のカードを読み込み中…",
+      opening: `開いています：
+{title}`,
+      skipped: `開けないページをスキップしました：
+{url}`,
+      skippedNone: "開けないページをスキップしました。ほかに復習するカードはありません。",
+      youDeleted: "このカードは削除済みです。",
+      redirectConfirm: `このページは移動しました。移動元：
+{from}
+
+移動先：
+{to}
+
+カードを新しいアドレスに更新しますか？`,
+      offline: "オフライン",
+      syncing: "同期中…",
+      speedUnrated: "未評価 · , 遅く · . 速く",
+      heatOn: "難易度表示オン",
+      heatOff: "難易度表示オフ",
+      gdocStart: "Lianki にライブ送信",
+      gdocStop: "送信を止める",
+      gdocFailed: "同期に失敗、再試行中",
+      gdocOpen: "Lianki で開く",
+      focusApply: "絞り込み",
+      focusPlaceholder: "一致するカードだけ…（空欄で解除）",
+      focusActive: "絞り込み: {focus}（F で変更）",
+      focusUntilCleared: "解除するまで",
+      focusMinsLeft: "残り {n} 分",
+      focusHoursLeft: "残り {n} 時間",
+    },
+    sw: {
+      again: "Tena",
+      hard: "Ngumu",
+      good: "Vizuri",
+      easy: "Rahisi",
+      open: "Fungua",
+      syncedCloud: "Imesawazishwa na akaunti yako ya Lianki",
+      savedOffline: "Nje ya mtandao: imehifadhiwa kwenye kivinjari hiki, itasawazishwa baadaye",
+      savedLocal: "Imehifadhiwa kwenye kivinjari hiki pekee: ingia ili kusawazisha (bure)",
+      due: "zinazosubiri: {n}",
+      slower: "Polepole (,/v)",
+      faster: "Haraka (./b)",
+      liCards: "LiCards (Alt+F)",
+      reviewCard: "Rudia kadi hii (Alt+F)",
+      addCard: "Ongeza kwenye LiCards (Alt+F)",
+      adding: "Inaongeza kadi…",
+      errOffline: "Huna mtandao. Jaribu tena ukirudi mtandaoni.",
+      errSignIn: "Tafadhali ingia kwenye Lianki.",
+      errServer: "Seva ya Lianki ina shughuli nyingi. Jaribu tena baada ya muda.",
+      errOther: "Kuna hitilafu. Tafadhali jaribu tena.",
+      signIn: "Ingia kwenye Lianki",
+      copyError: "Nakili maelezo ya hitilafu",
+      copied: "Imenakiliwa!",
+      delete: "Futa",
+      hints: "A/H=Tena · S/J=Ngumu · W/K=Vizuri · D/L=Rahisi · T/M=Futa · F=Lenga · Esc=Funga",
+      notes: "Maelezo…",
+      restore: "Irejeshe (R)",
+      restoreHint: "Kuirejesha huhifadhi historia yake ya marudio.",
+      reviewed: "Imerudiwa! Inayofuata: {due}",
+      deleted: "Imefutwa!",
+      loadingNext: "Inapakia kadi inayofuata…",
+      opening: `Inafungua:
+{title}`,
+      skipped: `Imeruka ukurasa usiofunguka:
+{url}`,
+      skippedNone: "Imeruka ukurasa usiofunguka; hakuna kingine kinachosubiri.",
+      youDeleted: "Ulifuta kadi hii.",
+      redirectConfirm: `Ukurasa huu umehamishwa kutoka:
+{from}
+
+Kwenda:
+{to}
+
+Sasisha kadi kwa anwani mpya?`,
+      offline: "Nje ya mtandao",
+      syncing: "Inasawazisha…",
+      speedUnrated: "bado haijapimwa · , polepole · . haraka",
+      heatOn: "Alama za ugumu zimewashwa",
+      heatOff: "Alama za ugumu zimezimwa",
+      gdocStart: "Tuma moja kwa moja kwa Lianki",
+      gdocStop: "Acha kutuma",
+      gdocFailed: "Usawazishaji umeshindwa, inajaribu tena",
+      gdocOpen: "Fungua kwenye Lianki",
+      focusApply: "Lenga",
+      focusPlaceholder: "Kadi zinazolingana tu… (acha tupu kuondoa)",
+      focusActive: "lengo: {focus} (bonyeza F kubadilisha)",
+      focusUntilCleared: "hadi uondoe",
+      focusMinsLeft: "dakika {n} zimebaki",
+      focusHoursLeft: "saa {n} zimebaki",
+    },
+    mr: {
+      again: "पुन्हा",
+      hard: "कठीण",
+      good: "चांगले",
+      easy: "सोपे",
+      open: "उघडा",
+      syncedCloud: "तुमच्या Lianki खात्याशी सिंक",
+      savedOffline: "ऑफलाइन: या ब्राउझरमध्ये जतन, नंतर सिंक होईल",
+      savedLocal: "फक्त या ब्राउझरमध्ये जतन: सिंकसाठी साइन इन करा (मोफत)",
+      due: "बाकी: {n}",
+      slower: "हळू (,/v)",
+      faster: "जलद (./b)",
+      liCards: "LiCards (Alt+F)",
+      reviewCard: "हे कार्ड उजळा (Alt+F)",
+      addCard: "LiCards मध्ये जोडा (Alt+F)",
+      adding: "कार्ड जोडत आहे…",
+      errOffline: "तुम्ही ऑफलाइन आहात. ऑनलाइन आल्यावर पुन्हा प्रयत्न करा.",
+      errSignIn: "कृपया Lianki मध्ये साइन इन करा.",
+      errServer: "Lianki चा सर्व्हर व्यस्त आहे. थोड्या वेळाने पुन्हा प्रयत्न करा.",
+      errOther: "काहीतरी चुकले. कृपया पुन्हा प्रयत्न करा.",
+      signIn: "Lianki मध्ये साइन इन करा",
+      copyError: "त्रुटीचा तपशील कॉपी करा",
+      copied: "कॉपी झाले!",
+      delete: "हटवा",
+      hints: "A/H=पुन्हा · S/J=कठीण · W/K=चांगले · D/L=सोपे · T/M=हटवा · F=फोकस · Esc=बंद",
+      notes: "नोंदी…",
+      restore: "परत आणा (R)",
+      restoreHint: "परत आणल्यास उजळणी इतिहास कायम राहतो.",
+      reviewed: "उजळणी झाली! पुढची: {due}",
+      deleted: "हटवले!",
+      loadingNext: "पुढचे कार्ड लोड होत आहे…",
+      opening: `उघडत आहे:
+{title}`,
+      skipped: `न उघडणारे पान वगळले:
+{url}`,
+      skippedNone: "न उघडणारे पान वगळले; आणखी काही बाकी नाही.",
+      youDeleted: "तुम्ही हे कार्ड हटवले.",
+      redirectConfirm: `हे पान इथून हलले:
+{from}
+
+इथे:
+{to}
+
+कार्ड नव्या पत्त्यावर अपडेट करायचे?`,
+      offline: "ऑफलाइन",
+      syncing: "सिंक होत आहे…",
+      speedUnrated: "अजून रेट नाही · , हळू · . जलद",
+      heatOn: "कठीणता ओव्हरले चालू",
+      heatOff: "कठीणता ओव्हरले बंद",
+      gdocStart: "Lianki वर थेट पाठवा",
+      gdocStop: "थेट पाठवणे थांबवा",
+      gdocFailed: "सिंक झाले नाही, पुन्हा प्रयत्न करत आहे",
+      gdocOpen: "Lianki मध्ये उघडा",
+      focusApply: "फोकस",
+      focusPlaceholder: "फक्त जुळणारी कार्डे… (रिकामे ठेवल्यास काढले जाईल)",
+      focusActive: "फोकस: {focus} (बदलण्यासाठी F दाबा)",
+      focusUntilCleared: "काढेपर्यंत",
+      focusMinsLeft: "{n} मिनिटे बाकी",
+      focusHoursLeft: "{n} तास बाकी",
+    },
+    ko: {
+      again: "다시",
+      hard: "어려움",
+      good: "알맞음",
+      easy: "쉬움",
+      open: "열기",
+      syncedCloud: "Lianki 계정과 동기화됨",
+      savedOffline: "오프라인: 이 브라우저에 저장됨, 나중에 동기화",
+      savedLocal: "이 브라우저에만 저장됨: 로그인하면 동기화(무료)",
+      due: "복습할 카드: {n}",
+      slower: "느리게 (,/v)",
+      faster: "빠르게 (./b)",
+      liCards: "LiCards (Alt+F)",
+      reviewCard: "이 카드 복습 (Alt+F)",
+      addCard: "LiCards에 추가 (Alt+F)",
+      adding: "카드 추가 중…",
+      errOffline: "오프라인 상태입니다. 다시 연결되면 시도해 주세요.",
+      errSignIn: "Lianki에 로그인해 주세요.",
+      errServer: "Lianki 서버가 혼잡합니다. 잠시 후 다시 시도해 주세요.",
+      errOther: "문제가 발생했습니다. 다시 시도해 주세요.",
+      signIn: "Lianki에 로그인",
+      copyError: "오류 세부 정보 복사",
+      copied: "복사됨!",
+      delete: "삭제",
+      hints: "A/H=다시 · S/J=어려움 · W/K=알맞음 · D/L=쉬움 · T/M=삭제 · F=집중 · Esc=닫기",
+      notes: "메모…",
+      restore: "복원 (R)",
+      restoreHint: "복원하면 복습 기록이 유지됩니다.",
+      reviewed: "복습 완료! 다음: {due}",
+      deleted: "삭제됨!",
+      loadingNext: "다음 카드 불러오는 중…",
+      opening: `여는 중:
+{title}`,
+      skipped: `열리지 않는 페이지를 건너뛰었습니다:
+{url}`,
+      skippedNone: "열리지 않는 페이지를 건너뛰었습니다. 더 복습할 카드가 없습니다.",
+      youDeleted: "이 카드를 삭제했습니다.",
+      redirectConfirm: `이 페이지가 이동했습니다. 이전:
+{from}
+
+새 주소:
+{to}
+
+카드를 새 주소로 바꿀까요?`,
+      offline: "오프라인",
+      syncing: "동기화 중…",
+      speedUnrated: "아직 평가 안 됨 · , 느리게 · . 빠르게",
+      heatOn: "난이도 표시 켬",
+      heatOff: "난이도 표시 끔",
+      gdocStart: "Lianki로 실시간 보내기",
+      gdocStop: "보내기 중지",
+      gdocFailed: "동기화 실패, 다시 시도 중",
+      gdocOpen: "Lianki에서 열기",
+      focusApply: "집중",
+      focusPlaceholder: "일치하는 카드만… (비우면 해제)",
+      focusActive: "집중: {focus} (F로 변경)",
+      focusUntilCleared: "해제할 때까지",
+      focusMinsLeft: "{n}분 남음",
+      focusHoursLeft: "{n}시간 남음",
+    },
+  };
+  var userscriptStrings = (lang) => USERSCRIPT_STRINGS[pillChatLang(lang)];
+  var fillUs = (s, vars) => s.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
+  function friendlyError(raw, t) {
+    const s = String(raw ?? "");
+    if (/Network error|timed out|aborted|Failed to fetch|offline/i.test(s)) return t.errOffline;
+    if (/Login required|\b401\b/.test(s)) return t.errSignIn;
+    if (/HTTP 5\d\d/.test(s)) return t.errServer;
+    return t.errOther;
+  }
+
+  // src/gdoc-stream.ts
+  var TIMING = { quietMs: 4000, maxWaitMs: 20000, exportLagMs: 6000, retryShortMs: 1500 };
+  function docIdOfPath(path) {
+    return /^\/document\/(?:u\/\d+\/)?d\/([A-Za-z0-9_-]{25,128})(?:\/|$)/.exec(path)?.[1] ?? null;
+  }
+  function stripImages(html) {
+    return html.replace(/<img\b[^>]*>/gi, "");
+  }
+  function looksTruncated(next, prev) {
+    return prev !== null && next.length < prev.length / 2;
+  }
+  function startGdocStream(deps) {
+    const id = docIdOfPath(location.pathname);
+    if (!id) return;
+    const { quietMs, maxWaitMs, exportLagMs, retryShortMs } = { ...TIMING, ...deps.timing };
+    const key = `lk:gdoc-stream:${id}`;
+    const us = userscriptStrings(navigator.language);
+    const label = {
+      start: us.gdocStart,
+      stop: us.gdocStop,
+      failed: us.gdocFailed,
+      open: us.gdocOpen,
+    };
+    let on = false;
+    let last = null;
+    let suspect = null;
+    let quiet;
+    let deadline;
+    let lastSignal = 0;
+    let lagCheck;
+    let bookId = null;
+    let liveQueue = [];
+    let liveBusy = false;
+    let busy = false;
+    let dirty = false;
+    let blockedUntil = 0;
+    let button = null;
+    let link = null;
+    let pending = null;
+    const docTitle = () =>
+      document.title.replace(/\s*-\s*Google (Docs|文档|ドキュメント)\s*$/i, "");
+    const read = async () => {
+      const res = await fetch(`/document/d/${id}/export?format=html`, { credentials: "include" });
+      if (!res.ok || !/^text\/html\b/i.test(res.headers.get("content-type") ?? "")) return null;
+      return stripImages(await res.text());
+    };
+    const send = async (html) => {
+      const res = await deps.gmFetch(`${deps.origin}/api/read/gdoc/stream`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ docId: id, html, title: docTitle() }),
+      });
+      if (res.status === 429) {
+        blockedUntil = Date.now() + 1000 * (Number(res.headers.get("retry-after")) || 30);
+        return false;
+      }
+      if (!res.ok) return res.status === 422;
+      const d = await res.json();
+      bookId = d.id;
+      sendLive();
+      const url = `${deps.origin}/reader/${d.id}?streamingFrom=google-docs`;
+      if (link) {
+        link.href = url;
+        link.style.display = "inline";
+      }
+      if (pending) {
+        pending.location.href = url;
+        pending = null;
+      }
+      return true;
+    };
+    const sendLive = async () => {
+      if (liveBusy || !bookId || !liveQueue.length || !on) return;
+      if (Date.now() < blockedUntil) return;
+      liveBusy = true;
+      const ops = liveQueue;
+      liveQueue = [];
+      try {
+        await deps.gmFetch(`${deps.origin}/api/read/gdoc/stream`, {
+          method: "POST",
+          credentials: "include",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ book: bookId, ops }),
+        });
+      } catch (err) {
+        console.warn("[Lianki] Docs live edit failed", err);
+      }
+      liveBusy = false;
+      sendLive();
+    };
+    const check = async () => {
+      clearTimeout(quiet);
+      clearTimeout(deadline);
+      deadline = undefined;
+      if (!on) return;
+      if (busy) {
+        dirty = true;
+        return;
+      }
+      if (Date.now() < blockedUntil) return;
+      busy = true;
+      let ok = true;
+      try {
+        const html = await read();
+        if (html !== null && html !== last) {
+          if (looksTruncated(html, last) && suspect !== html) {
+            suspect = html;
+            setTimeout(() => void check(), retryShortMs);
+          } else {
+            suspect = null;
+            ok = await send(html);
+            if (ok) last = html;
+          }
+        }
+      } catch (err) {
+        ok = false;
+        console.warn("[Lianki] Docs stream failed", err);
+      }
+      busy = false;
+      if (button) button.textContent = ok ? label.stop : label.failed;
+      if (dirty) {
+        dirty = false;
+        check();
+      } else if (Date.now() - lastSignal < exportLagMs) {
+        clearTimeout(lagCheck);
+        lagCheck = setTimeout(() => void check(), exportLagMs);
+      }
+    };
+    const signal = () => {
+      if (!on) return;
+      lastSignal = Date.now();
+      clearTimeout(quiet);
+      quiet = setTimeout(() => void check(), quietMs);
+      deadline ??= setTimeout(() => void check(), maxWaitMs);
+    };
+    let hooked = false;
+    const hook = () => {
+      if (hooked) return;
+      hooked = true;
+      const page = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
+      const proto = page.CanvasRenderingContext2D.prototype;
+      const original = proto.fillText;
+      proto.fillText = function (...args) {
+        signal();
+        return original.apply(this, args);
+      };
+      const xhr = page.XMLHttpRequest.prototype;
+      const text = Object.getOwnPropertyDescriptor(xhr, "responseText");
+      if (!text?.get) return;
+      const read = new WeakMap();
+      const open = xhr.open;
+      xhr.open = function (...args) {
+        read.set(this, 0);
+        return open.apply(this, args);
+      };
+      Object.defineProperty(xhr, "responseText", {
+        configurable: true,
+        get() {
+          const v = text.get.call(this);
+          try {
+            if (on && v && /\/bind(\?|$)/.test(this.responseURL)) {
+              const from = read.get(this) ?? v.length;
+              const { ops, consumed } = parseBindOps(v.slice(from));
+              read.set(this, from + consumed);
+              if (ops.length) {
+                liveQueue.push(...ops);
+                signal();
+                sendLive();
+              }
+            }
+          } catch {}
+          return v;
+        },
+      });
+    };
+    const setOn = (next) => {
+      on = next;
+      deps.setValue(key, next);
+      if (button) button.textContent = next ? label.stop : label.start;
+      if (next) {
+        hook();
+        check();
+      } else {
+        clearTimeout(quiet);
+        clearTimeout(deadline);
+        clearTimeout(lagCheck);
+        deadline = undefined;
+        last = null;
+        liveQueue = [];
+        if (link) link.style.display = "none";
+      }
+    };
+    const mount = () => {
+      const host = document.createElement("div");
+      host.style.cssText =
+        "all: initial; position: fixed; z-index: 2147483647; left: 12px; bottom: 12px;";
+      const shadow = host.attachShadow({ mode: "open" });
+      button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label.start;
+      button.style.cssText =
+        "font: 12px system-ui, sans-serif; padding: 6px 10px; border-radius: 999px; cursor: pointer; " +
+        "border: 1px solid oklch(0.8 0 0); background: oklch(1 0 0); color: oklch(0.25 0 0);";
+      button.addEventListener("click", () => {
+        if (!on) pending = window.open("", "_blank");
+        setOn(!on);
+      });
+      link = document.createElement("a");
+      link.textContent = label.open;
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.style.cssText =
+        "display: none; margin-left: 8px; font: 12px system-ui, sans-serif; color: oklch(0.45 0.15 260);";
+      shadow.append(button, link);
+      document.documentElement.append(host);
+    };
+    deps
+      .gmFetch(`${deps.origin}/api/read/gdoc/stream`, { credentials: "include" })
+      .then((res) => {
+        if (!res.ok) return;
+        mount();
+        if (deps.getValue(key, false) === true) {
+          setOn(true);
+        }
+      })
+      .catch(() => {});
+  }
+
+  // lib/userscript-install.ts
+  var USERSCRIPT_VERSION_ATTRIBUTE = "data-lianki-userscript-version";
+  var USERSCRIPT_CONTROL_ATTRIBUTE = "data-lianki-control";
+  var versionParts = (value) =>
+    typeof value === "string" && /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(value)
+      ? value.split(".").map(Number)
+      : null;
+  function publishUserscriptVersion(root, origin, version) {
+    if (
+      !["https://lianki.com", "https://www.lianki.com", "https://preview.lianki.com"].includes(
+        origin,
+      ) ||
+      !versionParts(version)
+    )
+      return () => {};
+    const value = version;
+    root.setAttribute(USERSCRIPT_VERSION_ATTRIBUTE, value);
+    return () => {
+      if (root.getAttribute(USERSCRIPT_VERSION_ATTRIBUTE) === value)
+        root.removeAttribute(USERSCRIPT_VERSION_ATTRIBUTE);
+    };
+  }
+
   // packages/debug-chat/src/embed/guard.ts
   function own(o) {
     if (!o || typeof o !== "object") return { __proto__: null };
@@ -1687,6 +3617,151 @@
   function partnerWanted(o) {
     return o.top && o.enabled && !o.hiddenHosts.includes(o.host);
   }
+
+  // packages/debug-chat/src/chat-ui-locales.ts
+  var CHAT = "the Learning Partner chat (Li), a small chat panel on every Lianki page";
+  var LEGACY_CONTEXT = {
+    polished: `In ${CHAT}: the small mark on a voice message the partner tidied up (punctuation, misheard words); tooltip and label. One word, a past participle.`,
+    summary: `In ${CHAT}: the visible tag on a line that sums up a run of the user's spoken lines that were background talk. One word (a noun).`,
+    summaryTip: `In ${CHAT}: the tooltip of that 'Summary' tag: it is a summary of what was heard, and a tap shows the lines as heard.`,
+    merged: `In ${CHAT}: the small visible tag on a line where the partner joined several of the user's consecutive spoken messages into one fluent passage (same meaning, smoother wording). {n} is how many messages were joined; keep {n}. Two or three words, e.g. 'Merged 3'.`,
+    mergedTip: `In ${CHAT}: the tooltip of that 'Merged {n}' tag: {n} spoken messages were joined into one passage, and a tap shows them as they were heard. Keep {n}.`,
+    resumeRead: `In ${CHAT}: a chip shown after a reload cut a reply off mid-read; the browser needs a tap before it may speak, and tapping reads on from where it stopped.`,
+    resumeBlocked: `In ${CHAT}: a chip shown when the browser refused to play a reply aloud (no tap on the page yet); one tap turns read-aloud back on. Only the words; an icon is added.`,
+    askRecommended: `In ${CHAT}: a short tag after the answer option the partner recommends on a question card. One lower-case word.`,
+    askSend: `In ${CHAT}: the button that sends the chosen answers of a question card with several questions. An imperative verb.`,
+    askExpired: `In ${CHAT}: shown under a question card past its deadline (it can no longer be answered). One word, a past participle.`,
+    askAnswered: `In ${CHAT}: shown under a question card that has its answer. One word, a past participle.`,
+    askSent: `In ${CHAT}: shown under a question card just tapped, until the answer is confirmed. One word, a past participle.`,
+    askJump: `In ${CHAT}: label of the button that scrolls up to the nearest unanswered question card; {count} is how many are unanswered above. Keep {count}.`,
+    askWithdrawn: `In ${CHAT}: in place of a question card's options once the partner took the question back. One or two words, like a message marked 'withdrawn' in a chat app.`,
+    fullScreen: `In ${CHAT}: the menu item and button that open the chat full screen. The platform's usual 'Full screen'.`,
+    fullScreenExit: `In ${CHAT}: the button that leaves full screen. The platform's usual 'Exit full screen'.`,
+    cueSend: `In ${CHAT}: an on/off menu switch: play a short sound when a voice message is sent.`,
+    cueSpeech: `In ${CHAT}: an on/off menu switch: play a short sound when the mic hears speech start and end.`,
+    readAloud: `In ${CHAT}: the menu row (a switch) while replies are read aloud by voice, always. A short state phrase.`,
+    readAloudTyping: `In ${CHAT}: the same menu row while replies are read aloud only while the user is typing in the chat box.`,
+    compactIdle: `In ${CHAT}: an on/off menu switch: while not typing, show only the last message instead of the whole conversation.`,
+    compactShowAll: `In ${CHAT}: tap hint on the one-line compact chat: shows the whole conversation. An imperative phrase.`,
+    tuckChat: `In ${CHAT}: tooltip and screen-reader label of the arrow on the minimized chat pill: slides the chat into the nearest screen edge. An imperative phrase.`,
+    restoreChat: `In ${CHAT}: tooltip and label of the Li mark on the minimized pill, and the menu row that replaces 'Minimize': opens the full chat again. An imperative phrase.`,
+    untuckChat: `In ${CHAT}: tooltip and label of the handle left on the screen edge: brings the small chat pill back. An imperative phrase.`,
+  };
+  var EXTRA_CONTEXT = {
+    linkMenuTitle: `In ${CHAT}: Heading and accessible name of the action menu opened by tapping a URL in a chat message. This menu is only for chat links, not links elsewhere on the page.`,
+    linkOpen: `In ${CHAT}: Action in that menu: follow the selected URL, using the existing external-site confirmation when needed. On the production site or for an external URL. Short imperative.`,
+    linkOpenHere: `In ${CHAT}: Action for a Lianki URL while the chat is on preview.lianki.com: open the same path/query/hash on the CURRENT preview site rather than lianki.com. Parenthetical this site clarifies the destination.`,
+    linkOpenProd: `In ${CHAT}: Action: open this Lianki URL on the public production site lianki.com rather than the preview. Also the default open label when site=prod or #prod explicitly requests production. Production means the normal public website, not a product or factory.`,
+    linkCopy: `In ${CHAT}: Action: copy the effective full URL, including its query/hash, to the clipboard. Imperative.`,
+    linkCopied: `In ${CHAT}: Brief success status after that copy action.`,
+    linkCopyFailed: `In ${CHAT}: Brief failure status when the browser cannot write the link to the clipboard. No technical error details.`,
+    linkSystem: `In ${CHAT}: Action: show the device/browser system options for the effective link. Uses native sharing when supported; otherwise offers a normal anchor that can be pressed and held.`,
+    linkSystemHint: `In ${CHAT}: Hint under the native-link fallback of System menu: press and hold the link to get the browser/system actions. It does not promise a custom popup.`,
+    linkClose: `In ${CHAT}: Accessible label of the close button of the chat link action menu.`,
+    polishedBy: `In ${CHAT}: accessible label and tooltip heading on the small sparkle after a polished voice message. Names WHO polished the wording, not who spoke or transcribed it. {name} is the assistant lane display name or the localized automatic-system name; keep {name}. Also shown above the original transcript in the tap-open popover.`,
+    polishedAuto: `In ${CHAT}: the actor name substituted into polishedBy when edited.by is auto. This is automatic wording cleanup, not a human or a named assistant lane. A short localized name for the automatic system; the tiny badge itself uses a symbol.`,
+    messageDetails: `In ${CHAT}: heading and accessible label of a popover opened by clicking a message. It shows only metadata already carried by that message: sender, timestamp, recognition and voiceprint fields when present. Short noun phrase.`,
+    miniAppLoading:
+      "In a chat message mini-app card/panel, status while fetching the signed-in account's own app. The HTML is not executed until Open is chosen.",
+    miniAppUnavailable:
+      "In a chat message mini-app card/panel: the requested app cannot be loaded, including deleted apps, unavailable feature or another account's app. Do not disclose ownership details.",
+    miniAppResize:
+      "Accessible label for the chat mini-app panel height separator: drag vertically or use arrow keys to resize the embedded sandbox; this does not change the app's own HTML.",
+    menuSwitchOn: `In ${CHAT}: the two words stamped side by side inside an on/off switch in the chat's menu (now the Full screen row), both always visible: the ON word first, then the OFF word; the half naming the current state is filled seal red. They name the states, never the action, and must fit one small stamp together. This is the ON word: the setting is active. The shortest word this language's own on/off switches show for 'on' (English 'On', Chinese 开), the same as the app's other switches.`,
+    menuSwitchOff: `In ${CHAT}: the two words stamped side by side inside an on/off switch in the chat's menu (now the Full screen row), both always visible: the ON word first, then the OFF word; the half naming the current state is filled seal red. They name the states, never the action, and must fit one small stamp together. This is the OFF word: the setting is inactive. The shortest word this language's own on/off switches show for 'off' (English 'Off', Chinese 关), the pair to the ON word.`,
+    readReceipts:
+      "Accessible label for tiny participant avatars below the latest own chat message in the viewer’s own authenticated thread. These participants have actually read through this message; not merely connected or received it. No counts or technical sequence values are shown.",
+    pttTooLong:
+      "Shown in the pending push-to-talk speech bubble when a held recording reaches the configured memory/duration limit. Recording stops with an explicit failure; already recognized text remains available and is not silently sent as a complete recording.",
+    voiceDetails:
+      "Accessible label and heading of the small voice-information icon and its tap-open popover beside a spoken chat message. Shows recorded recognition, voiceprint and polishing metadata; not a playback action.",
+    voiceDetailRoute:
+      "Field label in a spoken message’s voice details: the recorded recognition route, local speech server or cloud. Does not identify a physical device or hostname.",
+    voiceDetailRecognitionModel:
+      "Field label in voice details for the model or engine that transcribed this message. Technical model identifiers remain unchanged.",
+    voiceDetailFallback:
+      "Status label in voice details shown only when recognition actually used a fallback route. Do not imply every cloud transcription is a fallback.",
+    voiceDetailRepeat:
+      "Field label in the voice details popover of the user's own spoken chat message, shown only when the speech recognizer produced a stuck loop (the same short word or syllable repeated many times, a known recognition glitch in noisy places) and the app cut that loop off before posting. Names the safeguard, a few words, no colon.",
+    voiceRepeatTrimmed:
+      "Value beside the voiceDetailRepeat label in the voice details popover: the repeated loop at the end of the recognized text was removed and only one copy kept. Short, past tense, factual; it does not say the user repeated themselves.",
+    voiceDetailSpeakerDecision:
+      "Field label in voice details for the voiceprint comparison decision: the speaker matches the enrolled user, another voice, or an undetermined result. Not an authorization grant.",
+    voiceDetailSpeakerScore:
+      "Field label in voice details for the recorded numeric voiceprint match score. It is a similarity score, not a percentage or probability.",
+    voiceDetailSpeakerModel:
+      "Field label in voice details for the model that compared the speaker’s voiceprint. Preserve technical model identifiers unchanged.",
+    voiceDetailSpeakerReason:
+      "Field label in voice details for the recorded reason a voiceprint decision was uncertain, such as a short utterance or noise. Never invent a reason.",
+    voiceDetailSpeakerSpeechS:
+      "Field label in voice details for the duration of detected speech, displayed with seconds. Distinct from total recording length.",
+    voiceDetailSpeakerSnrDb:
+      "Field label in voice details for the recorded signal-to-noise ratio, displayed in dB. A measurement, not a quality rating.",
+    voiceDetailSpeakerVoice:
+      "Field label in voice details for the recorded speaker voice identifier, such as me or s1. Identifiers remain unchanged; no device identity is inferred.",
+    voiceDetailRecheckModel:
+      "Field label in voice details for an engine that re-listened to and checked the whole utterance. Preserve the recorded model name unchanged.",
+    voiceDetailPolishedBy:
+      "Field label in voice details naming who polished this message’s wording. It is an editor identity, not the recognition engine or speaker.",
+    voiceDetailPolishedAt:
+      "Field label in voice details before the date and time when this message’s wording was polished. Not its original send time.",
+    voiceDetailPolishCount:
+      "Field label in voice details before the recorded number of wording-polish edits to this message. A count, not an action button.",
+    voiceDecisionMe:
+      "Value in the voice details’ voiceprint decision field: the recorded speaker matched the enrolled user’s own voice. Does not mean a message was read or approved.",
+    voiceDecisionOther:
+      "Value in the voice details’ voiceprint decision field: the recorded speaker was another voice rather than the enrolled user.",
+    voiceDecisionUnknown:
+      "Value in the voice details’ voiceprint decision field: recognition could not determine whether the speaker matched. Do not phrase it as a definite mismatch.",
+    voiceUsed: `In ${CHAT}, the message details popover: a row naming the voice that actually read this message aloud on this device; {name} is a technical voice id shown as is (e.g. neko-moe, device:Samantha, aura:luna). A label, a colon, then {name}; keep {name}.`,
+    voiceUseThis: `In ${CHAT}, the message details popover: a button beside that voice row, shown when the voice was picked by a rotation that takes turns through several voices: tapping keeps this voice for such lines on this device instead of taking turns. An imperative phrase.`,
+    voicePinned: `In ${CHAT}, the message details popover: the state shown once a voice was kept that way (pinned) on this device; the rotation is off and every such line uses {name}. A short state phrase; keep {name}.`,
+    voiceUnpin: `In ${CHAT}, the message details popover: a button that undoes that pin, so such lines take turns through the voices again (the rotation). An imperative verb, with 'rotate' or 'take turns' in brackets.`,
+    voiceClone: `In ${CHAT}, the message details popover, on the user's own spoken message: the row shown instead of a voice id when the message, after the assistant polished its wording, was read back to the user in a copy (clone) of the user's OWN voice made on their computer. The same 'Voice:' label as the voice row, then 'yours' and '(cloned)' in brackets. Addressed to the user.`,
+    levelHeard: `In ${CHAT}, the message details popover, on the user's own spoken message that was joined from several short utterances: the label above the text exactly as the live speech recognition first heard it, while the user was still speaking (the first of up to three readings of the same speech, shown one under another). A short label, no colon.`,
+    levelWhisper: `In ${CHAT}, the message details popover, on that same spoken message: the label above the second reading, made after the user stopped speaking, when the user's own computer listened to the recording of the whole passage again with a slower, more accurate speech recognizer; {engine} is that recognizer's technical name (e.g. mlx-whisper), kept as is. A short label, no colon; keep {engine}.`,
+    levelPolished: `In ${CHAT}, the message details popover, on that same spoken message: the label above the third reading, the text after the assistant fixed mis-heard words, fillers and punctuation (its meaning unchanged). Past participle or a short label, no colon.`,
+    speakMicTitle: `In ${CHAT}, the menu's read-aloud row: tooltip while the mic is on; replies are always read aloud then, and the user's own setting comes back when the mic stops.`,
+    speakTouchTitle: `In ${CHAT}, the menu's read-aloud row: tooltip when replies are read aloud whether typing or not, until the user turns it off.`,
+    speakVoicedTitle: `In ${CHAT}, the menu's read-aloud row: tooltip after the user spoke with the mic on this device: replies are read aloud, typed or spoken, until turned off.`,
+    speakTypingTitle: `In ${CHAT}, the menu's read-aloud row: tooltip when replies are read aloud only while the user is typing in the chat box (it has the focus).`,
+    speakMicOn: `In ${CHAT}, the menu's read-aloud row: its text while the mic is on (replies are then read aloud). A short state phrase.`,
+    speakMicUsed: `In ${CHAT}, the menu's read-aloud row: its text after the mic was used on this device. A short state phrase.`,
+    speakSilent: `In ${CHAT}, the menu's read-aloud row: its text when replies are not read aloud. A short state phrase.`,
+    readingSpeed: `In ${CHAT}, the menu: screen-reader label of the group of buttons that set how fast replies are read aloud.`,
+    speed: `In ${CHAT}, the menu: the short visible label before the reading-speed buttons (0.8×, 1×, 1.2×…). One word.`,
+    stopReading: `In ${CHAT}, the menu: item that stops reading the current reply aloud. An imperative phrase.`,
+    sentencesLeft: `In ${CHAT}, the menu: in brackets after 'Stop reading', how many sentences are still to be read; {n} is a number. A label and a count; keep {n}.`,
+    scrollNewest: `In ${CHAT}: screen-reader label of the round button that scrolls down to the newest message. An imperative phrase.`,
+    newCount: `In ${CHAT}: added after a button's label (after a comma) when there are unread messages; {n} is how many. A short label and a count; keep {n}.`,
+    working: `In ${CHAT}: screen-reader label and tooltip of the moving dots shown while the partner is preparing a reply; {name} is its name (e.g. Li). Keep {name}.`,
+    minimize: `In ${CHAT}, the menu: item that shrinks the chat to a small pill. The platform's usual 'Minimize'.`,
+    micListening: `In ${CHAT}: spoken by screen readers when the mic starts listening. One word or a short phrase.`,
+    micReplyPlaying: `In ${CHAT}: spoken by screen readers while a reply is being read aloud (the mic waits). A short phrase.`,
+    micReplyTap: `In ${CHAT}: tooltip of the mic button while a reply is being read aloud: tapping stops the reply so the user can talk.`,
+    micResume: `In ${CHAT}: tooltip of the mic button when listening was paused: a tap listens again.`,
+    micCutOff: `In ${CHAT}: small note above the mic button when the microphone went off by itself, not by the user: the phone or browser stopped it (a call, another app, the app sent to the background). A tap on the button turns it on again. A short statement, then the tap hint.`,
+    micOtherTab: `In ${CHAT}: small note above the mic button when it went off because another open Lianki page (a tab or the installed app) on the same device turned its mic on; only one page listens at a time. A tap here takes the mic back. A short statement, then the tap hint.`,
+    micDictate: `In ${CHAT}: tooltip of the mic button when it is off: it listens and types what the user says into the chat box.`,
+    micRecordingTap: `In ${CHAT}: tooltip of the mic button while it records the user's speech: a tap stops listening.`,
+    micListeningTap: `In ${CHAT}: tooltip of the mic button while it listens: a tap stops it.`,
+    micDenied: `In ${CHAT}: small note by the mic button when the browser was not allowed to use the microphone. A short statement.`,
+    micNotFound: `In ${CHAT}: small note by the mic button when the device has no microphone. A short statement.`,
+    micSignIn: `In ${CHAT}: small note by the mic button when speech recognition needs the user to sign in. An imperative phrase.`,
+    micTooMuch: `In ${CHAT}: small note by the mic button when too much speech was sent in a short time; try again in a minute.`,
+    micFailed: `In ${CHAT}: small note by the mic button for any other failure of the mic or of speech recognition. Two short sentences: it failed, try again.`,
+    endedElsewhere: `In ${CHAT}: a line above the chat box when the chat was closed from another open page of Lianki; it reconnects when the user comes back to this page.`,
+    rateLimited: `In ${CHAT}: a line above the chat box when the user sent too many messages; the last one was not sent; {n} is how many minutes to wait. Keep {n}.`,
+    sttServersTitle: `In ${CHAT}: the heading of a small card shown once per device when the mic turns on and the user may use Lianki's own speech-to-text servers: they turn speech into text faster, while the user speaks. A short noun phrase.`,
+    sttServersBody: `In ${CHAT}: the text of that card: the voice is sent to Lianki's speech servers, which write it out while the user speaks; the audio is not stored, only what the user sends is kept; free for now. Call them only 'Lianki's speech servers' (never a computer or a person). Two or three short sentences.`,
+    sttServersAgree: `In ${CHAT}: the card's main button: agree and use Lianki's speech servers from now on, on this device. An imperative phrase.`,
+    sttServersLater: `In ${CHAT}: the card's second button: do not use them now (speech recognition stays as it was). The platform's usual 'Not now'.`,
+    addressed: `In ${CHAT}: screen-reader label of a small avatar after one of the user's own messages, showing which assistant the message called by name (e.g. it started with 'coco, …'); {name} is that assistant's name, a proper name shown as is (coco, 杰咪, 小克). A short label, a colon, then {name}; keep {name}.`,
+    liveSpeaking: `In ${CHAT}: tooltip and screen-reader label of the newest line in the conversation while the user is speaking into the mic: his words appear there as they are recognised, but the line has not been sent to the partner yet. A short phrase: 'speaking', a dash, 'not sent yet'.`,
+    liveSending: `In ${CHAT}: the same spoken line just after it was sent, until the server confirms it (a second or so). One word with an ellipsis, like a chat app's 'Sending…'.`,
+    liveNotSent: `In ${CHAT}: a small visible tag on the user's spoken line when sending it failed (offline); a 'Retry' button follows it. Two words, like a chat app's 'Not sent'.`,
+    liveRetry: `In ${CHAT}: the button after 'Not sent' that sends the spoken line again. One imperative word, like a chat app's 'Retry'.`,
+  };
 
   // packages/debug-chat/src/ui-strings.ts
   function isZh(lang = globalThis.document?.documentElement.lang) {
@@ -2118,7 +4193,571 @@
     return remove;
   }
 
+  // src/pill-chat-trust.ts
+  var LICHAT_SITES_KEY = "lianki_lichat_sites";
+  var PILLCHAT_ON_KEY = "lianki_pillchat_on";
+  var PILLCHAT_RECHECK_MS = 60000;
+  var HOST_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/;
+  var validHost = (h) =>
+    typeof h === "string" && h.length > 0 && h.length <= 253 && HOST_RE.test(h);
+  var siteKey = (hostname) => {
+    const h = String(hostname ?? "").toLowerCase();
+    return validHost(h) ? h : null;
+  };
+  function parseSites(raw) {
+    let v = raw;
+    if (typeof raw === "string") {
+      try {
+        v = JSON.parse(raw);
+      } catch {
+        return {};
+      }
+    }
+    const out = Object.create(null);
+    if (!v || typeof v !== "object" || Array.isArray(v)) return out;
+    for (const [h, d] of Object.entries(v)) {
+      if (validHost(h) && (d === "allow" || d === "never")) out[h] = d;
+    }
+    return out;
+  }
+  function trustStore(gm) {
+    const read = () => parseSites(gm.getValue(LICHAT_SITES_KEY, "{}"));
+    const write = (s) => gm.setValue(LICHAT_SITES_KEY, JSON.stringify(s));
+    return {
+      decision(host) {
+        const k = siteKey(host);
+        return k ? (read()[k] ?? null) : null;
+      },
+      set(host, d) {
+        const k = siteKey(host);
+        if (!k) return;
+        write({ ...read(), [k]: d });
+      },
+      forget(host) {
+        const s = { ...read() };
+        const k = siteKey(host);
+        if (!k || !(k in s)) return;
+        delete s[k];
+        write(s);
+      },
+      list() {
+        return Object.entries(read()).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      },
+    };
+  }
+  function applyChoice(store, onceHosts, host, choice) {
+    const k = siteKey(host);
+    if (!k) return false;
+    if (choice === "once") {
+      onceHosts.add(k);
+      return true;
+    }
+    if (choice === "always") {
+      store.set(k, "allow");
+      return true;
+    }
+    if (choice === "never") store.set(k, "never");
+    return false;
+  }
+  function allowedHere(store, onceHosts, host) {
+    const k = siteKey(host);
+    if (!k) return false;
+    const d = store.decision(k);
+    if (d === "never") return false;
+    return d === "allow" || onceHosts.has(k);
+  }
+  function flagMirrorOn(raw) {
+    const v = typeof raw === "string" ? safeJson(raw) : raw;
+    return !!v && typeof v === "object" && v.on === true;
+  }
+  function flagRecheckDue(raw, now) {
+    const v = typeof raw === "string" ? safeJson(raw) : raw;
+    const at = v && typeof v === "object" ? v.at : undefined;
+    return (
+      typeof at !== "number" || !Number.isFinite(at) || now - at >= PILLCHAT_RECHECK_MS || at > now
+    );
+  }
+  function safeJson(s) {
+    try {
+      return JSON.parse(s);
+    } catch {
+      return null;
+    }
+  }
+  function pillEntry(o) {
+    if (!o.flagOn || !o.top || !o.host || o.decision === "never") return "hidden";
+    return o.isolated ? "show" : "note";
+  }
+
+  // src/pill-chat-ui.ts
+  var css2 = (el, rules) => {
+    for (const [k, v] of rules) el.style.setProperty(k, v, "important");
+  };
+  function palette(win) {
+    let dark = false;
+    try {
+      dark = !!win?.matchMedia?.("(prefers-color-scheme: dark)").matches;
+    } catch {}
+    return dark
+      ? {
+          surface: "oklch(0.24 0.01 65)",
+          text: "oklch(0.95 0.01 82)",
+          muted: "oklch(0.8 0.01 82)",
+          line: "oklch(0.95 0.01 82 / 0.18)",
+          warnBg: "oklch(0.32 0.06 70)",
+          warnText: "oklch(0.95 0.04 85)",
+          primary: "oklch(0.78 0.11 250)",
+          primaryText: "oklch(0.2 0.03 250)",
+          button: "oklch(0.32 0.01 65)",
+          scrim: "oklch(0 0 0 / 0.45)",
+        }
+      : {
+          surface: "oklch(0.985 0.006 82)",
+          text: "oklch(0.25 0.02 65)",
+          muted: "oklch(0.42 0.02 65)",
+          line: "oklch(0.25 0.02 65 / 0.15)",
+          warnBg: "oklch(0.95 0.05 85)",
+          warnText: "oklch(0.32 0.06 60)",
+          primary: "oklch(0.45 0.13 250)",
+          primaryText: "oklch(0.99 0 0)",
+          button: "oklch(0.93 0.01 82)",
+          scrim: "oklch(0 0 0 / 0.3)",
+        };
+  }
+  function modal(doc, p, label, onDismiss) {
+    const host = doc.createElement("div");
+    css2(host, [
+      ["all", "initial"],
+      ["display", "block"],
+      ["position", "fixed"],
+      ["inset", "0"],
+      ["z-index", "2147483647"],
+    ]);
+    const root = host.attachShadow({ mode: "closed" });
+    const scrim = doc.createElement("div");
+    css2(scrim, [
+      ["all", "initial"],
+      ["display", "flex"],
+      ["position", "fixed"],
+      ["inset", "0"],
+      ["align-items", "center"],
+      ["justify-content", "center"],
+      ["padding", "16px"],
+      ["background", p.scrim],
+      ["box-sizing", "border-box"],
+    ]);
+    const panel = doc.createElement("div");
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-modal", "true");
+    panel.setAttribute("aria-label", label);
+    css2(panel, [
+      ["all", "initial"],
+      ["display", "flex"],
+      ["flex-direction", "column"],
+      ["gap", "12px"],
+      ["box-sizing", "border-box"],
+      ["width", "min(380px, 100%)"],
+      ["max-height", "calc(100vh - 32px)"],
+      ["overflow", "auto"],
+      ["padding", "16px"],
+      ["border-radius", "14px"],
+      ["background", p.surface],
+      ["color", p.text],
+      ["border", `1px solid ${p.line}`],
+      ["box-shadow", "0 8px 32px oklch(0 0 0 / 0.3)"],
+      ["font", "14px/20px system-ui, sans-serif"],
+    ]);
+    scrim.append(panel);
+    root.append(scrim);
+    scrim.addEventListener("click", (e) => {
+      if (e.isTrusted && e.target === scrim) onDismiss();
+    });
+    host.addEventListener("keydown", (e) => {
+      if (e.isTrusted && e.key === "Escape") onDismiss();
+    });
+    (doc.documentElement ?? doc.body).append(host);
+    return { host, panel, remove: () => host.remove() };
+  }
+  function button(doc, text, kind, p, act) {
+    const b = doc.createElement("button");
+    b.type = "button";
+    b.textContent = text;
+    css2(b, [
+      ["all", "initial"],
+      ["box-sizing", "border-box"],
+      ["min-height", "44px"],
+      ["padding", kind === "icon" ? "0" : "10px 14px"],
+      ["border-radius", "10px"],
+      ["font", "600 14px/20px system-ui, sans-serif"],
+      ["text-align", "center"],
+      ["cursor", "pointer"],
+      ["color", kind === "primary" ? p.primaryText : p.text],
+      ["background", kind === "primary" ? p.primary : kind === "plain" ? p.button : "transparent"],
+      ...(kind === "icon"
+        ? [
+            ["width", "44px"],
+            ["font-size", "20px"],
+          ]
+        : []),
+    ]);
+    b.addEventListener("click", (e) => {
+      if (e.isTrusted) act();
+    });
+    b.addEventListener("focus", () => css2(b, [["outline", `2px solid ${p.primary}`]]));
+    b.addEventListener("blur", () => css2(b, [["outline", "none"]]));
+    return b;
+  }
+  function text(doc, s, rules) {
+    const el = doc.createElement("div");
+    el.textContent = s;
+    css2(el, [
+      ["all", "initial"],
+      ["display", "block"],
+      ["font", "inherit"],
+      ["color", "inherit"],
+      ...rules,
+    ]);
+    return el;
+  }
+  function trustDialog(d) {
+    const t = d.strings;
+    const p = palette(d.win);
+    let done;
+    const result = new Promise((resolve) => (done = resolve));
+    const title = t.promptTitle.replace("{host}", d.host);
+    let shell = null;
+    const finish = (c) => {
+      shell?.remove();
+      shell = null;
+      done(c);
+    };
+    shell = modal(d.doc, p, title, () => finish("dismiss"));
+    const head = d.doc.createElement("div");
+    css2(head, [
+      ["all", "initial"],
+      ["display", "flex"],
+      ["align-items", "flex-start"],
+      ["gap", "8px"],
+    ]);
+    const h = text(d.doc, title, [
+      ["font", "600 16px/22px system-ui, sans-serif"],
+      ["flex", "1"],
+      ["overflow-wrap", "anywhere"],
+      ["padding-top", "10px"],
+    ]);
+    h.setAttribute("role", "heading");
+    const x = button(d.doc, "×", "icon", p, () => finish("dismiss"));
+    x.setAttribute("aria-label", t.notNow);
+    x.title = t.notNow;
+    head.append(h, x);
+    const body = text(d.doc, t.promptBody, [["color", p.muted]]);
+    const warn = text(d.doc, t.promptWarn, [
+      ["background", p.warnBg],
+      ["color", p.warnText],
+      ["padding", "8px 10px"],
+      ["border-radius", "8px"],
+    ]);
+    warn.setAttribute("role", "note");
+    const row = d.doc.createElement("div");
+    css2(row, [
+      ["all", "initial"],
+      ["display", "flex"],
+      ["flex-direction", "column"],
+      ["gap", "8px"],
+    ]);
+    const always = button(d.doc, t.allowAlways, "primary", p, () => finish("always"));
+    row.append(
+      always,
+      button(d.doc, t.allowOnce, "plain", p, () => finish("once")),
+      button(d.doc, t.neverHere, "plain", p, () => finish("never")),
+    );
+    shell.panel.append(head, body, warn, row);
+    try {
+      x.focus();
+    } catch {}
+    return {
+      result,
+      remove: () => finish("dismiss"),
+    };
+  }
+  function sitesDialog(d) {
+    const t = d.strings;
+    const p = palette(d.win);
+    let closedResolve;
+    const closed = new Promise((r) => (closedResolve = r));
+    let shell = null;
+    const close = () => {
+      shell?.remove();
+      shell = null;
+      closedResolve();
+    };
+    shell = modal(d.doc, p, t.sitesTitle, close);
+    const h = text(d.doc, t.sitesTitle, [["font", "600 16px/22px system-ui, sans-serif"]]);
+    h.setAttribute("role", "heading");
+    const list = d.doc.createElement("div");
+    css2(list, [
+      ["all", "initial"],
+      ["display", "flex"],
+      ["flex-direction", "column"],
+      ["gap", "4px"],
+      ["font", "inherit"],
+      ["color", "inherit"],
+    ]);
+    const label = (v) => (v === "allow" ? t.sitesAllowed : t.sitesNever);
+    const render = () => {
+      list.replaceChildren();
+      const rows = d.store.list();
+      if (!rows.length) {
+        list.append(text(d.doc, t.sitesEmpty, [["color", p.muted]]));
+        return;
+      }
+      for (const [host, v] of rows) {
+        const row = d.doc.createElement("div");
+        css2(row, [
+          ["all", "initial"],
+          ["display", "flex"],
+          ["align-items", "center"],
+          ["gap", "8px"],
+          ["padding", "4px 0"],
+          ["border-bottom", `1px solid ${p.line}`],
+          ["font", "inherit"],
+          ["color", "inherit"],
+        ]);
+        const name = text(d.doc, host, [
+          ["flex", "1"],
+          ["min-width", "0"],
+          ["overflow-wrap", "anywhere"],
+        ]);
+        const state = text(d.doc, label(v), [
+          ["color", p.muted],
+          ["font-size", "13px"],
+        ]);
+        const forget = button(d.doc, t.forget, "plain", p, () => {
+          d.store.forget(host);
+          d.onChange?.(host);
+          render();
+        });
+        forget.setAttribute("aria-label", `${t.forget}: ${host}`);
+        row.append(name, state, forget);
+        list.append(row);
+      }
+    };
+    render();
+    const closeBtn = button(d.doc, t.close, "primary", p, close);
+    shell.panel.append(h, list, closeBtn);
+    try {
+      closeBtn.focus();
+    } catch {}
+    return { remove: close, closed };
+  }
+  function blockedNote(d) {
+    const t = d.strings;
+    const p = palette(d.win);
+    const host = d.doc.createElement("div");
+    css2(host, [
+      ["all", "initial"],
+      ["display", "block"],
+      ["position", "fixed"],
+      ["right", "8px"],
+      ["bottom", "8px"],
+      ["z-index", "2147483647"],
+    ]);
+    const root = host.attachShadow({ mode: "closed" });
+    const box = d.doc.createElement("div");
+    box.setAttribute("role", "status");
+    css2(box, [
+      ["all", "initial"],
+      ["display", "flex"],
+      ["gap", "8px"],
+      ["align-items", "flex-start"],
+      ["max-width", "min(320px, calc(100vw - 16px))"],
+      ["padding", "10px 12px"],
+      ["border-radius", "12px"],
+      ["background", p.surface],
+      ["color", p.text],
+      ["border", `1px solid ${p.line}`],
+      ["font", "13px/18px system-ui, sans-serif"],
+    ]);
+    const msg = text(d.doc, t.blocked, []);
+    const link = d.doc.createElement("a");
+    link.href = d.origin;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = t.openLianki;
+    css2(link, [
+      ["display", "block"],
+      ["margin-top", "4px"],
+      ["color", p.primary],
+      ["text-decoration", "underline"],
+    ]);
+    msg.append(link);
+    const remove = () => host.remove();
+    const x = button(d.doc, "×", "icon", p, remove);
+    x.setAttribute("aria-label", t.close);
+    box.append(msg, x);
+    root.append(box);
+    (d.doc.documentElement ?? d.doc.body).append(host);
+    return remove;
+  }
+
+  // src/pill-chat.ts
+  async function mirrorPillChatFlag(d) {
+    const now = d.now?.() ?? Date.now();
+    if (!flagRecheckDue(d.getValue(PILLCHAT_ON_KEY, null), now)) return null;
+    const on = await askFlag(d);
+    d.setValue(PILLCHAT_ON_KEY, JSON.stringify({ on, at: now }));
+    return on;
+  }
+  async function askFlag(d) {
+    try {
+      const r = await d.gmFetch(`${d.origin}/api/ext/pill-chat`, { credentials: "include" });
+      if (!r.ok) return false;
+      const body = await r.json();
+      return body?.on === true;
+    } catch {
+      return false;
+    }
+  }
+  function pillChat(d) {
+    const doc = d.doc ?? document;
+    const win = d.win ?? globalThis;
+    const host = siteKey(d.hostname ?? location.hostname);
+    const top = d.top ?? window.self === window.top;
+    const strings = d.strings ?? pillChatStrings();
+    const store = trustStore(d);
+    const once = new Set();
+    const isolated = isolatedWorld(d.info);
+    const report = d.report ?? (() => {});
+    let open = null;
+    let busy = false;
+    let note = null;
+    const entry = () =>
+      pillEntry({
+        flagOn: flagMirrorOn(d.getValue(PILLCHAT_ON_KEY, null)),
+        top,
+        isolated,
+        decision: host ? store.decision(host) : null,
+        host,
+      });
+    const prompt = d.prompt ?? ((h) => trustDialog({ doc, win, strings, host: h }).result);
+    const ticket = async () => {
+      try {
+        const r = await d.gmFetch(`${d.origin}/api/debug/partner-ticket`, {
+          method: "POST",
+          headers: { "x-lianki-userscript": "1" },
+          credentials: "include",
+        });
+        if (!r.ok) return null;
+        const body = await r.json();
+        return typeof body?.ticket === "string" ? body.ticket : null;
+      } catch {
+        return null;
+      }
+    };
+    const close = () => {
+      open?.destroy();
+      open = null;
+      note?.();
+      note = null;
+    };
+    async function openChat() {
+      const e = entry();
+      if (e === "hidden" || !host) return "hidden";
+      if (e === "note") {
+        note?.();
+        note = pageRealmNote(doc, d.origin, () => store.set(host, "never"));
+        return "note";
+      }
+      if (open) {
+        close();
+        return "closed";
+      }
+      if (busy) return "busy";
+      busy = true;
+      try {
+        if (!allowedHere(store, once, host)) {
+          const choice = await prompt(host);
+          if (!applyChoice(store, once, host, choice))
+            return choice === "never" ? "never" : "denied";
+        }
+        if (!(await askFlag(d))) {
+          d.setValue(PILLCHAT_ON_KEY, JSON.stringify({ on: false, at: d.now?.() ?? Date.now() }));
+          return "off";
+        }
+        const shell = (d.frame ?? frameShell)({
+          doc,
+          win,
+          origin: d.origin,
+          label: `${host}${d.path ?? location.pathname}`.slice(0, 300),
+          ticket,
+          gripLabel: EMBED_STRINGS[embedLang()].grip,
+          pos: {
+            get: () => {
+              const p = d.getValue(PARTNER_POS_KEY, null);
+              return p && Number.isFinite(p.x) && Number.isFinite(p.y) ? p : null;
+            },
+            set: (p) => d.setValue(PARTNER_POS_KEY, { x: Math.round(p.x), y: Math.round(p.y) }),
+          },
+        });
+        let loads = 0;
+        shell.iframe.addEventListener("load", () => {
+          if (++loads > 1) {
+            report("pill-chat-navigated", host);
+            if (open === shell) close();
+            else shell.destroy();
+          }
+        });
+        open = shell;
+        const how = await shell.result;
+        report("pill-chat-frame", `${how} ${host}`);
+        if (how === "ready" && open === shell) return "ready";
+        if (open === shell) open = null;
+        shell.destroy();
+        note?.();
+        note = blockedNote({ doc, win, strings, origin: d.origin });
+        return "blocked";
+      } finally {
+        busy = false;
+      }
+    }
+    function manage(onChange) {
+      return sitesDialog({ doc, win, strings, store, onChange });
+    }
+    return {
+      entry,
+      open: openChat,
+      close,
+      manage,
+      strings,
+      isOpen: () => !!open,
+      flagOn: () => top && flagMirrorOn(d.getValue(PILLCHAT_ON_KEY, null)),
+    };
+  }
+
+  // lib/review-filters.ts
+  var REVIEW_FILTERS_KEY = "lk:review-filters";
+  var REVIEW_FILTERS_EVENT = "lk:review-filters-changed";
+  function parseFilters(raw) {
+    if (typeof raw !== "string" || !raw) return null;
+    try {
+      const v = JSON.parse(raw);
+      return Array.isArray(v) ? v : null;
+    } catch {
+      return null;
+    }
+  }
+  function deviceFilters(own, isMobile, accountCopy) {
+    return parseFilters(own) ?? (isMobile ? (accountCopy ?? []) : []);
+  }
+  function mirrorReviewFilters(store, setValue) {
+    try {
+      const raw = store.getItem(REVIEW_FILTERS_KEY);
+      if (parseFilters(raw)) setValue(REVIEW_FILTERS_KEY, raw);
+    } catch {}
+  }
+
   // src/lianki.user.ts
+  var US = userscriptStrings();
   if (window.self === window.top) {
     globalThis.unload_Lianki?.();
     globalThis.unload_Lianki = main();
@@ -2389,19 +5028,31 @@
         })
         .filter(Boolean);
     }
-    getDueCards(limit = 10, preferOrigin = null, order = "newest") {
+    getDueCards(limit = 10, preferOrigin = null, order = "newest", focus = null) {
       const now = new Date();
       const onOrigin = (e) => (preferOrigin !== null && originOf(e.url) === preferOrigin ? 1 : 0);
       const dir = order === "newest" ? -1 : 1;
-      return this._index()
+      const candidates = this._index()
         .filter((e) => !e.del && new Date(e.due) <= now)
-        .sort((a, b) => onOrigin(b) - onOrigin(a) || dir * (new Date(a.due) - new Date(b.due)))
-        .slice(0, limit)
-        .map((e) => {
-          const raw = GM_getValue(CARD_PREFIX + e.hash, "");
-          return raw ? { url: e.url, ...JSON.parse(raw) } : null;
-        })
-        .filter(Boolean);
+        .sort((a, b) => onOrigin(b) - onOrigin(a) || dir * (new Date(a.due) - new Date(b.due)));
+      const out = [];
+      for (const e of candidates) {
+        if (out.length >= limit) break;
+        const raw = GM_getValue(CARD_PREFIX + e.hash, "");
+        if (!raw) continue;
+        let parsed;
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          continue;
+        }
+        const card = { url: e.url, ...parsed };
+        if (focus && !focusMatches(focus, { url: e.url, title: card.note?.title ?? card.title })) {
+          continue;
+        }
+        out.push(card);
+      }
+      return out;
     }
   }
 
@@ -2446,6 +5097,32 @@
       );
     }
   }
+  var FOCUS_GM_KEY = "lk:focus";
+  function readFocus() {
+    try {
+      return parseFocus(GM_getValue(FOCUS_GM_KEY, ""));
+    } catch {
+      return null;
+    }
+  }
+  function writeFocus(focus) {
+    try {
+      if (focus) GM_setValue(FOCUS_GM_KEY, serializeFocus(focus));
+      else GM_deleteValue(FOCUS_GM_KEY);
+    } catch (e) {
+      console.error("[Lianki] could not store the review focus:", e);
+    }
+  }
+  function drainFocusInbox() {
+    try {
+      const msg = parseFocusInbox(localStorage.getItem(FOCUS_INBOX_KEY));
+      localStorage.removeItem(FOCUS_INBOX_KEY);
+      if (msg) writeFocus(msg.focus);
+      const now = readFocus();
+      if (now) localStorage.setItem(FOCUS_GM_KEY, serializeFocus(now));
+      else localStorage.removeItem(FOCUS_GM_KEY);
+    } catch {}
+  }
   function drainPurgeQueue(cs) {
     let req;
     try {
@@ -2476,6 +5153,7 @@
   async function syncToSiteDB() {
     const cs = new GMCardStorage();
     drainPurgeQueue(cs);
+    drainFocusInbox();
     cs.purgeExpiredTombstones();
     const index = cs._index().filter((e) => !e.del);
     const now = new Date();
@@ -2669,10 +5347,32 @@
       }
     }
     const originHost = new URL(ORIGIN).hostname;
-    if (location.hostname === originHost || location.hostname === "www." + originHost) {
+    if (
+      location.hostname === originHost ||
+      location.hostname === "www." + originHost ||
+      location.hostname === "preview." + originHost
+    ) {
+      const clearPresence = publishUserscriptVersion(
+        document.documentElement,
+        location.origin,
+        GM_info?.script?.version,
+      );
       mirrorPartnerSwitch(localStorage, GM_setValue);
-      setTimeout(() => syncToSiteDB(), 500);
-      return () => {};
+      mirrorPillChatFlag({
+        origin: ORIGIN,
+        gmFetch,
+        getValue: GM_getValue,
+        setValue: GM_setValue,
+      }).catch(() => {});
+      const mirrorFilters = () => mirrorReviewFilters(localStorage, GM_setValue);
+      mirrorFilters();
+      window.addEventListener(REVIEW_FILTERS_EVENT, mirrorFilters);
+      const syncTimer = setTimeout(() => syncToSiteDB(), 500);
+      return () => {
+        clearPresence();
+        clearTimeout(syncTimer);
+        window.removeEventListener(REVIEW_FILTERS_EVENT, mirrorFilters);
+      };
     }
     const ac = new AbortController();
     const { signal } = ac;
@@ -2688,6 +5388,9 @@
     };
     const reviewOrder = () => (userPreferences?.reviewOrder === "oldest" ? "oldest" : "newest");
     const watchTrackingOn = () => userPreferences?.watchTracking !== false;
+    const cleanedTitle = (title, url) =>
+      cleanTitle(title, { url, rules: activeTitleRules(userPreferences?.titleRules) });
+    const pageTitle = () => cleanedTitle(document.title, location.href);
     async function loadPreferences() {
       try {
         const cached = GM_getValue("lk:preferences", "");
@@ -2715,6 +5418,14 @@
       notesSynced: true,
     };
     let fab = null;
+    const liChat = pillChat({
+      origin: ORIGIN,
+      gmFetch,
+      getValue: GM_getValue,
+      setValue: GM_setValue,
+      info: GM_info,
+      report: (what, detail) => console.debug(`[Lianki] ${what}: ${detail}`),
+    });
     let dialog = null;
     let prefetchedNextUrl = null;
     let prefetchLink = null;
@@ -2788,13 +5499,13 @@
       });
     }
     function storeBadge(store) {
-      if (store === "cloud") return { icon: "☁️", title: "Synced to your Lianki account" };
+      if (store === "cloud") return { icon: "☁️", title: US.syncedCloud };
       if (store === "offline") {
-        return { icon: "\uD83D\uDCF4", title: "Offline — saved in this browser, will sync later" };
+        return { icon: "\uD83D\uDCF4", title: US.savedOffline };
       }
       return {
         icon: "\uD83D\uDCBE",
-        title: "Saved in this browser only — sign in to sync (it is free)",
+        title: US.savedLocal,
       };
     }
     function dueCountFromIndex(index, now) {
@@ -2875,9 +5586,16 @@
           body: JSON.stringify({ url, title }),
         }),
       );
+    const buildFocusParam = () => {
+      const focus = readFocus();
+      return focus ? `&include=${encodeURIComponent(focus.query)}` : "";
+    };
     const buildExcludeDomainsParam = () => {
-      if (!isMobile) return "";
-      const patterns = userPreferences.mobileExcludePatterns || [];
+      const patterns = deviceFilters(
+        GM_getValue(REVIEW_FILTERS_KEY, ""),
+        isMobile,
+        userPreferences.mobileExcludePatterns,
+      );
       const values = patterns
         .filter((p) => p && p.enabled !== false && !p.isRegex)
         .filter((p) => p.type === "domain" || p.type === "url")
@@ -2894,7 +5612,10 @@
       });
     const getOptions = (id) => api(`/api/fsrs/options?id=${encodeURIComponent(id)}`);
     const submitReview = (id, rating) =>
-      api(`/api/fsrs/review/${rating}/?id=${encodeURIComponent(id)}${buildExcludeDomainsParam()}`);
+      api(
+        `/api/fsrs/review/${rating}/?id=${encodeURIComponent(id)}` +
+          `${buildExcludeDomainsParam()}${buildFocusParam()}`,
+      );
     const restoreNote = (url, title) =>
       api("/api/fsrs/add", {
         method: "POST",
@@ -2908,7 +5629,9 @@
       );
     const getNextUrl = () => {
       const excludeUrl = `&excludeUrl=${encodeURIComponent(normalizeUrl(location.href))}`;
-      return api(`/api/fsrs/next-url?${buildExcludeDomainsParam().slice(1)}${excludeUrl}`);
+      return api(
+        `/api/fsrs/next-url?${buildExcludeDomainsParam().slice(1)}${excludeUrl}${buildFocusParam()}`,
+      );
     };
     const btn = (bg, extra = "") =>
       `all:initial;display:inline-block;box-sizing:border-box;background:${bg};color:${bg === "transparent" ? "var(--lk-fg)" : "#eee"};border:none;border-radius:8px;padding:8px 14px;cursor:pointer;font-size:13px;font-family:system-ui,sans-serif;min-width:60px;line-height:1.5;text-align:center;${extra}`;
@@ -2970,11 +5693,12 @@
         });
         return b;
       };
-      const slowerBtn = makeBtn("⏪", "Slower (,/v)", () => pardon(-3, 0.7));
-      const liankiBtn = makeBtn("\uD83D\uDD16", "LiCards (Alt+F)", () =>
+      const slowerBtn = makeBtn("⏪", US.slower, () => pardon(-3, 0.7));
+      const liankiBtn = makeBtn("\uD83D\uDD16", US.liCards, () =>
         dialog ? closeDialog() : openDialog(),
       );
-      const fasterBtn = makeBtn("⏩", "Faster (./b)", () => pardon(0, 1.2));
+      liankiBtn.setAttribute(USERSCRIPT_CONTROL_ATTRIBUTE, "card");
+      const fasterBtn = makeBtn("⏩", US.faster, () => pardon(0, 1.2));
       const makeSeparator = () => {
         const sep = document.createElement("div");
         sep.style.cssText =
@@ -2982,6 +5706,39 @@
         return sep;
       };
       container.append(slowerBtn, makeSeparator(), liankiBtn, makeSeparator(), fasterBtn);
+      const liSep = makeSeparator();
+      const liBtn = document.createElement("button");
+      liBtn.type = "button";
+      liBtn.textContent = "Li";
+      liBtn.title = liChat.strings.liTitle;
+      liBtn.setAttribute("aria-label", liChat.strings.liTitle);
+      liBtn.style.cssText = BTN_BASE;
+      liBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (isDragged || !e.isTrusted) return;
+        liChat
+          .open()
+          .then(updateLiEntry)
+          .catch((err) => console.error("[Lianki] Li chat failed:", err));
+      });
+      const updateLiEntry = () => {
+        const show = liChat.entry() !== "hidden" ? "" : "none";
+        liSep.style.display = show;
+        liBtn.style.display = show;
+      };
+      updateLiEntry();
+      document.addEventListener(
+        "visibilitychange",
+        () => document.visibilityState === "visible" && updateLiEntry(),
+        { signal },
+      );
+      container.append(liSep, liBtn);
+      if (liChat.flagOn() && typeof GM_registerMenuCommand === "function")
+        GM_registerMenuCommand(liChat.strings.sitesMenu, () => {
+          const m = liChat.manage(() => updateLiEntry());
+          m.closed.then(updateLiEntry);
+        });
       let pageHasCard = false;
       const updateLiankiIcon = () => {
         let hasCard = false;
@@ -2993,7 +5750,7 @@
         const icon = hasCard ? "\uD83D\uDCD7" : "\uD83D\uDD16";
         if (liankiBtn.textContent !== icon) {
           liankiBtn.textContent = icon;
-          liankiBtn.title = hasCard ? "Review this card (Alt+F)" : "Add to LiCards (Alt+F)";
+          liankiBtn.title = hasCard ? US.reviewCard : US.addCard;
         }
       };
       addInterval(updateLiankiIcon, 1000);
@@ -3058,7 +5815,7 @@
       const SWIPE_MIN = 40;
       const SWIPE_UP = -1;
       const SWIPE_RATINGS = { left: 1, down: 2, right: 4, up: SWIPE_UP };
-      const RATING_LABELS = { 1: "Again", 2: "Hard", 4: "Easy", [SWIPE_UP]: "Open" };
+      const RATING_LABELS = { 1: US.again, 2: US.hard, 4: US.easy, [SWIPE_UP]: US.open };
       let swiping = false;
       let swipeRating = 0;
       const swipeDirection = (dx, dy) => {
@@ -3304,8 +6061,22 @@
       const badge = document.createElement("span");
       const { icon, title } = storeBadge(cardStore);
       const due = offlineReady ? dueCountFromIndex(cardStorage._index(), new Date()) : null;
-      badge.textContent = due === null ? icon : `${icon} ${due} due`;
-      badge.title = due === null ? title : `${title} · ${due} card(s) due`;
+      const activeFocus = readFocus();
+      const focusText = activeFocus ? ` · \uD83C\uDFAF ${activeFocus.query}` : "";
+      badge.textContent =
+        (due === null ? icon : `${icon} ${fillUs(US.due, { n: due })}`) + focusText;
+      badge.title =
+        (due === null ? title : `${title} · ${fillUs(US.due, { n: due })}`) +
+        (activeFocus
+          ? ` · ${fillUs(US.focusActive, {
+              focus: describeFocus(activeFocus, Date.now(), {
+                off: "",
+                untilCleared: US.focusUntilCleared,
+                minsLeft: US.focusMinsLeft,
+                hoursLeft: US.focusHoursLeft,
+              }),
+            })}`
+          : "");
       Object.assign(badge.style, {
         marginLeft: "8px",
         fontSize: "12px",
@@ -3339,7 +6110,7 @@
         const spinner = document.createElement("span");
         spinner.className = "lk-spinner";
         spinRow.appendChild(spinner);
-        spinRow.appendChild(document.createTextNode("Adding note…"));
+        spinRow.appendChild(document.createTextNode(US.adding));
         const urlDiv = document.createElement("div");
         Object.assign(urlDiv.style, {
           color: "var(--lk-muted)",
@@ -3353,19 +6124,8 @@
       } else if (phase === "error") {
         const errDiv = document.createElement("div");
         errDiv.style.color = "var(--lk-error)";
-        errDiv.textContent = `Error: ${error}`;
+        errDiv.textContent = friendlyError(error, US);
         dialog.appendChild(errDiv);
-        if (state.errorDetails) {
-          const detailDiv = document.createElement("div");
-          Object.assign(detailDiv.style, {
-            fontSize: "11px",
-            color: "var(--lk-muted)",
-            marginTop: "4px",
-            wordBreak: "break-all",
-          });
-          detailDiv.textContent = state.errorDetails;
-          dialog.appendChild(detailDiv);
-        }
         const btnRow = document.createElement("div");
         Object.assign(btnRow.style, {
           display: "flex",
@@ -3375,12 +6135,12 @@
         });
         const loginBtn = document.createElement("button");
         loginBtn.setAttribute("style", btn("#2a5f8f"));
-        loginBtn.textContent = "Login to Lianki";
+        loginBtn.textContent = US.signIn;
         loginBtn.addEventListener("click", () => window.open(ORIGIN, "_blank"));
         btnRow.appendChild(loginBtn);
         const copyBtn = document.createElement("button");
         copyBtn.setAttribute("style", btn("#444"));
-        copyBtn.textContent = "Copy error";
+        copyBtn.textContent = US.copyError;
         copyBtn.addEventListener("click", () => {
           const parts = [
             `Error: ${error}`,
@@ -3403,9 +6163,9 @@ ${state.errorDetails}`);
             document.execCommand("copy");
             ta.remove();
           });
-          copyBtn.textContent = "Copied!";
+          copyBtn.textContent = US.copied;
           setTimeout(() => {
-            copyBtn.textContent = "Copy error";
+            copyBtn.textContent = US.copyError;
           }, 2000);
         });
         btnRow.appendChild(copyBtn);
@@ -3419,7 +6179,7 @@ ${state.errorDetails}`);
           opacity: ".8",
         });
         const bold = document.createElement("b");
-        bold.textContent = document.title || location.href;
+        bold.textContent = pageTitle() || location.href;
         titleDiv.appendChild(bold);
         dialog.appendChild(titleDiv);
         const btnRow = document.createElement("div");
@@ -3432,31 +6192,37 @@ ${state.errorDetails}`);
         for (const o of options) {
           const b = document.createElement("button");
           b.setAttribute("style", btn("#2a5f8f"));
-          b.appendChild(document.createTextNode(o.label));
+          b.appendChild(
+            document.createTextNode(
+              [US.again, US.hard, US.good, US.easy][Number(o.rating) - 1] ?? o.label,
+            ),
+          );
           b.appendChild(document.createElement("br"));
           const small = document.createElement("small");
           Object.assign(small.style, { color: "rgba(255,255,255,0.9)", fontSize: "11px" });
           small.textContent = o.due;
           b.appendChild(small);
-          b.addEventListener("click", () => doReview(Number(o.rating)));
+          b.setAttribute(CHOICE_ATTR, String(o.rating));
+          b.addEventListener("click", () => rate(Number(o.rating)));
           btnRow.appendChild(b);
         }
         dialog.appendChild(btnRow);
         const deleteBtn = document.createElement("button");
         deleteBtn.setAttribute("style", btn("#7a2a2a"));
-        deleteBtn.textContent = "Delete";
-        deleteBtn.addEventListener("click", doDelete);
+        deleteBtn.textContent = US.delete;
+        deleteBtn.setAttribute(CHOICE_ATTR, "delete");
+        deleteBtn.addEventListener("click", () => chooseDelete());
         dialog.appendChild(deleteBtn);
         const hints = document.createElement("div");
         Object.assign(hints.style, { marginTop: "14px", opacity: ".6", fontSize: "11px" });
-        hints.textContent = "A/H=Again · S/J=Hard · W/K=Good · D/L=Easy · T/M=Delete · Esc=Close";
+        hints.textContent = US.hints;
         dialog.appendChild(hints);
         const notesRow = document.createElement("div");
         Object.assign(notesRow.style, { marginTop: "10px", position: "relative" });
         const notesInput = document.createElement("input");
         notesInput.type = "text";
         notesInput.maxLength = 128;
-        notesInput.placeholder = "Notes…";
+        notesInput.placeholder = US.notes;
         notesInput.value = state.notes;
         notesInput.tabIndex = -1;
         Object.assign(notesInput.style, {
@@ -3507,9 +6273,13 @@ ${state.errorDetails}`);
         msgDiv.textContent = message;
         dialog.appendChild(msgDiv);
         const restoreBtn = document.createElement("button");
-        restoreBtn.textContent = "Restore it (R)";
+        restoreBtn.textContent = US.restore;
         restoreBtn.setAttribute("style", btn("#2d6a4f"));
-        restoreBtn.addEventListener("click", doRestore);
+        restoreBtn.setAttribute(CHOICE_ATTR, "restore");
+        restoreBtn.addEventListener("click", () => {
+          flashChoice("restore");
+          doRestore();
+        });
         dialog.appendChild(restoreBtn);
         const hint = document.createElement("div");
         Object.assign(hint.style, {
@@ -3517,7 +6287,7 @@ ${state.errorDetails}`);
           color: "var(--lk-muted)",
           marginTop: "8px",
         });
-        hint.textContent = "Restoring keeps its review history.";
+        hint.textContent = US.restoreHint;
         dialog.appendChild(hint);
       } else if (phase === "reviewed") {
         const msgDiv = document.createElement("div");
@@ -3538,8 +6308,8 @@ ${state.errorDetails}`);
           gap: "4px",
         });
         const queue = queueStorage.getQueue();
-        if (!navigator.onLine) indicator.textContent = "\uD83D\uDCF4 Offline";
-        else if (syncInProgress) indicator.textContent = "\uD83D\uDD04 Syncing...";
+        if (!navigator.onLine) indicator.textContent = `\uD83D\uDCF4 ${US.offline}`;
+        else if (syncInProgress) indicator.textContent = `\uD83D\uDD04 ${US.syncing}`;
         else if (queue.length > 0) indicator.textContent = `⏳ ${queue.length}`;
         else indicator.textContent = "✓";
         dialog.appendChild(indicator);
@@ -3554,7 +6324,7 @@ ${state.errorDetails}`);
       dialog.focus();
       keepFocusInDialog();
       const url = normalizeUrl(location.href);
-      addNote(url, document.title)
+      addNote(url, pageTitle())
         .then((note) => {
           state.noteId = note._id;
           state.notes = note.notes ?? "";
@@ -3614,7 +6384,7 @@ ${state.errorDetails}`);
         prefetchedNextUrl = result.nextUrl ?? null;
         if (result.nextUrl) prefetchNextPage(result.nextUrl);
         const opt = state.options.find((o) => Number(o.rating) === rating);
-        await afterReview(`Reviewed! Next due: ${opt?.due ?? "?"}`);
+        await afterReview(fillUs(US.reviewed, { due: opt?.due ?? "?" }));
       } catch (err) {
         state.phase = "error";
         state.error = err.message;
@@ -3627,7 +6397,7 @@ ${state.errorDetails}`);
       try {
         if (offlineReady) cardStorage.restoreCard(url);
         gmCacheInvalidate(noteKey(url));
-        await restoreNote(url, document.title);
+        await restoreNote(url, pageTitle());
         closeDialog();
         setTimeout(openDialog, 0);
       } catch (err) {
@@ -3650,7 +6420,12 @@ ${state.errorDetails}`);
         gmCacheInvalidate(noteKey(url));
         if (offlineReady) {
           try {
-            const dueCards = cardStorage.getDueCards(2, location.origin, reviewOrder());
+            const dueCards = cardStorage.getDueCards(
+              2,
+              location.origin,
+              reviewOrder(),
+              readFocus(),
+            );
             const nextCard = dueCards.find((c) => c.url !== url);
             prefetchedNextUrl = nextCard?.url ?? null;
             if (prefetchedNextUrl) prefetchNextPage(prefetchedNextUrl);
@@ -3671,7 +6446,7 @@ ${state.errorDetails}`);
         } else if (offlineReady) {
           queueStorage.addToQueue("delete", { url, noteId: state.noteId }, newHLC(deviceId));
         }
-        await afterReview("Deleted!");
+        await afterReview(US.deleted);
       } catch (err) {
         state.phase = "error";
         state.error = err.message;
@@ -3708,15 +6483,16 @@ ${state.errorDetails}`);
       let nextTitle = null;
       prefetchedNextUrl = null;
       if (!nextUrl) {
-        state.message = "Loading next card…";
+        state.message = US.loadingNext;
         renderDialog();
         const data = await getNextUrl().catch(() => ({ url: null, title: null }));
         nextUrl = data.url;
         nextTitle = data.title;
         if (nextUrl) {
           prefetchNextPage(nextUrl);
-          state.message = `Redirecting to:
-${nextTitle || nextUrl}`;
+          state.message = fillUs(US.opening, {
+            title: (nextTitle && cleanedTitle(nextTitle, nextUrl)) || nextUrl,
+          });
           renderDialog();
         }
       }
@@ -3728,8 +6504,7 @@ ${nextTitle || nextUrl}`;
         if (!probe.ok) {
           console.warn("[Lianki] Next card is unreachable, skipping:", nextUrl);
           markUnreachable(nextUrl);
-          state.message = `Skipped an unreachable page:
-${nextUrl}`;
+          state.message = fillUs(US.skipped, { url: nextUrl });
           renderDialog();
           prefetchedNextUrl = null;
           const again = await getNextUrl().catch(() => ({ url: null }));
@@ -3738,7 +6513,7 @@ ${nextUrl}`;
             location.href = again.url;
             return;
           }
-          state.message = "Skipped an unreachable page — nothing else is due.";
+          state.message = US.skippedNone;
           renderDialog();
           setTimeout(closeDialog, 3000);
           return;
@@ -3757,23 +6532,92 @@ ${nextUrl}`;
         setTimeout(closeDialog, 2000);
       }
     }
+    function promptForFocus() {
+      if (!dialog || dialog.querySelector("[data-lk-focus-input]")) return;
+      const current = readFocus();
+      const row = document.createElement("div");
+      Object.assign(row.style, { display: "flex", gap: "6px", margin: "8px 0" });
+      const input = document.createElement("input");
+      input.setAttribute("data-lk-focus-input", "1");
+      input.placeholder = US.focusPlaceholder;
+      input.value = current?.query ?? "";
+      Object.assign(input.style, {
+        flex: "1",
+        padding: "6px 8px",
+        fontSize: "13px",
+        borderRadius: "6px",
+        border: "1px solid var(--lk-muted)",
+        background: "rgba(0,0,0,0.25)",
+        color: "inherit",
+      });
+      const apply = () => {
+        const next = makeFocus(input.value);
+        writeFocus(next);
+        row.remove();
+        renderDialog();
+      };
+      input.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") apply();
+        if (e.key === "Escape") row.remove();
+      });
+      const ok = document.createElement("button");
+      ok.textContent = US.focusApply;
+      ok.setAttribute("style", btn("#2a5f8f"));
+      ok.addEventListener("click", apply);
+      row.appendChild(input);
+      row.appendChild(ok);
+      dialog.insertBefore(row, dialog.children[1] ?? null);
+      input.focus();
+      input.select();
+    }
+    const CHOICE_ATTR = "data-lk-choice";
+    function flashChoice(choice) {
+      if (!dialog) return;
+      const el = dialog.querySelector(`[${CHOICE_ATTR}="${choice}"]`);
+      if (!el) return;
+      el.setAttribute("aria-pressed", "true");
+      Object.assign(el.style, {
+        transition: "transform 90ms ease, box-shadow 140ms ease, filter 140ms ease",
+        boxShadow: "0 0 0 3px rgba(255,255,255,0.9)",
+        filter: "brightness(1.45)",
+        transform: "scale(0.95)",
+      });
+      setTimeout(() => {
+        if (!el.isConnected) return;
+        Object.assign(el.style, { transform: "scale(1)", filter: "brightness(1.15)" });
+      }, 140);
+    }
+    function rate(rating) {
+      flashChoice(rating);
+      return doReview(rating);
+    }
+    function chooseDelete() {
+      flashChoice("delete");
+      return doDelete();
+    }
     const KEYS = {
-      Digit1: () => doReview(1),
-      KeyA: () => doReview(1),
-      KeyH: () => doReview(1),
-      Digit2: () => doReview(2),
-      KeyS: () => doReview(2),
-      KeyJ: () => doReview(2),
-      Digit3: () => doReview(3),
-      KeyW: () => doReview(3),
-      KeyK: () => doReview(3),
-      Digit4: () => doReview(4),
-      KeyD: () => doReview(4),
-      KeyL: () => doReview(4),
-      KeyR: () => (state.phase === "deleted" ? doRestore() : undefined),
-      Digit5: () => doDelete(),
-      KeyT: () => doDelete(),
-      KeyM: () => doDelete(),
+      Digit1: () => rate(1),
+      KeyA: () => rate(1),
+      KeyH: () => rate(1),
+      Digit2: () => rate(2),
+      KeyS: () => rate(2),
+      KeyJ: () => rate(2),
+      Digit3: () => rate(3),
+      KeyW: () => rate(3),
+      KeyK: () => rate(3),
+      Digit4: () => rate(4),
+      KeyD: () => rate(4),
+      KeyL: () => rate(4),
+      KeyF: () => promptForFocus(),
+      KeyR: () => {
+        if (state.phase !== "deleted") return;
+        flashChoice("restore");
+        return doRestore();
+      },
+      Digit5: () => chooseDelete(),
+      KeyT: () => chooseDelete(),
+      KeyM: () => chooseDelete(),
       Escape: () => closeDialog(),
     };
     function keyAction(k) {
@@ -3784,9 +6628,23 @@ ${nextUrl}`;
       if (k.altKey || k.ctrlKey || k.metaKey || k.shiftKey) return null;
       return KEYS[k.code] ?? null;
     }
+    function typingField(e) {
+      const el = (e.composedPath?.()[0] ?? e.target) || null;
+      if (!el || el.nodeType !== 1) return null;
+      const tag = el.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable
+        ? el
+        : null;
+    }
     document.addEventListener(
       "keydown",
       (e) => {
+        const field = typingField(e);
+        if (field) {
+          const toggle = e.altKey && e.code === "KeyF";
+          const close = e.code === "Escape" && !field.hasAttribute("data-lk-focus-input");
+          if (!toggle && !close) return;
+        }
         const action = keyAction(e);
         if (!action) return;
         e.preventDefault();
@@ -3861,17 +6719,7 @@ ${nextUrl}`;
           return;
         }
         console.log("[Lianki] Redirect detected:", intendedUrl, "→", actualUrl);
-        const confirmed = confirm(
-          `This page redirected from:
-${intendedUrl}
-
-` +
-            `To:
-${actualUrl}
-
-` +
-            `Update the card to point to the new URL?`,
-        );
+        const confirmed = confirm(fillUs(US.redirectConfirm, { from: intendedUrl, to: actualUrl }));
         if (!confirmed) {
           console.log("[Lianki] User declined URL update");
           GM_setValue("lk:nav_intended", "");
@@ -4150,7 +6998,7 @@ ${actualUrl}
       const now = Date.now();
       if (!force && now - watchSavedAt < WATCH_SAVE_MS) return;
       watchSavedAt = now;
-      acc.title = document.title || acc.title;
+      acc.title = pageTitle() || acc.title;
       saveLocalWatch(acc.url, watchSnapshot(acc), acc.dirty);
       if (acc.dirty) watchDirtyAdd(acc.url);
       if (!acc.indexed) {
@@ -4233,7 +7081,7 @@ ${actualUrl}
       watchAcc = {
         url,
         base: stats,
-        title: document.title,
+        title: pageTitle(),
         wall: mine.wall ?? 0,
         media: mine.media ?? 0,
         sessions: mine.sessions ?? 0,
@@ -4432,7 +7280,7 @@ ${actualUrl}
         pill.style.color = rateColor(score);
         pill.style.opacity = "1";
       } else {
-        pill.textContent = "unrated · , slower · . faster";
+        pill.textContent = US.speedUnrated;
         pill.style.color = "#cbd5e1";
         pill.style.opacity = "0.75";
       }
@@ -4485,7 +7333,7 @@ ${actualUrl}
         GM_setValue("lk:heatmap", heatEnabled() ? "0" : "1");
         if (heatEnabled()) paintHeatmap(heatVideo ?? $$("video,audio")[0]);
         else hideHeatmap();
-        centerTooltip(`Difficulty overlay ${heatEnabled() ? "on" : "off"}`);
+        centerTooltip(heatEnabled() ? US.heatOn : US.heatOff);
       },
       { capture: true, signal },
     );
@@ -4556,7 +7404,7 @@ ${actualUrl}
       const url = normalizeUrl(location.href);
       if (offlineReady && cardStorage.isDeleted(url)) {
         state.phase = "deleted";
-        state.message = "You deleted this card.";
+        state.message = US.youDeleted;
         renderDialog();
         return;
       }
@@ -4582,7 +7430,7 @@ ${actualUrl}
           logFail("cache-check", "cache check", err);
         }
       }
-      addNote(url, document.title)
+      addNote(url, pageTitle())
         .then(async (note) => {
           state.noteId = note._id;
           state.notes = note.notes ?? "";
@@ -4623,13 +7471,13 @@ ${actualUrl}
             const localNote = {
               _id: "local:" + hashUrl(url),
               url,
-              title: document.title,
+              title: pageTitle(),
               card: localFSRS.newCard(),
               notes: "",
               hlc: newHLC(deviceId, null),
             };
             cardStorage.setCard(url, localNote, localNote.hlc, true);
-            queueStorage.addToQueue("add", { url, title: document.title }, localNote.hlc);
+            queueStorage.addToQueue("add", { url, title: pageTitle() }, localNote.hlc);
             state.noteId = localNote._id;
             state.notes = "";
             state.notesSynced = false;
@@ -4669,7 +7517,12 @@ ${actualUrl}
               newHlc,
             );
             try {
-              const dueCards = cardStorage.getDueCards(2, location.origin, reviewOrder());
+              const dueCards = cardStorage.getDueCards(
+                2,
+                location.origin,
+                reviewOrder(),
+                readFocus(),
+              );
               const normalizedCurrent = normalizeUrl(location.href);
               const nextCard = dueCards.find((c) => c.url !== url && c.url !== normalizedCurrent);
               prefetchedNextUrl = nextCard?.url ?? null;
@@ -4678,7 +7531,7 @@ ${actualUrl}
               prefetchedNextUrl = null;
             }
             const opt = state.options.find((o) => Number(o.rating) === rating);
-            await afterReview(`Reviewed! Next due: ${opt?.due ?? "?"}`);
+            await afterReview(fillUs(US.reviewed, { due: opt?.due ?? "?" }));
             tryBackgroundSync();
             return;
           }
@@ -4703,7 +7556,7 @@ ${actualUrl}
         prefetchedNextUrl = result.nextUrl ?? null;
         if (result.nextUrl) prefetchNextPage(result.nextUrl);
         const opt = state.options.find((o) => Number(o.rating) === rating);
-        await afterReview(`Reviewed! Next due: ${opt?.due ?? "?"}`);
+        await afterReview(fillUs(US.reviewed, { due: opt?.due ?? "?" }));
       } catch (err) {
         state.phase = "error";
         state.error = err.message;
@@ -4870,7 +7723,7 @@ ${actualUrl}
     async function prefetchNextCachedCard() {
       if (!offlineReady) return;
       try {
-        const dueCards = cardStorage.getDueCards(2, location.origin, reviewOrder());
+        const dueCards = cardStorage.getDueCards(2, location.origin, reviewOrder(), readFocus());
         const normalizedCurrent = normalizeUrl(location.href);
         const nextCard = dueCards.find((c) => c.url !== normalizedCurrent);
         if (nextCard) {
@@ -4884,6 +7737,9 @@ ${actualUrl}
       initOfflineStorage();
     }, 100);
     let stopPartner = () => {};
+    if (location.hostname === "docs.google.com") {
+      startGdocStream({ origin: ORIGIN, gmFetch, getValue: GM_getValue, setValue: GM_setValue });
+    }
     startPartner({
       origin: ORIGIN,
       src:
@@ -4905,6 +7761,7 @@ ${actualUrl}
       .catch((err) => console.error("[Lianki] partner failed:", err));
     return () => {
       stopPartner();
+      liChat.close();
       ac.abort();
       for (const id of intervals) clearInterval(id);
       intervals.length = 0;

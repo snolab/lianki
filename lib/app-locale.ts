@@ -22,9 +22,17 @@ export const LOCALE_PICK_KEY = "lk:ui-locale";
 
 export const APP_ROUTES = [
   "add-note",
+  // A box's sign-in (docs/box-oauth.md): lianki.com's entry, and the box's return.
+  "box-authorize",
+  "box-callback",
   "cli-login",
-  "ai-vocab",
   "alphabet",
+  // app/auth/logout, outside app/(app)/: the sign-out page (lib/sign-out.ts).
+  "auth",
+  "books",
+  // /chat/history (docs/chat-history.md).
+  "chat",
+  "connections",
   "contact",
   "contacts",
   "data",
@@ -35,18 +43,28 @@ export const APP_ROUTES = [
   "import",
   "lab",
   "learn",
+  // /library: the catalogue; /books is the user's own shelf (docs/books-plan.md).
+  "library",
   "list",
+  // /m/<slug>: the account's own mini apps (docs/mini-apps.md).
+  "m",
+  // /mail/unsubscribe: a mail's one-click Unsubscribe page (docs/mail-templates.md).
+  "mail",
   "membership",
+  // The user's own data: /my/profile, /my/preferences, /my/files (docs/url-principles.md).
+  "my",
   "next",
-  "polyglot",
-  "preferences",
-  "profile",
-  "read",
+  "privacy",
+  "reader",
   "review",
   "roadmap",
   "self-intro",
   "sign-in",
   "stats",
+  // The day's goal, full screen (lib/today/goal.ts).
+  "today",
+  "troubleshooting",
+  "vibe",
   "words",
   "sites",
 ] as const;

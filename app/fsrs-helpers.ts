@@ -34,7 +34,27 @@ export function sameOriginQuery(query: any, origin: string) {
   return { ...query, url: { ...query.url, $regex: new RegExp(`^${escaped}/`) } };
 }
 
-export function buildNextDueQuery(excludeDomains: string[], excludeUrl?: string) {
+/**
+ * Urls containing any of these strings. They come from the query, and are text
+ * the user typed (a domain or a url, never a pattern; the userscript leaves its
+ * regex rules out), so every regex character is literal: a `+` matches a `+`, a
+ * stray `(` can't fail the request, and nobody gets to run a slow pattern on the
+ * Worker.
+ */
+export function excludeDomainsRegExp(excludeDomains: string[]): RegExp {
+  return new RegExp(excludeDomains.map((d) => d.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")).join("|"));
+}
+
+export function buildNextDueQuery(
+  excludeDomains: string[],
+  excludeUrl?: string,
+  /**
+   * Review focus: one regex per word, each to be found in the url or the
+   * title (focusTermRegexes). Per-device, so it arrives as a request parameter
+   * rather than from stored preferences — see @lianki/core/reviewFocus.
+   */
+  include?: RegExp[],
+) {
   const query: any = {
     "card.due": { $lte: new Date() },
     url: { $exists: true, $ne: null },
@@ -45,8 +65,17 @@ export function buildNextDueQuery(excludeDomains: string[], excludeUrl?: string)
   if (excludeDomains.length > 0) {
     query.url = {
       ...query.url,
-      $not: new RegExp(excludeDomains.map((d) => d.replace(/\./g, "\\.")).join("|")),
+      $not: excludeDomainsRegExp(excludeDomains),
     };
+  }
+  if (include?.length) {
+    // Every word, each in the url or the title — the rule focusMatches applies
+    // locally. Both backends must honour it: Mongo natively, the D1 shim
+    // through applyQuery. Matching the title is the point — "piano" lives
+    // there far more often than in a youtube url.
+    query.$and = include.map((re) => ({
+      $or: [{ url: { $regex: re } }, { title: { $regex: re } }],
+    }));
   }
   return query;
 }

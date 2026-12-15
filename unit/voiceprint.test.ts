@@ -6,7 +6,7 @@
  * STT socket's part of the protocol. The server's side (scoring, thresholds,
  * the store's file modes) is unit/local-stt-voiceprint.test.ts.
  */
-import { describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { type LocalFinal, type WsLike, createLocalStt } from "@lianki/debug-chat/local-stt";
 import { type EnrolTap, RATE, type StreamStt, createMic } from "@lianki/debug-chat/mic";
 import {
@@ -15,11 +15,20 @@ import {
   ENROL_SENTENCES,
   type EnrolDeps,
   type EnrolView,
+  FILTER_FLAG_TTL_MS,
+  VOICE_FILTERED_KEY,
   clearSpeaker,
   createEnrolment,
   deviceSlug,
+  filterFlag,
+  filterPaused,
+  filterSwitch,
+  filterVerdict,
   matchesPrompt,
   noteSpeaker,
+  readTally,
+  setFilterPaused,
+  subscribeFiltered,
   takeSpeaker,
 } from "@lianki/debug-chat/voiceprint";
 import { type SpeakerTag, cleanSpeaker, combineSpeaker } from "@lianki/debug-chat/wire";
@@ -69,6 +78,47 @@ describe("wire: the speaker tag", () => {
       decision: "unknown",
       reason: "no-print",
     });
+    // The voice id (docs/voice-mode.md, "Speaker avatars"): "me" or "s1".."s999", nothing else.
+    expect(cleanSpeaker({ decision: "other", voice: "s2" })).toEqual({
+      decision: "other",
+      voice: "s2",
+    });
+    expect(cleanSpeaker({ decision: "me", voice: "me" })).toEqual({ decision: "me", voice: "me" });
+    for (const bad of ["s0", "s1000", "alice", "", 1, "<b>"])
+      expect(cleanSpeaker({ decision: "other", voice: bad })).toEqual({ decision: "other" });
+  });
+
+  it("combineSpeaker keeps the voice only when every utterance is the same one", () => {
+    expect(
+      combineSpeaker([
+        { ...other(), voice: "s1" },
+        { ...other(), voice: "s1" },
+      ]),
+    ).toMatchObject({
+      voice: "s1",
+    });
+    expect(
+      combineSpeaker([
+        { ...me(), voice: "me" },
+        { ...me(), voice: "me" },
+      ]),
+    ).toMatchObject({
+      voice: "me",
+    });
+    // Two voices in one line, or one untagged: no avatar can be right, so none.
+    expect(
+      combineSpeaker([
+        { ...other(), voice: "s1" },
+        { ...other(), voice: "s2" },
+      ]),
+    ).not.toHaveProperty("voice");
+    expect(
+      combineSpeaker([
+        { ...me(), voice: "me" },
+        { ...other(), voice: "s1" },
+      ]),
+    ).not.toHaveProperty("voice");
+    expect(combineSpeaker([{ ...other(), voice: "s1" }, other()])).not.toHaveProperty("voice");
   });
 
   it("combineSpeaker: the weakest decision and the lowest score win", () => {
@@ -211,6 +261,199 @@ function card(o: { local?: boolean; startOk?: boolean; passkey?: boolean } = {})
   return { c, sent, captures, tickets, views, sentence, hasHook: () => !!onFinal };
 }
 
+describe("the voiceprint filter on the page (docs/local-stt.md, 'Only my voice')", () => {
+  // Other test files read globalThis.localStorage: put back what was there.
+  const had = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  afterEach(() => {
+    if (had) Object.defineProperty(globalThis, "localStorage", had);
+    else delete (globalThis as { localStorage?: unknown }).localStorage;
+  });
+  const box = () => {
+    const m = new Map<string, string>();
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => m.get(k) ?? null,
+      setItem: (k: string, v: string) => void m.set(k, v),
+      removeItem: (k: string) => void m.delete(k),
+    };
+    return m;
+  };
+
+  it("a stopped final goes nowhere: the count and reason on this device, never any text", () => {
+    box();
+    const logged: Record<string, unknown>[] = [];
+    let heard = 0;
+    const off = subscribeFiltered(() => heard++);
+    const stopped = filterVerdict({ filtered: { reason: "no-match", score: 0.07 } }, 2500, (e) =>
+      logged.push(e),
+    );
+    off();
+    expect(stopped).toBe(true);
+    expect(heard).toBe(1);
+    expect(readTally()).toMatchObject({ n: 1, would: 0, reason: "no-match", score: 0.07 });
+    expect(logged).toEqual([
+      { ev: "voice-filtered", durationMs: 2500, n: 1, reason: "no-match", score: 0.07 },
+    ]);
+  });
+
+  it("the filter not on: the line lands, and it is counted as one it would have stopped", () => {
+    box();
+    const logged: Record<string, unknown>[] = [];
+    let heard = 0;
+    const off = subscribeFiltered(() => heard++);
+    expect(
+      filterVerdict({ wouldFilter: "no-match", speaker: other(0.09) }, 3000, (e) => logged.push(e)),
+    ).toBe(false);
+    off();
+    expect(heard).toBe(0); // no note on the mic: nothing was lost
+    expect(readTally()).toMatchObject({ n: 0, would: 1 });
+    expect(logged[0]).toMatchObject({ ev: "voice-would-filter", would: 1, score: 0.09 });
+    expect(filterVerdict({ speaker: me() }, 3000)).toBe(false);
+    expect(readTally().would).toBe(1);
+  });
+
+  it("the tally is per day", () => {
+    const m = box();
+    m.set(VOICE_FILTERED_KEY, JSON.stringify({ day: "2020-01-01", n: 9, would: 9 }));
+    expect(readTally()).toMatchObject({ n: 0, would: 0 });
+  });
+
+  it("the switch: the flag, kept a while; a pause on this device counts at once; any failure is off", async () => {
+    box();
+    let on = true;
+    let asks = 0;
+    let t = 0;
+    const sw = filterSwitch(
+      async () => (asks++, on),
+      () => t,
+    );
+    expect(await sw()).toBe(true);
+    on = false;
+    t = FILTER_FLAG_TTL_MS - 1;
+    expect(await sw()).toBe(true);
+    expect(asks).toBe(1);
+    t = FILTER_FLAG_TTL_MS;
+    expect(await sw()).toBe(false);
+    on = true;
+    t *= 2;
+    expect(await sw()).toBe(true);
+    setFilterPaused(true);
+    expect(filterPaused()).toBe(true);
+    expect(await sw()).toBe(false);
+    setFilterPaused(false);
+    expect(await sw()).toBe(true);
+    const broken = filterSwitch(async () => {
+      throw new Error("down");
+    });
+    expect(await broken()).toBe(false);
+  });
+
+  it("the flag: anything but a yes from the owner route is off", async () => {
+    const ans = (r: unknown) => (async () => r) as unknown as typeof fetch;
+    expect(await filterFlag(ans({ ok: true, json: async () => ({ on: true }) }))).toBe(true);
+    expect(await filterFlag(ans({ ok: true, json: async () => ({ on: false }) }))).toBe(false);
+    expect(await filterFlag(ans({ ok: false, json: async () => ({ on: true }) }))).toBe(false);
+    const down = (async () => {
+      throw new Error("offline");
+    }) as unknown as typeof fetch;
+    expect(await filterFlag(down)).toBe(false);
+  });
+
+  it("the socket tells the Mac when it opens and when it changes, and reads the verdict", async () => {
+    const { s, stt, flip } = (() => {
+      const w = sock();
+      let on = true;
+      const c = createLocalStt("wss://mac.ts.net/lianki-stt", {
+        open: w.open,
+        device: "iphone",
+        filter: () => on,
+      });
+      c.warm();
+      const x = w.socks[0]!;
+      x.readyState = 1;
+      x.say({ t: "ready", engine: "sensevoice", model: "m" });
+      return { s: x, stt: c, flip: (v: boolean) => (on = v) };
+    })();
+    await tick();
+    const told = () =>
+      s.sent.filter((f) => typeof f === "string" && f.includes('"filter"')).map((f) => json(f));
+    expect(told()).toEqual([{ t: "filter", on: true }]);
+    const u = stt.begin(() => {})!;
+    await tick();
+    expect(told().length).toBe(1); // unchanged: not repeated
+    const f = u.end(new Float32Array(10));
+    s.say({
+      t: "final",
+      id: 1,
+      text: "",
+      speaker: { decision: "other", score: 0.07, model: "campp", device: "iphone" },
+      filtered: { reason: "no-match", score: 0.07 },
+    });
+    expect((await f).filtered).toEqual({ reason: "no-match", score: 0.07 });
+    flip(false);
+    const v = stt.begin(() => {})!;
+    await tick();
+    expect(told().at(-1)).toEqual({ t: "filter", on: false });
+    const g = v.end(new Float32Array(10));
+    s.say({ t: "final", id: 2, text: "hi", wouldFilter: "no-match" });
+    expect(await g).toMatchObject({ text: "hi", wouldFilter: "no-match" });
+  });
+
+  it("the question failing: nothing is told, so the Mac stays as it was: no filter", async () => {
+    const w = sock();
+    const c = createLocalStt("wss://mac.ts.net/lianki-stt", {
+      open: w.open,
+      device: "iphone",
+      filter: async () => {
+        throw new Error("nope");
+      },
+    });
+    c.warm();
+    const s = w.socks[0]!;
+    s.readyState = 1;
+    s.say({ t: "ready", engine: "sensevoice", model: "m" });
+    await tick();
+    expect(s.sent.some((f) => typeof f === "string" && f.includes('"filter"'))).toBe(false);
+  });
+
+  it("the panel shows it, and the pause sticks on this device", async () => {
+    box();
+    const tally = { day: "x", n: 2, would: 0 };
+    const d: EnrolDeps = {
+      device: "iphone",
+      capture() {},
+      ticket: async () => "T",
+      request: async () => ({ ok: true, prints: [], filter: "no-print" }),
+      filterInfo: async (state) => ({ flag: true, paused: false, state, tally }),
+    };
+    const views: EnrolView[] = [];
+    const e = createEnrolment(d, (v) => views.push(v));
+    await e.open();
+    expect(e.view()).toMatchObject({
+      step: "status",
+      filter: { flag: true, state: "no-print", paused: false },
+    });
+    e.pauseFilter(true);
+    expect(e.view()).toMatchObject({ step: "status", filter: { paused: true } });
+    expect(filterPaused()).toBe(true);
+    e.pauseFilter(false);
+  });
+
+  it("the panel stands when the question fails", async () => {
+    const d: EnrolDeps = {
+      device: "iphone",
+      capture() {},
+      ticket: async () => "T",
+      request: async () => ({ ok: true, prints: [] }),
+      filterInfo: async () => {
+        throw new Error("nope");
+      },
+    };
+    const e = createEnrolment(d, () => {});
+    await e.open();
+    expect(e.view()).toMatchObject({ step: "status", local: true });
+  });
+});
+
 describe("the enrolment card: consent first", () => {
   it("nothing is captured or started on the Mac before the consent tap", async () => {
     const h = card();
@@ -349,7 +592,7 @@ describe("the delete control", () => {
     await h.c.confirmDelete(); // not asked yet: nothing
     expect(h.sent.some((m) => m.op === "delete")).toBe(false);
     h.c.askDelete();
-    expect(h.c.view()).toEqual({ step: "confirm-delete" });
+    expect(h.c.view()).toEqual({ step: "confirm-delete", local: true });
     expect(h.sent.some((m) => m.op === "delete")).toBe(false);
     await h.c.confirmDelete();
     expect(h.tickets.at(-1)).toBe("delete:*");
@@ -374,7 +617,10 @@ describe("the delete control", () => {
   it("every string the panel shows has an English default", () => {
     for (const k of Object.keys(CHAT_STRINGS_EN).filter((k) => k.startsWith("vp")))
       expect((CHAT_STRINGS_EN as Record<string, string>)[k]!.length).toBeGreaterThan(1);
-    expect(CHAT_STRINGS_EN.vpConsent).toContain("~/.config/lianki-stt/voiceprints");
+    // Users read "Lianki's speech servers", never a person's computer (owner, 2026-11-11).
+    expect(CHAT_STRINGS_EN.vpConsent).toContain("Lianki's speech servers");
+    for (const k of Object.keys(CHAT_STRINGS_EN).filter((k) => k.startsWith("vp")))
+      expect((CHAT_STRINGS_EN as Record<string, string>)[k]).not.toMatch(/\bMac\b/);
   });
 });
 
@@ -425,8 +671,11 @@ function micWith(o: {
   const tags: (SpeakerTag | undefined)[] = [];
   const verdicts: string[] = [];
   const logs: Record<string, unknown>[] = [];
+  /** onBreak, speaker and onText, in the order they came. */
+  const order: string[] = [];
   let woke = 0;
   const mic = createMic({
+    guard: { minFrameRms: 0 }, // the fake audio is zeros; unit/stt-guard.test.ts has the gate
     load: async (e) => {
       ev = e;
       return { start() {}, pause() {}, flush() {}, destroy() {} };
@@ -436,11 +685,12 @@ function micWith(o: {
         uploads.push({ samples: (wav.length - 44) / 2, local: info.local, resolve }),
       ),
     onState: () => {},
-    onText: (t) => texts.push(t),
+    onText: (t) => void (texts.push(t), order.push(`text ${t}`)),
+    onBreak: () => void order.push("break"),
     onPending: () => {},
     stream: o.stream ? () => o.stream : undefined,
     enrol: o.enrol,
-    speaker: (t) => tags.push(t),
+    speaker: (t, p) => void (tags.push(t), order.push(`tag ${t?.decision} ${p}`)),
     log: (e) => logs.push(e),
     wake: o.passive
       ? {
@@ -455,7 +705,7 @@ function micWith(o: {
     ev!.onSpeechStart();
     ev!.onSpeechEnd(new Float32Array(Math.round(sec * RATE)));
   };
-  return { mic, say, uploads, texts, tags, verdicts, logs, woke: () => woke };
+  return { mic, say, uploads, texts, tags, verdicts, logs, order, woke: () => woke };
 }
 
 describe("the mic and enrolment", () => {
@@ -528,6 +778,61 @@ describe("the mic and the speaker check", () => {
     // Active mode passes it on (never dropped there), but it counts towards passive.
     expect(h.texts.join("")).toContain("电视里的声音");
     expect(h.verdicts.at(-1)).toBe("false other");
+  });
+
+  it("a final the Mac split by speaker: one line per part, each with its own tag and proof", async () => {
+    const m = mac();
+    const h = micWith({ stream: m.stt, passive: () => false, spot: async () => ({ hit: false }) });
+    await h.mic.toggle();
+    h.say(2);
+    m.answer({ text: "前面", speaker: me(), proof: "P0" });
+    await tick();
+    h.uploads[0]!.resolve("前面");
+    await tick();
+    await tick();
+    h.say(7);
+    const parts = [
+      { text: "你吃饭了吗", speaker: other(), proof: "P1" },
+      { text: "我吃过了", speaker: me(), proof: "P2" },
+    ];
+    m.answer({
+      text: "你吃饭了吗我吃过了",
+      speaker: { decision: "unknown", reason: "mixed" },
+      parts,
+    });
+    await tick();
+    h.uploads[1]!.resolve("你吃饭了吗我吃过了");
+    await tick();
+    await tick();
+    // The line before goes first; her part is a line of its own, then his, each noted as it lands.
+    expect(h.order).toEqual([
+      "tag me P0",
+      "text 前面",
+      "break",
+      "tag other P1",
+      "text 你吃饭了吗",
+      "break",
+      "tag me P2",
+      "text 我吃过了",
+    ]);
+  });
+
+  it("a split final whose text changed on the way (the cloud, a cleanup): one line, as before", async () => {
+    const m = mac();
+    const h = micWith({ stream: m.stt, passive: () => false, spot: async () => ({ hit: false }) });
+    await h.mic.toggle();
+    h.say(7);
+    m.answer({
+      text: "你吃饭了吗我吃过了",
+      speaker: { decision: "unknown", reason: "mixed" },
+      proof: "W",
+      parts: [{ text: "你吃饭了吗" }, { text: "我吃过了" }],
+    });
+    await tick();
+    h.uploads[0]!.resolve("别的");
+    await tick();
+    await tick();
+    expect(h.order).toEqual(["tag unknown W", "text 别的"]);
   });
 
   it("passive: someone else's 'Linky' is dropped and wakes nothing (logged as a count)", async () => {
@@ -661,6 +966,42 @@ describe("createLocalStt: the voiceprint protocol", () => {
       model: "campp",
       device: "iphone",
     });
+  });
+
+  it("a final split by speaker: its parts, each tag cleaned and its own proof; bad parts: none", async () => {
+    const { s, stt } = setup();
+    const end = () => stt.begin(() => {})!.end(new Float32Array(RATE * 7));
+    const f = end();
+    s.say({
+      t: "final",
+      id: 1,
+      text: "你吃饭了吗我吃过了",
+      speaker: { decision: "unknown", reason: "mixed" },
+      speakerProof: "W.S",
+      parts: [
+        {
+          text: "你吃饭了吗",
+          speaker: { decision: "other", score: 0.01, bogus: 1 },
+          speakerProof: "A.S",
+        },
+        {
+          text: "我吃过了",
+          speaker: { decision: "me", score: 0.9 },
+          speakerProof: "B.S",
+          startMs: 3,
+        },
+      ],
+    });
+    expect((await f).parts).toEqual([
+      { text: "你吃饭了吗", speaker: { decision: "other", score: 0.01 }, proof: "A.S" },
+      { text: "我吃过了", speaker: { decision: "me", score: 0.9 }, proof: "B.S" },
+    ]);
+    // One part, or a part with no text: no parts at all (the final stays one line).
+    for (const [i, parts] of [[{ text: "x" }], [{ text: "x" }, { text: " " }], "x"].entries()) {
+      const g = end();
+      s.say({ t: "final", id: i + 2, text: "x", parts });
+      expect((await g).parts).toBeUndefined();
+    }
   });
 
   it("request: answered by its rid; rejected when the socket drops", async () => {

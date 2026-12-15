@@ -7,8 +7,8 @@
  *
  * 1. Device: a cookie pinned by a one-time link (`/__dev/enter?t=…`). Without
  *    it, nothing is served — not even static files.
- * 2. Owner: the request's better-auth session must belong to an OWNER_EMAILS
- *    address. Anyone else gets 403, so no other user's data is readable.
+ * 2. Owner: the request's better-auth session must belong to an active
+ *    holder of the `dev` permission (account_permission on production D1). Anyone else gets 403, so no other user's data is readable.
  *
  * And the auth API is cut down to reading and ending a session: every sign-in
  * and sign-up endpoint is refused, so no account or password can be created in
@@ -25,7 +25,7 @@ export const ENTER_TOKEN_TTL_MS = 10 * 60 * 1000;
 /** Where the enter link lands (owner, 2026-10-31: keep /words?list=all). */
 export const LANDING = "/words?list=all";
 
-/** lianki-push's build-announcement socket (app/components/NewVersionNotice.tsx). */
+/** lianki-push's build-announcement socket (app/components/VersionNotice.tsx). */
 export const BUILD_ANNOUNCE_PATH = "/api/version/ws";
 
 /** The only auth endpoints the dev origin serves. */
@@ -271,6 +271,11 @@ export function needsIntlayerBuild(changedFiles: string[]): boolean {
   return changedFiles.some(
     (f) => /\.content\.(ts|tsx|js|mjs|json)$/.test(f) || f.startsWith("intlayer.config."),
   );
+}
+
+/** A publish that changes the lockfile needs `bun install --frozen-lockfile` (e.g. main's new deps). */
+export function needsBunInstall(changedFiles: string[]): boolean {
+  return changedFiles.includes("bun.lock");
 }
 
 /**

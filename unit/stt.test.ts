@@ -39,7 +39,10 @@ describe("STT models", () => {
       }),
     ).toEqual({ text: "hi", language: "en" });
     expect(readStt("@cf/deepgram/nova-3", null)).toEqual({ text: "" });
-    expect(readStt("@cf/openai/whisper", { text: " a " })).toEqual({ text: "a" });
+    expect(readStt("@cf/openai/whisper", { text: " a " })).toEqual({
+      text: "a",
+      signals: { decoder: "whisper" },
+    });
     // Nova-3's spaces between Japanese words go; spaces next to Latin stay.
     expect(
       readStt("@cf/deepgram/nova-3", {
@@ -55,6 +58,7 @@ describe("STT models", () => {
       }),
     ).toEqual({ text: "君を生かすも僕次第だ。 I see 君は", language: "ja" });
     expect(readStt("@cf/openai/whisper-large-v3-turbo", { transcription_info: {} })).toEqual({
+      signals: { decoder: "whisper" },
       text: "",
     });
   });
@@ -72,6 +76,7 @@ describe("STT language hint", () => {
     expect(sttPrompt("ja")).toBe(STT_PROMPT);
     expect(sttPrompt("en")).toBe(STT_PROMPT);
     expect(sttPrompt()).toBe(STT_PROMPT);
+    expect(sttPrompt("zh", ["lianki", "小克"])).toContain("热词: lianki, 小克");
   });
 });
 
@@ -204,11 +209,13 @@ describe("POST /api/debug/stt", () => {
     });
     const r2 = await handleStt(post(), down.d);
     expect(r2.status).toBe(502);
-    expect((await r2.json()).error).toBe("transcription failed: all down");
+    // A code for the client; the model's own words only in the log.
+    expect((await r2.json()).error).toBe("transcription-failed");
     expect(down.logs.at(-1)).toEqual({
       msg: "debug.stt.error",
       model: FALLBACK_STT_MODEL,
       bytes: 4,
+      detail: "all down",
     });
     const asked = deps({
       owner: true,

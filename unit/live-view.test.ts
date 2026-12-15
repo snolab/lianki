@@ -1,5 +1,7 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { stubGlobals } from "./support/globals";
 import { useBackend, useD1 } from "./support/testMocks";
+import { clearPermissionCache, grantAll } from "./support/grants";
 import { createTestD1 } from "@/lib/d1/testDb";
 import { testSchema } from "@/lib/d1/testSchema";
 import { b64url } from "@/lib/stt-ticket";
@@ -200,14 +202,14 @@ describe("verifyLiveView", () => {
   });
 
   test("sources: exactly the owner's origins, over https; localhost only when allowed", () => {
-    expect(LIVE_VIEW_ORIGINS).toContain("https://taku.onca-tint.ts.net");
+    expect(LIVE_VIEW_ORIGINS).toContain("https://owner.example.ts.net");
     expect(liveSourceOk(W)).toBe(true);
     expect(liveSourceOk(`${MAC}/lianki-widget-compact/debug-chat.js`)).toBe(true);
     for (const u of [
       "https://lianki.com/x.js",
       "https://evil.com/x.js",
       // Signed or not, another tailnet host, another port, a tunnel not listed:
-      "https://someone-else.onca-tint.ts.net/x.js",
+      "https://someone-else.example.ts.net/x.js",
       "https://mac.example-tailnet.ts.net/x.js",
       `${MAC}:8443/x.js`,
       "https://dev-mac.lianki.com/debug-chat.js",
@@ -231,7 +233,7 @@ describe("verifyLiveView", () => {
 
   test("a signed pointer to an origin not on the list is refused", async () => {
     const v = await verifyLiveView(
-      await on(1, { widget: "https://other.onca-tint.ts.net/x.js" }),
+      await on(1, { widget: "https://other.example.ts.net/x.js" }),
       KEYS,
       {
         now: NOW,
@@ -334,15 +336,13 @@ describe("the pointer store (D1) and POST /api/live-view", () => {
 });
 
 describe("owner-only shell", () => {
-  const saved = process.env.OWNER_EMAILS;
   const labels = () => ({ liveView: "Live view", normal: "Normal", waiting: "w", refused: "r" });
   beforeEach(() => {
-    process.env.OWNER_EMAILS = "owner@example.com";
+    grantAll(["owner@example.com"]);
     useBackend("d1");
   });
   afterAll(() => {
-    if (saved === undefined) delete process.env.OWNER_EMAILS;
-    else process.env.OWNER_EMAILS = saved;
+    clearPermissionCache();
     useBackend("mongodb");
   });
 
@@ -351,7 +351,7 @@ describe("owner-only shell", () => {
     useD1(d);
     expect(await liveViewFor("someone@example.com", "1", labels)).toBeUndefined();
     expect(await liveViewFor(null, "1", labels)).toBeUndefined();
-    process.env.OWNER_EMAILS = "";
+    clearPermissionCache();
     expect(await liveViewFor("owner@example.com", "1", labels)).toBeUndefined();
   });
 
@@ -361,12 +361,17 @@ describe("owner-only shell", () => {
     expect(await liveViewFor("owner@example.com", undefined, labels)).toMatchObject({
       wanted: false,
       token: null,
+      ready: null,
     });
     // The real trusted key is the Mac's, so a test-signed pointer never verifies here.
     await writeSigned(d, await on(1), 1, Date.now());
     expect(await liveViewFor("Owner@Example.com", "1", labels)).toMatchObject({
       wanted: true,
       token: null,
+      ready: null,
+    });
+    expect(await liveViewFor("owner@example.com", undefined, labels)).toMatchObject({
+      ready: null,
     });
     // No table: stays normal rather than failing the page.
     useD1(createTestD1(""));
@@ -451,10 +456,8 @@ describe("the page's live-view store", () => {
 
   test("setLiveWanted writes and clears the cookie (secure on https)", () => {
     const g = globalThis as Record<string, unknown>;
-    const saved = { d: g.document, l: g.location };
     const doc = { cookie: "" };
-    g.document = doc;
-    g.location = { protocol: "https:" };
+    const restore = stubGlobals({ document: doc, location: { protocol: "https:" } });
     try {
       setLiveWanted(true);
       expect(doc.cookie).toBe(
@@ -464,8 +467,7 @@ describe("the page's live-view store", () => {
       setLiveWanted(false);
       expect(doc.cookie).toBe(`${LIVE_VIEW_COOKIE}=; path=/; max-age=0; samesite=lax`);
     } finally {
-      g.document = saved.d;
-      g.location = saved.l;
+      restore();
     }
   });
 
@@ -726,7 +728,7 @@ describe("the host's widget-source decision (TreeFragment, every package copy)",
     const t: Record<string, unknown> = {};
     Object.defineProperty(t, "__lkWidgetHostSrc", { value: { v: "https://evil.example" } });
     const g = hostGate(t);
-    expect(g.set("https://taku.onca-tint.ts.net/w.js")).toBe(false);
+    expect(g.set("https://owner.example.ts.net/w.js")).toBe(false);
     expect(g.get(() => "key")).toBeNull();
     expect(g.set(undefined)).toBe(false);
     expect(g.get(() => "key")).toBeNull();

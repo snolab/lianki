@@ -1,12 +1,14 @@
 "use client";
 
-import Image from "next/image";
 import { BrandName } from "./BrandName";
 import Link from "next/link";
+import { signOut } from "@/lib/sign-out";
 import { Icon } from "./icons";
+import { UserAvatar } from "./UserAvatar";
 import { LanguageSwitcher } from "./LanguageSwitcher";
 import { useState } from "react";
 import { island } from "@/lib/islands/Island";
+import { useShellUser } from "./BoxApiBridge";
 
 /** The brand, hot-swappable in dev (docs/dev-hot-islands.md). */
 const BrandIsland = island("header.brand", BrandName);
@@ -17,7 +19,8 @@ interface HeaderProps {
   blogLabel: string;
   learnLabel: string;
   importLabel: string;
-  aiVocabLabel: string;
+  /** Unused: AI vocab is a Lab page, developers only (app/(app)/lab/layout.tsx). */
+  aiVocabLabel?: string;
   signInLabel: string;
   dashboardLabel: string;
   profileLabel: string;
@@ -38,7 +41,6 @@ export function Header({
   blogLabel,
   learnLabel,
   importLabel,
-  aiVocabLabel,
   signInLabel,
   dashboardLabel,
   profileLabel,
@@ -46,8 +48,10 @@ export function Header({
   membershipLabel,
   signOutLabel,
   roadmapLabel,
-  user,
+  user: serverUser,
 }: HeaderProps) {
+  // On a box, the account lianki.com named for its token (BoxApiBridge).
+  const user = useShellUser(serverUser);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
 
   return (
@@ -59,7 +63,7 @@ export function Header({
           className="flex items-center gap-2 text-2xl font-bold hover:opacity-80 transition-opacity"
         >
           {/* eslint-disable-next-line @next/next/no-img-element -- a tiny static SVG */}
-          <img src="/icon.svg" alt="" width={28} height={28} className="rounded-md" />
+          <img src="/icon.svg?v=5" alt="" width={28} height={28} />
           <BrandIsland appName={appName} locale={locale} />
         </Link>
 
@@ -73,11 +77,6 @@ export function Header({
           {/* Import Button */}
           <Link href="/import" className="text-base md:text-lg font-medium hover:underline">
             {importLabel}
-          </Link>
-
-          {/* AI Vocab Button */}
-          <Link href="/ai-vocab" className="text-base md:text-lg font-medium hover:underline">
-            {aiVocabLabel}
           </Link>
 
           {/* Roadmap Button */}
@@ -95,8 +94,9 @@ export function Header({
             {blogLabel}
           </Link>
 
-          {/* Language Switcher */}
-          <LanguageSwitcher />
+          {/* Language: in the header for guests; signed in, it is in the profile menu
+              (owner, 2026-11-14: "切换语言藏在 profile drop down 里面就行了"). */}
+          {!user && <LanguageSwitcher />}
 
           {/* Profile Dropdown */}
           {user ? (
@@ -106,15 +106,12 @@ export function Header({
                 onBlur={() => setTimeout(() => setIsProfileOpen(false), 150)}
                 className="flex items-center gap-2 text-lg font-medium hover:opacity-80 transition-opacity"
               >
-                {user.image && (
-                  <Image
-                    className="w-8 h-8 rounded-full ring-2 ring-gray-200 dark:ring-gray-700"
-                    alt={user.name}
-                    src={user.image}
-                    width={32}
-                    height={32}
-                  />
-                )}
+                <UserAvatar
+                  name={user.name}
+                  image={user.image}
+                  size={32}
+                  className="w-8 h-8 ring-2 ring-gray-200 dark:ring-gray-700"
+                />
                 {/* Show username on desktop, hide on mobile */}
                 <span className="hidden md:inline min-w-[80px] max-w-[120px] truncate">
                   {user.name}
@@ -148,13 +145,13 @@ export function Header({
                     {dashboardLabel}
                   </Link>
                   <Link
-                    href="/profile"
+                    href="/my/profile"
                     className="block px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-700"
                   >
                     {profileLabel}
                   </Link>
                   <Link
-                    href="/preferences"
+                    href="/my/preferences"
                     className="block px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-700"
                   >
                     {preferencesLabel}
@@ -166,13 +163,18 @@ export function Header({
                     {membershipLabel}
                   </Link>
                   <div className="border-t border-gray-200 dark:border-gray-700 mt-2 pt-2">
-                    <Link
-                      href="/auth/logout"
-                      className="flex items-center gap-2 px-4 py-2 text-sm text-red-600 dark:text-red-400 hover:bg-gray-100 dark:hover:bg-gray-700"
+                    <button
+                      type="button"
+                      data-sign-out
+                      onClick={(e) => {
+                        e.currentTarget.disabled = true;
+                        void signOut();
+                      }}
+                      className="w-full flex items-center gap-2 px-4 py-2 text-sm text-left text-red-600 dark:text-red-400 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-60"
                     >
                       <Icon name="signOut" />
                       {signOutLabel}
-                    </Link>
+                    </button>
                   </div>
                 </div>
               )}

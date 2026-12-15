@@ -6,17 +6,29 @@ import { useEffect, useRef, useState, useTransition } from "react";
 import { useIntlayer } from "next-intlayer";
 import { authClient } from "@/lib/auth-client";
 import { sendSignInCodeAction } from "./actions";
+import { signInErrorFrom, signInErrorText, type SignInError } from "@/lib/sign-in-errors";
 import {
   defaultPasskeyName,
   PASSKEY_SUGGESTION_DISMISSED_KEY,
   passkeyErrorKind,
 } from "@/lib/passkey";
+import { SIGN_IN_RETURN_PARAM, signInReturnPath } from "@/lib/dev-server-switch";
 
 type Step = "email" | "password" | "code" | "suggest-passkey";
 
+/**
+ * Where to land after signing in: "/home", except the owner's preview entry
+ * (/dev/preview?to=…) when it sent him here (signInReturnPath allows nothing else).
+ */
+function afterSignInPath(): string {
+  if (typeof window === "undefined") return "/home";
+  const raw = new URLSearchParams(window.location.search).get(SIGN_IN_RETURN_PARAM);
+  return signInReturnPath(raw) ?? "/home";
+}
+
 /** A full load, so every part of the app sees the new session. */
 function goToApp() {
-  window.location.href = "/home";
+  window.location.href = afterSignInPath();
 }
 
 function suggestionDismissed(): boolean {
@@ -57,6 +69,7 @@ async function canSuggestPasskey(): Promise<boolean> {
  */
 export default function SignInClient({ passwordEnabled }: { passwordEnabled: boolean }) {
   const t = useIntlayer("sign-in-page");
+  const errText = useIntlayer("sign-in-errors");
   const turnstileRef = useRef<TurnstileInstance | null>(null);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
   const [turnstileState, setTurnstileState] = useState<"loading" | "ready" | "failed">("loading");
@@ -66,6 +79,19 @@ export default function SignInClient({ passwordEnabled }: { passwordEnabled: boo
   const [step, setStep] = useState<Step>("email");
   const [error, setError] = useState("");
   const [isPending, startTransition] = useTransition();
+  /** A server error, shown from its key — never the server's own text. */
+  const showError = (e: SignInError) =>
+    setError(
+      signInErrorText(e, {
+        captcha: errText.captcha.value,
+        locked: errText.locked.value,
+        tooMany: errText.tooMany.value,
+        wrongCode: errText.wrongCode.value,
+        sendFailed: errText.sendFailed.value,
+        authFailed: errText.authFailed.value,
+        signInFailed: errText.signInFailed.value,
+      }),
+    );
   const [code, setCode] = useState("");
   const siteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY;
   // Set after mount: the server render cannot know whether WebAuthn exists.
@@ -142,7 +168,11 @@ export default function SignInClient({ passwordEnabled }: { passwordEnabled: boo
     e.preventDefault();
     setError("");
     startTransition(async () => {
-      const result = await authClient.signIn.email({ email, password, callbackURL: "/home" });
+      const result = await authClient.signIn.email({
+        email,
+        password,
+        callbackURL: afterSignInPath(),
+      });
       if (result.error) {
         // Try sign-up if sign-in fails with "user not found" type error
         const msg = result.error.message ?? "";
@@ -151,15 +181,15 @@ export default function SignInClient({ passwordEnabled }: { passwordEnabled: boo
             email,
             password,
             name: "",
-            callbackURL: "/home",
+            callbackURL: afterSignInPath(),
           });
           if (signUpResult.error) {
-            setError(signUpResult.error.message || "Authentication failed");
+            showError(signInErrorFrom(signUpResult.error, "authFailed"));
           } else {
             await afterEmailSignIn();
           }
         } else {
-          setError(msg || "Sign in failed");
+          showError(signInErrorFrom(result.error, "signInFailed"));
         }
       } else {
         await afterEmailSignIn();
@@ -178,7 +208,7 @@ export default function SignInClient({ passwordEnabled }: { passwordEnabled: boo
       if (result.success) {
         setCode("");
         setStep("code");
-      } else setError(result.error === "captcha" ? t.captchaRetry.value : result.error);
+      } else showError(result.error);
     });
   }
 
@@ -187,7 +217,8 @@ export default function SignInClient({ passwordEnabled }: { passwordEnabled: boo
     setError("");
     startTransition(async () => {
       const result = await authClient.signIn.emailOtp({ email, otp: code.trim() });
-      if (result.error) setError(t.wrongCode.value);
+      // A locked address answers 429 with the minutes left; anything else is a wrong code.
+      if (result.error) showError(signInErrorFrom(result.error, "wrongCode"));
       else await afterEmailSignIn();
     });
   }
@@ -403,7 +434,9 @@ export default function SignInClient({ passwordEnabled }: { passwordEnabled: boo
 
             <button
               type="button"
-              onClick={() => authClient.signIn.social({ provider: "google", callbackURL: "/home" })}
+              onClick={() =>
+                authClient.signIn.social({ provider: "google", callbackURL: afterSignInPath() })
+              }
               className="w-full flex items-center justify-center gap-3 px-4 py-2.5 border border-gray-300 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
             >
               <GoogleIcon />
@@ -412,7 +445,9 @@ export default function SignInClient({ passwordEnabled }: { passwordEnabled: boo
 
             <button
               type="button"
-              onClick={() => authClient.signIn.social({ provider: "github", callbackURL: "/home" })}
+              onClick={() =>
+                authClient.signIn.social({ provider: "github", callbackURL: afterSignInPath() })
+              }
               className="w-full flex items-center justify-center gap-3 px-4 py-2.5 border border-gray-300 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
             >
               <GitHubIcon />
@@ -444,14 +479,14 @@ export default function SignInClient({ passwordEnabled }: { passwordEnabled: boo
             <form onSubmit={handlePasswordSignIn} className="space-y-3">
               <div>
                 <label htmlFor="password" className="sr-only">
-                  Password
+                  {t.password}
                 </label>
                 <input
                   id="password"
                   type="password"
                   required
                   autoComplete="current-password"
-                  placeholder="Password"
+                  placeholder={t.password.value}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   minLength={8}

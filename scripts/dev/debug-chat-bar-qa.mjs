@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 /**
  * Browser checks for the debug chat's bar (packages/debug-chat/src/DebugChat.tsx)
  * on the local /harness page — no lianki-push needed. Boots the widget server
@@ -19,14 +19,15 @@
  *   - minimized, the mic is still on top and clickable
  *   - a vertical drag on the mic scrubs the history (floating lines), a
  *     horizontal one moves the bar, and neither toggles the mic
- *   - a message arriving while minimized floats above the bar
+ *   - a message arriving while minimized floats above the bar; lines leave
+ *     in order (a short one never fades before a long one above it)
  *   - a voice line the agent polished shows the sparkle mark ("Polished");
- *     a tap shows the raw STT text and back; minimized, the floating line
+ *     a tap previews the raw STT text without changing the line; minimized, the floating line
  *     changes in place; a typed send carries no source
  *
  * getUserMedia is stubbed (counted, then refused): nothing is ever recorded.
  *
- *   node scripts/dev/debug-chat-bar-qa.mjs [--shots <dir>]
+ *   bun scripts/dev/debug-chat-bar-qa.mjs [--shots <dir>]
  *     --shots: also save light/dark × expanded/minimized at 390px wide there
  */
 import { spawn } from "node:child_process";
@@ -153,11 +154,14 @@ try {
         noTree: !q("debug-chat-tree-button"),
         expanded: q("debug-chat-pill-min").getAttribute("aria-expanded"),
         width: bar.getBoundingClientRect().width,
-        // The mic sits at the far right, after the input.
-        micRight:
-          bar.getBoundingClientRect().right - q("debug-chat-mic").getBoundingClientRect().right,
-        micAfterInput:
-          q("debug-chat-mic").getBoundingClientRect().left >= ta.getBoundingClientRect().right - 1,
+        // The mic is in the cluster, right after the + and before the input
+        // (bar-geometry.ts: it keeps its place as the chat folds).
+        micAfterPlus:
+          q("debug-chat-mic").getBoundingClientRect().left -
+          q("debug-chat-attach").getBoundingClientRect().right,
+        micBeforeInput:
+          q("debug-chat-mic").getBoundingClientRect().right <= ta.getBoundingClientRect().left + 1,
+        micRect: q("debug-chat-mic").getBoundingClientRect().toJSON(),
       };
     });
     check(r.inBar, "expanded: controls and input share one container");
@@ -169,8 +173,8 @@ try {
     );
     check(r.expanded === "true", "minimize button has aria-expanded=true");
     check(
-      r.micAfterInput && r.micRight < 6,
-      `expanded: the mic is at the far right, after the input (${r.micRight}px from the edge)`,
+      r.micBeforeInput && Math.abs(r.micAfterPlus) < 1,
+      `expanded: the mic sits right after the +, before the input (${r.micAfterPlus}px)`,
     );
     // Tag the mic node: it must be the same one after minimizing.
     await page.evaluate(() => {
@@ -178,9 +182,9 @@ try {
     });
     const order = await tabOrder(page);
     check(
-      // (Four controls now; the walk takes five steps and stays on the last.)
+      // (Four controls now, the input last; the walk stays on it.)
       order.slice(0, 4).join() ===
-        "debug-chat-pill-min,debug-chat-attach,debug-chat-input,debug-chat-mic",
+        "debug-chat-pill-min,debug-chat-attach,debug-chat-mic,debug-chat-input",
       `expanded focus order: ${order.join(" → ")}`,
     );
     // Tap the mark: minimizes after the double-tap window, the bar shrinks.
@@ -197,16 +201,21 @@ try {
       return {
         same: mic.__qaTag === 1,
         nextToMenu:
-          mic.getBoundingClientRect().left - q("debug-chat-pill-min").getBoundingClientRect().right,
+          mic.getBoundingClientRect().left - q("debug-chat-restore").getBoundingClientRect().right,
+        rect: mic.getBoundingClientRect().toJSON(),
       };
     });
+    check(
+      Math.abs(m.rect.x - r.micRect.x) < 0.5 && Math.abs(m.rect.y - r.micRect.y) < 0.5,
+      `minimized: the mic has not moved (${r.micRect.x},${r.micRect.y} → ${m.rect.x},${m.rect.y})`,
+    );
     check(m.same, "the mic is the same DOM node across minimize");
     check(
       Math.abs(m.nextToMenu) < 4,
-      `minimized: the mic sits right after the mark (${m.nextToMenu}px)`,
+      `minimized: the mic sits right after the pill's Li (${m.nextToMenu}px)`,
     );
     if (SHOTS) {
-      await page.click('[data-testid="debug-chat-pill-min"]');
+      await page.click('[data-testid="debug-chat-restore"]');
       await page.waitForSelector('[data-testid="debug-chat"]');
       await page.waitForTimeout(400);
     }
@@ -237,7 +246,7 @@ try {
     await page.click('[data-testid="debug-chat-pill-min"]');
     await page.waitForSelector('[data-testid="debug-chat-minimized"]');
     await page.waitForTimeout(300);
-    await page.click('[data-testid="debug-chat-pill-min"]');
+    await page.click('[data-testid="debug-chat-restore"]');
     await page.waitForSelector('[data-testid="debug-chat"]');
     await page.waitForTimeout(400);
     r = await h();
@@ -247,7 +256,7 @@ try {
   // Starting minimized (the input measured at 0 width), then expanded: still one line.
   {
     const { ctx, page } = await open("?min&offline");
-    await page.click('[data-testid="debug-chat-pill-min"]');
+    await page.click('[data-testid="debug-chat-restore"]');
     await page.waitForSelector('[data-testid="debug-chat"]');
     await page.waitForTimeout(400);
     const hh = await page.evaluate(
@@ -581,8 +590,21 @@ try {
     await ctx.close();
   }
   {
-    // The minimized ▶ line (from the tree's own frontier) blinks.
+    // The tree's own frontier, minimized: nothing from the bundled outline —
+    // its items are finished or stale developer notes (the owner, 2026-11-03,
+    // asked what "iOS glass: first card under the toolbar…" was).
     const { ctx, page } = await open("?min&nofrontier");
+    await page.waitForSelector('[data-testid="debug-chat-minimized"]');
+    await page.waitForTimeout(800);
+    const stale = await page.locator('[data-testid="debug-chat-frontier-line"]').allTextContents();
+    check(stale.length === 0, `minimized, the bundled tree shows no lines (${stale.join(" | ")})`);
+    await ctx.close();
+  }
+  {
+    // In-progress items blink: the host's ▶ line. (A live item's ▶ line from
+    // the tree is unit-tested: unit/minimized-frontier.test.ts. Hot-loaded,
+    // the harness's tree is the dev server's file, which has no live items.)
+    const { ctx, page } = await open("?min");
     await page
       .waitForSelector('[data-testid="debug-chat-frontier-line"][data-status="doing"]', {
         timeout: 5000,
@@ -913,7 +935,7 @@ try {
     const fading = await page.locator('[data-testid="debug-chat-float"][data-fading]').count();
     check(fading === 3, `then all 3 fade (${fading} fading)`);
     // Opened, they are read: minimized again, no badge.
-    await page.click('[data-testid="debug-chat-pill-min"]');
+    await page.click('[data-testid="debug-chat-restore"]');
     await page.waitForSelector('[data-testid="debug-chat"]');
     await page.click('[data-testid="debug-chat-pill-min"]');
     await page.waitForSelector('[data-testid="debug-chat-minimized"]');
@@ -1021,7 +1043,10 @@ try {
     await audioBrowser.close();
   }
 
-  // The floating box hangs on the bar's side: right, left, centre; always on screen.
+  // The floating box hangs from the pill's side (fold.ts floatSide): at the
+  // right edge its left edges with the pill's, mirrored at the left edge;
+  // never by the screen third. Always on screen. (Pushed flush against an
+  // edge the pill tucks: debug-chat-fold-qa.mjs.)
   {
     const { ctx, page } = await open("?min");
     await page.evaluate(() => window.__push("a short reply"));
@@ -1052,35 +1077,28 @@ try {
         };
       });
     const inside = (m) => m.box.l >= 8 - 0.5 && m.box.r <= m.vw - 8 + 0.5;
-    await dragBarTo(390);
+    await dragBarTo(310); // the pill is 138 px: clear of the edge, so it does not tuck
     let m = await measure();
     check(
-      // Right edges together, unless the gutter clamps it.
-      m.side === "right" &&
-        Math.abs(m.box.r - Math.min(m.bar.r, m.vw - 8)) < 1.5 &&
-        m.align === "right" &&
-        inside(m),
-      `bar right: right edges together, text right, on screen (${JSON.stringify(m)})`,
-    );
-    await dragBarTo(0);
-    m = await measure();
-    check(
+      // Near the right edge: from the pill's left, unless the gutter clamps it.
       m.side === "left" &&
-        Math.abs(m.box.l - Math.max(m.bar.l, 8)) < 1.5 &&
+        Math.abs(m.box.l - Math.min(m.bar.l, m.vw - 8 - (m.box.r - m.box.l))) < 1.5 &&
         m.align === "left" &&
         inside(m),
-      `bar left: left edges together, text left, on screen (${JSON.stringify(m)})`,
+      `bar right: from the pill's left, text left, on screen (${JSON.stringify(m)})`,
     );
-    await dragBarTo(195);
+    await dragBarTo(90);
     m = await measure();
     check(
-      m.side === "center" &&
-        Math.abs((m.box.l + m.box.r) / 2 - (m.bar.l + m.bar.r) / 2) < 1.5 &&
+      // Nearer the left edge: mirrored, right edges together unless clamped.
+      m.side === "right" &&
+        Math.abs(m.box.r - Math.max(m.bar.r, 8 + (m.box.r - m.box.l))) < 1.5 &&
+        m.align === "right" &&
         inside(m),
-      `bar in the middle: centred, on screen (${JSON.stringify(m)})`,
+      `bar left: mirrored, right edges together, text right, on screen (${JSON.stringify(m)})`,
     );
-    // The tree, minimized, with the bar at the right edge: fully on screen.
-    await dragBarTo(390);
+    // The tree, minimized, with the bar near the right edge: fully on screen.
+    await dragBarTo(310); // the pill is 138 px: clear of the edge, so it does not tuck
     await openTreeMinimized(page);
     await page.waitForTimeout(400);
     const t = await page.evaluate(() => {
@@ -1131,6 +1149,40 @@ try {
     await page.waitForTimeout(500);
     const again = Number(await line.evaluate((e) => getComputedStyle(e).opacity));
     check(again > 0.75, `released, the fade starts over from full (opacity ${again} 0.5 s in)`);
+    await ctx.close();
+  }
+
+  // Lines leave in order (owner, 2026-11-03): a short line after a long one
+  // waits for it, though its own reading time is shorter.
+  {
+    const { ctx, page } = await open("?min");
+    await page.waitForSelector('[data-testid="debug-chat-minimized"]');
+    const long = "a much longer reply that takes a few seconds to read"; // ~3.5 s × 2
+    await page.evaluate((t) => {
+      window.__push(t);
+      window.__push("ok");
+    }, long);
+    await page.waitForSelector('[data-testid="debug-chat-float"]');
+    const t0 = Date.now();
+    // "ok" alone would fade at 2.5 s; at 3.5 s neither has started.
+    await page.waitForTimeout(3500);
+    const early = await page
+      .locator('[data-testid="debug-chat-float"][data-fading]')
+      .allTextContents();
+    check(
+      early.length === 0,
+      `3.5 s in, the short line has not faded before the long one (${early})`,
+    );
+    // Then they go together, never the later one first.
+    await page.waitForSelector('[data-testid="debug-chat-float"][data-fading]', { timeout: 6000 });
+    const order = await page
+      .locator('[data-testid="debug-chat-float"]')
+      .evaluateAll((els) => els.map((e) => [e.textContent?.slice(-12), !!e.dataset.fading]));
+    const fadeAt = Date.now() - t0;
+    check(
+      order.every(([, f], i) => !f || order.slice(0, i).every(([, g]) => g)),
+      `the fade goes top to bottom, never below first (${JSON.stringify(order)}, ${fadeAt} ms)`,
+    );
     await ctx.close();
   }
 
@@ -1230,7 +1282,7 @@ try {
     );
     // Expanded again: the lines go (the tree has it all); minimized again: collapsed.
     await page.click('[data-status="doing"] button');
-    await page.click('[data-testid="debug-chat-pill-min"]');
+    await page.click('[data-testid="debug-chat-restore"]');
     await page.waitForSelector('[data-testid="debug-chat"]');
     check(
       (await page.locator('[data-testid="debug-chat-frontier"]').count()) === 0,
@@ -1258,6 +1310,8 @@ try {
     const page = await ctx.newPage();
     await page.goto(`${ORIGIN}/harness?min`);
     await page.waitForSelector('[data-testid="debug-chat-frontier-id"]', { timeout: 30_000 });
+    // The pill's lines can re-render once as the box is placed: measure after that.
+    await page.waitForTimeout(400);
     const box = await page.locator('[data-testid="debug-chat-frontier-id"]').boundingBox();
     const cdp = await ctx.newCDPSession(page);
     const pt = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
@@ -1334,15 +1388,22 @@ try {
       "the polished text is shown",
     );
     await mark.click();
+    const rawTip = page.getByTestId("debug-chat-raw-tip").last();
+    await rawTip.waitFor({ state: "visible" });
     check(
-      (await line.locator('[data-testid="debug-chat-raw"]').textContent()) === "typed line",
-      "a tap on the mark shows the raw STT text",
+      (await rawTip.textContent()) === "typed line" &&
+        (await line.locator('[data-testid="debug-chat-raw"]').count()) === 0 &&
+        (await line.innerText()).includes("Typed line, polished."),
+      "a tap previews the original without replacing the polished message",
     );
-    await mark.click();
-    check(
-      (await line.locator('[data-testid="debug-chat-raw"]').count()) === 0,
-      "a second tap goes back to the polished text",
-    );
+    await page.keyboard.press("Escape");
+    await rawTip.waitFor({ state: "hidden" });
+    await mark.focus();
+    await page.keyboard.press("Enter");
+    await rawTip.waitFor({ state: "visible" });
+    check(await rawTip.isVisible(), "the raw preview opens from the keyboard");
+    await page.keyboard.press("Escape");
+    await rawTip.waitFor({ state: "hidden" });
     // Minimized, a floating line changes in place.
     await page.click('[data-testid="debug-chat-pill-min"]');
     await page.waitForSelector('[data-testid="debug-chat-minimized"]');
@@ -1350,7 +1411,7 @@ try {
     await page.waitForSelector('[data-testid="debug-chat-float"]');
     await page.evaluate(() => window.__polish("A voice line."));
     await page.waitForTimeout(100);
-    const floats = await page.locator('[data-testid="debug-chat-float"]').allTextContents();
+    const floats = await page.locator('[data-testid="debug-chat-float"]').allInnerTexts();
     check(
       floats.filter((t) => t.includes("A voice line.")).length === 1 &&
         !floats.some((t) => t.includes("a voice line")),
