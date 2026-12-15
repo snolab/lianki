@@ -328,3 +328,17 @@ describe("sequencer", () => {
     expect(r.seq.playing()).toBeNull();
   });
 });
+
+test("a fixed English example preserves parentheses and leaves the separate translation silent", () => {
+  const ex = "The package (A) arrived.";
+  const parts = sayParts(
+    { term: "package", back: "包裹", ex, exTr: "包裹到了。" },
+    "en",
+    false,
+    "zh",
+  );
+  expect(parts.filter((p) => p.kind === "example")).toEqual([
+    { kind: "example", lang: "en", text: ex },
+  ]);
+  expect(parts.some((p) => p.text === "包裹到了。")).toBe(false);
+});
