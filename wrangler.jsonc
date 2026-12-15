@@ -5,10 +5,16 @@
   // entrypoint for lianki-push's debug hub — see worker.ts.
   "main": "worker.ts",
   "compatibility_date": "2025-05-05",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
+  // Minified: the Worker's isolate holds its whole source, and unminified it
+  // passed Workers' 128 MB before serving a request — so no isolate was kept,
+  // and every request paid a fresh start (~1.4 s before the first byte,
+  // docs/cold-start.md, "Server render on a cold isolate"). Names are kept
+  // (wrangler's keep_names default), so stack traces and `__name` still read.
+  "minify": true,
   "assets": {
     "directory": ".open-next/assets",
-    "binding": "ASSETS"
+    "binding": "ASSETS",
   },
   // The deployed Worker uses the D1 backend; local `next dev` stays on mongodb
   // via .env.local.
@@ -19,9 +25,6 @@
     // before Next runs, so the apex is the only origin auth ever serves.
     // Locally, .dev.vars overrides this (qa:all writes its own port there).
     "BETTER_AUTH_BASE_URL": "https://lianki.com",
-    // Comma-separated. Gates owner-only internal pages (/dev/roadmap); empty
-    // means nobody passes. See lib/owner.ts.
-    "OWNER_EMAILS": "snomiao@gmail.com"
   },
   // Workers Logs: requests and console output kept and searchable in the
   // dashboard (Observability), not only live via `wrangler tail`.
@@ -30,26 +33,38 @@
   "tail_consumers": [{ "service": "lianki-monitor" }],
   // lianki-push (workers/push): a new build announces itself through this,
   // and open pages hear it over their WebSocket (lib/announce-build.ts).
+  // Preview CORE bindings live in wrangler.preview.jsonc. Production must not
+  // bind itself: a missing DB must fail closed, never recurse to its own fetch.
   "services": [{ "binding": "PUSH", "service": "lianki-push" }],
+  // Source maps are not uploaded: wrangler's bundle of worker.ts plus the
+  // OpenNext build produced 61.6 MiB of maps on 2026-11-10, over Cloudflare's
+  // 60 MiB limit (error 10021), and every deploy failed. Stack traces in Workers
+  // Logs and `wrangler tail` show bundled positions instead. To bring maps
+  // back, they must be slimmed under the limit first (docs/shipping.md).
+  "upload_source_maps": false,
   "observability": {
     "enabled": true,
-    "head_sampling_rate": 1
+    "head_sampling_rate": 1,
   },
+  // The study ledger's daily anchor (worker.ts `scheduled`, lib/lian/anchor.ts,
+  // docs/lian.md): just after UTC midnight it anchors every day that has ended
+  // in every time zone. Event-driven by Cloudflare; re-runs change nothing.
+  "triggers": { "crons": ["5 0 * * *"] },
   // D1 database (SNOLAB account). Bound as `DB` — see lib/d1/index.ts.
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "lianki",
       "database_id": "a2c6b8cf-8a94-4cdc-99fd-bbbf6b679f4c",
-      "migrations_dir": "db/migrations"
-    }
+      "migrations_dir": "db/migrations",
+    },
   ],
   // R2 bucket for TTS audio cache and readMaterials content (replaces GridFS).
   // Bound as `BLOBS` — see lib/d1/index.ts.
   "r2_buckets": [
     {
       "binding": "BLOBS",
-      "bucket_name": "lianki-blobs"
-    }
-  ]
+      "bucket_name": "lianki-blobs",
+    },
+  ],
 }

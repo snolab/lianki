@@ -14,11 +14,30 @@
  * the rolling chunks, and its final is handed to `upload` as `info.local`,
  * which falls back to /api/debug/stt when it fails.
  */
+import { chatExtra } from "./chat-ui-locales";
 import type { UttMarks } from "./latency";
-import type { BeginOpts, LocalFinal, LocalUtt } from "./local-stt";
+import type { BeginOpts, LocalFinal, LocalPart, LocalUtt } from "./local-stt";
 import { STT_PROMPTS } from "./stt-hint";
+import { levelOf, publishLevel } from "./voice-level";
+import {
+  GAP,
+  escapeRe,
+  STOCK_PHRASES,
+  guardLimits,
+  type SttGuardLimits,
+  type SttSignals,
+  judgeFinal,
+  looseAlternative,
+  loudestFrameRms,
+  normalizeTranscript,
+  phraseKey,
+  wholePhraseRe,
+} from "./stt-guard";
+import { type RepeatLimits, repeatGuard, repeatLimits } from "./stt-repeat";
+import type { FilterVerdict } from "./local-stt";
 import type { SpeakerTag } from "./wire";
 import type { SpotResult, WakeSpot } from "./wake";
+import { wakeMention } from "./polish";
 
 /** Longest utterance: past this it is cut and sent, and listening goes on. */
 export const MAX_UTTERANCE_MS = 30_000;
@@ -102,17 +121,26 @@ export function isMicDenied(e: unknown): boolean {
   return n === "NotAllowedError" || n === "SecurityError" || n === "NotFoundError";
 }
 
-/** The short note by the button for an error. */
-export function micErrorNote(e: unknown): string {
+/**
+ * The short note by the button for an error, in the page's language
+ * (chat-ui-locales.ts). Plain words only: the status or the browser's message
+ * goes to the console.
+ */
+export function micErrorNote(e: unknown, lang?: string | null): string {
+  const t = chatExtra(lang);
   const n = nameOf(e);
-  if (n === "NotAllowedError" || n === "SecurityError") return "Microphone permission denied";
-  if (n === "NotFoundError") return "No microphone found";
+  if (n === "NotAllowedError" || n === "SecurityError") return t.micDenied;
+  if (n === "NotFoundError") return t.micNotFound;
   if (e instanceof SttError) {
-    if (e.status === 401) return "Sign in to use the mic";
-    if (e.status === 429) return "Too much speech for now; try again in a minute";
-    return `Transcription failed (${e.status})`;
+    if (e.status === 401) return t.micSignIn;
+    if (e.status === 429) return t.micTooMuch;
   }
-  return `Mic: ${String((e as Error | null)?.message ?? e).slice(0, 100)}`;
+  console.warn(
+    "[mic] failed:",
+    e instanceof SttError ? e.status : "",
+    (e as Error | null)?.message ?? e,
+  );
+  return t.micFailed;
 }
 
 /**
@@ -124,13 +152,41 @@ export class UtteranceQueue {
   private head = 0;
   private done = new Map<number, string | null>();
   private partials = new Map<number, string>();
+  /** A final the Mac split by speaker (LocalFinal.parts): each part goes as its own line. */
+  private split = new Map<number, LocalPart[]>();
   add(): number {
     return this.next++;
   }
-  resolve(seq: number, text: string | null) {
+  resolve(seq: number, text: string | null, parts?: LocalPart[]) {
     if (seq < this.head) return;
     this.done.set(seq, text);
     this.partials.delete(seq);
+    if (text && parts?.length) this.split.set(seq, parts);
+  }
+  /**
+   * As take(), in runs: plain texts joined as one, and a split final on its
+   * own with its parts, so each part can start a line of its own.
+   */
+  takeRuns(): { text: string; parts?: LocalPart[] }[] {
+    const out: { text: string; parts?: LocalPart[] }[] = [];
+    let run = "";
+    while (this.done.has(this.head)) {
+      const seq = this.head++;
+      const t = this.done.get(seq);
+      const parts = this.split.get(seq);
+      this.done.delete(seq);
+      this.split.delete(seq);
+      if (!t) continue;
+      if (!parts) {
+        run = joinText(run, t);
+        continue;
+      }
+      if (run) out.push({ text: run });
+      run = "";
+      out.push({ text: t, parts });
+    }
+    if (run) out.push({ text: run });
+    return out;
   }
   /** Interim text for one not yet resolved (ignored once it is). */
   partial(seq: number, text: string) {
@@ -141,13 +197,7 @@ export class UtteranceQueue {
   }
   /** Text now in order (failed ones are skipped), joined with joinText. */
   take(): string {
-    let out = "";
-    while (this.done.has(this.head)) {
-      const t = this.done.get(this.head);
-      this.done.delete(this.head++);
-      if (t) out = joinText(out, t);
-    }
-    return out;
+    return this.takeRuns().reduce((out, r) => joinText(out, r.text), "");
   }
   /** Utterances still being transcribed. */
   pending(): number {
@@ -198,7 +248,8 @@ export function isDictationBurst(settledLen: number, draft: string): boolean {
   return draft.length - settledLen >= AUTO_SEND_MIN && ENDS_SENTENCE.test(draft.trim());
 }
 
-const QUESTION_CJK = /(?:吗|嗎|呢|么|麼|吧|か|かな|かしら|の|でしょう|ですか|ますか|니까|나요|까요)$/u;
+const QUESTION_CJK =
+  /(?:吗|嗎|呢|么|麼|吧|か|かな|かしら|の|でしょう|ですか|ますか|니까|나요|까요)$/u;
 const QUESTION_LATIN =
   /^(?:what|why|how|when|where|who|whom|whose|which|can|could|do|does|did|is|are|was|were|will|would|should|shall|may|might|have|has|had)\b/i;
 const TRAILING_PUNCT = /[\p{P}\s]+$/u;
@@ -233,64 +284,25 @@ export function appendDictation(draft: string, text: string): { draft: string; s
 }
 
 /**
- * What Whisper says over silence or noise (its training subtitles' credits).
- * A final transcript that is one of these (once normalized, possibly
- * repeated) from a short or faint utterance is dropped (isHallucination).
- * `…` stands for anything.
+ * What Whisper says over silence or noise (stt-guard.ts STOCK_PHRASES), and
+ * our own route's STT prompts, which cloud Whisper reads back as speech.
  */
 export const HALLUCINATIONS: readonly string[] = [
-  "ご視聴ありがとうございました",
-  "ご清聴ありがとうございました",
-  "チャンネル登録よろしくお願いします",
-  "おやすみなさい",
-  "Thanks for watching",
-  "Thank you for watching",
-  "Please subscribe",
-  "Subtitles by …",
-  "字幕由…提供",
-  "字幕製作…",
-  "请不吝点赞 订阅 转发…",
-  "請不吝點贊 訂閱 轉發…",
-  "请不吝点赞订阅转发…",
-  "谢谢观看",
-  "謝謝觀看",
-  "感谢观看",
-  "感謝觀看",
-  "感谢收看",
-  "感謝收看",
-  "谢谢收看",
-  "謝謝收看",
-  "谢谢您的观看",
-  "謝謝您的觀看",
-  "感谢您的观看",
-  "感謝您的觀看",
-  // "字幕志愿者 李宗盛" and the like: a subtitle credit (never 李宗盛 alone, a real name).
-  "字幕志愿者…",
-  "字幕志願者…",
-  // "中文字幕提供", "字幕提供": a credit line on its own clause.
-  "…字幕提供",
-  "请订阅",
-  "請訂閱",
-  "订阅我的频道…",
-  "訂閱我的頻道…",
-  // Our own route's STT prompts, which cloud Whisper reads back as speech.
+  ...STOCK_PHRASES.map((p) => p.text),
   ...STT_PROMPTS,
-  "…明镜与点点栏目…",
-  "…明鏡與點點欄目…",
-  "Ondertiteling …",
-  "Sous-titres réalisés par …",
 ];
-/** Under this much speech an utterance is short enough to be one of those. */
-export const HALLUCINATION_MAX_MS = 1_200;
-/** Under this mean speech probability (Silero) an utterance is faint enough. */
-export const HALLUCINATION_MIN_PROB = 0.5;
 /** A frame at or over this probability counts as speech, for the speech length. */
 export const SPEECH_FRAME_PROB = 0.5;
+/** Speech outside a cue's window, as the cues count it: the VAD's lowest start threshold (whisper)… */
+export const CUE_VOICED_PROB = 0.2;
+/** …or the energy gate's (the fallback VAD gives no probability). */
+export const CUE_VOICED_RMS = 0.02;
+/** This much confirms an utterance (a false start ends before it): the start cue plays. */
+export const CUE_CONFIRM_MS = 250;
+/** This much shows a VAD start inside a cue's window was him, not the cue. */
+export const CUE_REAL_MS = 96;
 
-/** For matching: NFKC, lowercased, without punctuation, symbols or whitespace. */
-export function normalizeTranscript(s: string): string {
-  return s.normalize("NFKC").toLowerCase().replace(/[\p{P}\p{S}\s]/gu, "");
-}
+export { normalizeTranscript };
 
 /**
  * Phrases dropped only as a whole message (by isHallucination), never cut out
@@ -300,39 +312,24 @@ const WHOLE_ONLY: ReadonlySet<string> = new Set(["おやすみなさい"]);
 /** The phrases cut out of a longer message too (cleanTranscript, stripHallucinationTail). */
 const IN_TEXT = HALLUCINATIONS.filter((h) => !WHOLE_ONLY.has(h));
 
-const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-/** Normalized text that is one of `list` (or a run of them). */
-const wholeRe = (list: readonly string[]) =>
-  new RegExp(
-    `^(?:${list
-      .map((h) =>
-        h
-          .split("…")
-          .map((part) => escapeRe(normalizeTranscript(part)))
-          .join(".*"),
-      )
-      .join("|")})+$`,
-    "u",
-  );
-const HALLUCINATION_RE = wholeRe(HALLUCINATIONS);
-const IN_TEXT_RE = wholeRe(IN_TEXT);
+const HALLUCINATION_RE = wholePhraseRe(HALLUCINATIONS);
+const IN_TEXT_RE = wholePhraseRe(IN_TEXT);
 
-/** A known phrase (or a run of them) at the very end of a transcript, whatever its punctuation. */
-/** Punctuation, symbols or spaces, anywhere between a phrase's characters. */
-const GAP = "[\\p{P}\\p{S}\\s]*";
-/** The phrases on raw text: each character in turn, any punctuation or spacing between. */
-const PHRASE_ALT = IN_TEXT.map((h) =>
-  h
-    .split("…")
-    .map((part) => [...normalizeTranscript(part)].map(escapeRe).join(GAP))
-    .join(".*?"),
-).join("|");
-const HALLUCINATION_TAIL_RE = new RegExp(`(?:${PHRASE_ALT})(?:${GAP}(?:${PHRASE_ALT}))*${GAP}$`, "iu");
+const PHRASE_ALT = IN_TEXT.map(looseAlternative).join("|");
+/**
+ * A known phrase (or a run of them) at the very end of a transcript, whatever
+ * its punctuation, as a clause of its own: "他说感谢观看" is his sentence, and
+ * stays.
+ */
+const HALLUCINATION_TAIL_RE = new RegExp(
+  `(?<=^|[\\p{P}\\p{S}\\s])(?:${PHRASE_ALT})(?:${GAP}(?:${PHRASE_ALT}))*${GAP}$`,
+  "iu",
+);
 
 /**
  * Real speech with a known phrase stuck on its end ("…明天见。谢谢观看"):
  * the speech without it. Text that is all phrase is left as it is (that is
- * isHallucination's to judge), and so is text without one.
+ * judgeFinal's to judge), and so is text without one.
  */
 export function stripHallucinationTail(text: string): string {
   const m = HALLUCINATION_TAIL_RE.exec(text);
@@ -343,19 +340,8 @@ export function stripHallucinationTail(text: string): string {
 
 /** The text is a known hallucination phrase (or a run of them), whatever its punctuation. */
 export function isHallucinationPhrase(text: string): boolean {
-  const n = normalizeTranscript(text);
+  const n = phraseKey(text);
   return !!n && HALLUCINATION_RE.test(n);
-}
-
-/**
- * Drop this final transcript: a known hallucination phrase from an utterance
- * with under HALLUCINATION_MAX_MS of speech, or a mean speech probability
- * under HALLUCINATION_MIN_PROB. The same words said at length and clearly are
- * kept: the user may really say them.
- */
-export function isHallucination(text: string, ms: number, prob?: number): boolean {
-  if (!isHallucinationPhrase(text)) return false;
-  return ms < HALLUCINATION_MAX_MS || (prob !== undefined && prob < HALLUCINATION_MIN_PROB);
 }
 
 /**
@@ -486,7 +472,7 @@ export type TranscriptCleaning = {
   phrase: number;
   /** Repeated runs collapsed. */
   repeat: number;
-  /** What was taken out (Whisper's text, not the user's), for the devLog. */
+  /** What was taken out; only its length is logged. */
   removed: string[];
 };
 
@@ -508,12 +494,24 @@ const joinClauses = (cs: Clause[]) => cs.map((c) => c.body + c.end).join("");
  * 3. Decoding loops (collapseRepeats).
  *
  * A text of nothing but stock phrases is left as it is when nothing else was
- * found: isHallucination judges that by length and loudness, since the user
+ * found: judgeFinal (stt-guard.ts) judges that, since the user
  * may say them. Otherwise, when nothing is left but punctuation, or only
  * scraps of a prompt whose echo was found ("中文。"), `drop` is set.
  */
-export function cleanTranscript(text: string, prompts: readonly string[] = STT_PROMPTS): TranscriptCleaning {
-  const res: TranscriptCleaning = { text, drop: false, prompt: 0, phrase: 0, repeat: 0, removed: [] };
+export function cleanTranscript(
+  text: string,
+  prompts: readonly string[] = STT_PROMPTS,
+  /** Whether a stock phrase can be the model's own: not from a ctc decoder (SttSignals). */
+  phrases = true,
+): TranscriptCleaning {
+  const res: TranscriptCleaning = {
+    text,
+    drop: false,
+    prompt: 0,
+    phrase: 0,
+    repeat: 0,
+    removed: [],
+  };
   if (!normalizeTranscript(text)) return res;
   const ps = prompts.filter((p) => normalizeTranscript(p)).map(promptParts);
 
@@ -553,8 +551,8 @@ export function cleanTranscript(text: string, prompts: readonly string[] = STT_P
       continue;
     }
     let j = -1; // the longest run of clauses from i that is one or more stock phrases
-    for (let e = cs.length; e > i && j < 0; e--) {
-      const run = normalizeTranscript(joinClauses(cs.slice(i, e)));
+    for (let e = phrases ? cs.length : i; e > i && j < 0; e--) {
+      const run = phraseKey(joinClauses(cs.slice(i, e)));
       if (run && IN_TEXT_RE.test(run)) j = e;
     }
     if (j > 0) {
@@ -566,12 +564,12 @@ export function cleanTranscript(text: string, prompts: readonly string[] = STT_P
     phraseOnly = false;
     keep.push(cs[i++]);
   }
-  // Stock phrases alone, and nothing else found: isHallucination's call.
+  // Stock phrases alone, and nothing else found: judgeFinal's call.
   if (phraseOnly && !res.prompt && !res.repeat) return { ...res, phrase: 0, removed: [] };
 
   let out = joinClauses(keep).trim();
   // 2 at the end: a phrase stuck onto the last clause ("嗯 字幕志愿者 李宗盛").
-  const tail = stripHallucinationTail(out);
+  const tail = phrases ? stripHallucinationTail(out) : out;
   if (tail !== out) {
     res.phrase++;
     res.removed.push(out.slice(tail.length).trim());
@@ -748,7 +746,8 @@ export const SEMANTIC_ENDPOINT_MS = 0;
 export function semanticMs(
   over: unknown = (globalThis as { __lkVoiceTune?: unknown }).__lkVoiceTune,
 ): number {
-  const v = over && typeof over === "object" ? (over as { semanticMs?: unknown }).semanticMs : undefined;
+  const v =
+    over && typeof over === "object" ? (over as { semanticMs?: unknown }).semanticMs : undefined;
   return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : SEMANTIC_ENDPOINT_MS;
 }
 /** A partial that ends a sentence: terminal punctuation only. */
@@ -789,7 +788,35 @@ export type UploadInfo = {
    * towards passive mode (the wake gate's verdict is skipped).
    */
   onEcho?: () => void;
+  /** What the route said besides the text (stt-guard.ts), when it says anything. */
+  onSignals?: (s: SttSignals | undefined) => void;
 };
+/**
+ * One finished utterance for the account's recordings (recorder.ts;
+ * docs/recordings.md): its audio, as encoded for STT, and the transcript the
+ * mic already had for it. `source`: whose text it is — the local STT's
+ * ("local"), the chat's cloud route ("cloud"), or none ("none": the Mac was not
+ * reachable, or its filter decoded nothing). Nothing is transcribed for it.
+ */
+export type MicRecord = {
+  wav: Uint8Array;
+  durationMs: number;
+  /** When the utterance ended (ms since the epoch). */
+  at: number;
+  text: string;
+  source: "local" | "cloud" | "none";
+  mode: "active" | "passive";
+  speaker?: SpeakerTag["decision"];
+};
+/** A clip with no transcript is kept only from this long on (shorter: a click or a cough). */
+export const RECORD_BARE_MIN_MS = 500;
+/**
+ * Where finished utterances go to be kept (recorder.ts). `local()`: a passive
+ * utterance (not for the chat) may go to the local STT for its transcript —
+ * only the owner's own Mac, never a speech server of someone else's.
+ */
+export type MicRecordSink = { keep(r: MicRecord): void; local?(): boolean };
+
 /**
  * The wake-word gate (wake.ts, docs/wake-word.md). While `passive()` is true
  * when an utterance starts, it is neither streamed nor sent in partials; at
@@ -800,8 +827,12 @@ export type UploadInfo = {
 export type WakeGate = {
   passive(): boolean;
   spot(audio: Float32Array): Promise<SpotResult>;
-  /** "Linky" was heard: the mic becomes active. */
-  onWake(): void;
+  /**
+   * A wake word was heard (`label`: which, wake-names.ts): the mic becomes
+   * active. Returns the @mention for the words after it ("@coco" when an
+   * agent's name was heard, so the line is addressed), or nothing.
+   */
+  onWake(label?: string): string | void;
   /** "other": the Mac's speaker check said it was not his voice (docs/local-stt.md, "Voiceprint"). */
   verdict(ok: boolean, why: "ok" | "empty" | "hallucination" | "other"): void;
 };
@@ -845,12 +876,21 @@ export function createMic(d: {
   upload: (wav: Uint8Array, info: UploadInfo) => Promise<string>;
   onState: (s: MicState) => void;
   onText: (text: string) => void;
+  /**
+   * A final the Mac split by speaker: the draft so far goes out as its own line
+   * before the next part lands (the next one, one speaker's, may continue nothing).
+   */
+  onBreak?: () => void;
   onPending: (n: number, interim: string) => void;
   onError?: (e: unknown) => void;
   /** Each frame's speech probability while capturing (the barge-in judge, voice.ts). */
   onProb?: (prob: number) => void;
-  /** Debug events (a dropped hallucination: `{ev: "stt-hallucination", text, ms, prob}`). */
+  /** Debug events. They reach the Worker logs, so a dropped line is its reason and counts, never its text (`stt-dropped`). */
   log?: (ev: Record<string, unknown>) => void;
+  /** Overrides of the silence guard's limits (stt-guard.ts STT_GUARD), for tests. */
+  guard?: Partial<SttGuardLimits>;
+  /** The repetition guard's limits (stt-repeat.ts); default: the live config ones. */
+  repeat?: () => RepeatLimits;
   /** Rolling partial chunks for long utterances (on unless false). */
   partials?: boolean;
   /** The local streaming STT, if one is configured now (asked at each utterance). */
@@ -867,8 +907,24 @@ export function createMic(d: {
   enrol?: EnrolTap;
   /** Each kept final's speaker tag from the Mac and its signed proof (undefined: the cloud, or no check there). */
   speaker?: (tag: SpeakerTag | undefined, proof?: string) => void;
+  /** A passive utterance the Mac's voiceprint filter stopped (the active ones: MicButton's upload). */
+  filtered?: (v: FilterVerdict) => void;
+  /**
+   * The account's recordings (docs/recordings.md): every finished utterance
+   * while the mic is on — active or passive, for the chat or not — goes here
+   * with its transcript. Never an echo of the agent, a cue, a misfire, an
+   * enrolment sentence, or a blip the silence guard or the cleaner dropped.
+   */
+  record?: MicRecordSink;
   /** The adaptive estimator (adaptive.ts); without it the endpoint is the fixed one. */
   adapt?: MicAdapt;
+  /**
+   * The start and end cues (cues.ts). `guard()`: a cue is playing, so what is
+   * heard now is not counted as speech (see `shadow` below). `edge`: this
+   * utterance's speech was confirmed, or it ended and was kept. Never for a
+   * passive (wake-gated) utterance or an enrolment sentence.
+   */
+  cue?: { guard(): boolean; edge(edge: "start" | "end"): void };
   now?: () => number;
   setTimer?: (f: () => void, ms: number) => unknown;
   clearTimer?: (t: unknown) => void;
@@ -911,10 +967,24 @@ export function createMic(d: {
   let probN = 0;
   /** When the last frame at or over SPEECH_FRAME_PROB was heard (Silero only). */
   let lastVoice: number | undefined;
+  /** The current capture's VAD start, and when the cap cut it (voice-merge.ts reads both). */
+  let speechStart: number | undefined;
+  let cutAt: number | undefined;
   /** The utterance being captured began in passive mode: only the wake gate hears it. */
   let gated = false;
   /** The utterance being captured is an enrolment sentence: only the enrolment hears it. */
   let enrolling = false;
+  /**
+   * A VAD start inside a cue's window: it may be the cue itself or him. The
+   * audio is kept from the start as usual, but nobody hears of the capture
+   * (no ducking, no held send cancelled) until CUE_REAL_MS of speech comes
+   * outside a cue's window; an utterance without that is dropped.
+   */
+  let shadow = false;
+  /** Speech heard this utterance outside any cue's window, in samples. */
+  let voicedOut = 0;
+  /** This utterance passed on its start cue. */
+  let startCued = false;
   /** Lines dropped in passive mode because the speaker check said "other" (logged as a count). */
   let otherDrops = 0;
   /** VAD pause/start calls, in order. */
@@ -927,9 +997,70 @@ export function createMic(d: {
     d.onState(s);
   };
   const pending = () => d.onPending(q.pending(), q.interim());
+  /** Hand one utterance to the recordings; never throws into the mic. */
+  const keep = (r: MicRecord) => {
+    try {
+      d.record?.keep(r);
+    } catch (e) {
+      d.log?.({ ev: "record-keep-failed", error: String((e as Error)?.message ?? e) });
+    }
+  };
+  /** A clip without a transcript: kept when long enough to be speech. */
+  const keepBare = (wav: Uint8Array, durationMs: number, at: number, mode: MicRecord["mode"]) => {
+    if (durationMs >= RECORD_BARE_MIN_MS)
+      keep({ wav, durationMs, at, text: "", source: "none", mode });
+  };
+  /**
+   * A passive utterance (not for the chat): kept with the local STT's text
+   * for it, asked for here when `final` is not given and the sink allows it.
+   * Its own voice or another's; a filtered one (the Mac decoded nothing) is
+   * kept without text.
+   */
+  const keepPassive = (audio: Float32Array, final?: Promise<LocalFinal>) => {
+    if (!d.record) return;
+    const wav = encodeWav(audio);
+    const at = now();
+    const durationMs = toMs(audio.length);
+    const s = d.record.local?.() ? d.stream?.() : undefined;
+    const f = final ?? (s?.connected?.() ? s.begin(() => {})?.end(audio) : undefined);
+    if (!f) return keepBare(wav, durationMs, at, "passive");
+    f.then(
+      (x) => {
+        if (x.filtered || !x.text.trim()) {
+          if (x.filtered) keepBare(wav, durationMs, at, "passive");
+          return;
+        }
+        const c = cleanTranscript(x.text, STT_PROMPTS, x.signals?.decoder !== "ctc");
+        if (c.drop || !c.text.trim() || isHallucinationPhrase(c.text)) return;
+        const loop = repeatGuard(c.text, d.repeat?.() ?? repeatLimits());
+        if (loop.action === "drop") return;
+        keep({
+          wav,
+          durationMs,
+          at,
+          text: loop.text,
+          source: "local",
+          mode: "passive",
+          speaker: x.speaker?.decision,
+        });
+      },
+      () => keepBare(wav, durationMs, at, "passive"),
+    );
+  };
   const report = () => {
-    const t = q.take();
-    if (t) d.onText(t);
+    for (const r of q.takeRuns()) {
+      if (!r.parts) {
+        d.onText(r.text);
+        continue;
+      }
+      // Two speakers in one final: each part starts its own line, with its own tag
+      // and proof, noted only once the line before it went (onBreak sends it).
+      for (const p of r.parts) {
+        d.onBreak?.();
+        d.speaker?.(p.speaker, p.proof);
+        d.onText(p.text);
+      }
+    }
     pending();
   };
   const resetLive = () => {
@@ -973,12 +1104,21 @@ export function createMic(d: {
     onSpeechStart() {
       if (g !== gen || held) return;
       tainted = false;
-      set("capturing");
+      voicedOut = 0;
+      startCued = false;
+      shadow = !!d.cue?.guard() && !d.enrol?.active();
+      if (shadow) state = "capturing";
+      else set("capturing");
       resetLive();
       speechLen = probSum = probN = 0;
       lastVoice = undefined;
       clearTimer(cap);
-      cap = setTimer(() => void vad?.flush(), MAX_UTTERANCE_MS);
+      speechStart = now();
+      cutAt = undefined;
+      cap = setTimer(() => {
+        cutAt = now();
+        void vad?.flush();
+      }, MAX_UTTERANCE_MS);
       dropUtt();
       ep.heard = ep.sent = false;
       ep.quiet = 0;
@@ -996,21 +1136,48 @@ export function createMic(d: {
       gated = d.wake?.passive() ?? false;
       utt = gated
         ? null
-        : d.stream?.()?.begin((text) => {
-          if (g !== gen || held) return;
-          const seq = cur ?? (cur = q.add());
-          ep.partial = text;
-          q.partial(seq, text);
-          pending();
-        }) ?? null;
+        : (d.stream?.()?.begin((text) => {
+            if (g !== gen || held || shadow) return;
+            const seq = cur ?? (cur = q.add());
+            ep.partial = text;
+            q.partial(seq, text);
+            pending();
+          }) ?? null);
     },
     onFrame(frame, prob) {
       if (g !== gen) return;
-      if (!held) d.adapt?.frame(frame, prob, state === "capturing");
+      // A cue's own sound teaches nothing and counts as nothing; it is still kept as audio.
+      const guarded = !!d.cue?.guard();
+      // The chat bar's caret follows the voice every frame (voice-level.ts): feedback
+      // within 0.2 s even while the transcript has not changed yet.
+      publishLevel(held || guarded ? 0 : levelOf(frame, prob));
+      if (!held && !guarded && !shadow) d.adapt?.frame(frame, prob, state === "capturing");
       // The noise floor: Silero's probability on what is heard between utterances.
-      if (prob !== undefined && state === "listening") ep.floor += (prob - ep.floor) * FLOOR_ALPHA;
+      if (prob !== undefined && state === "listening" && !guarded)
+        ep.floor += (prob - ep.floor) * FLOOR_ALPHA;
       if (state !== "capturing") return;
-      if (utt && prob !== undefined && !ep.sent) {
+      if (
+        d.cue &&
+        !guarded &&
+        (prob !== undefined ? prob >= CUE_VOICED_PROB : rms(frame) >= CUE_VOICED_RMS)
+      ) {
+        voicedOut += frame.length;
+        if (shadow && voicedOut >= toSamples(CUE_REAL_MS)) {
+          shadow = false;
+          d.onState("capturing");
+        }
+        if (
+          !startCued &&
+          !shadow &&
+          !gated &&
+          !enrolling &&
+          voicedOut >= toSamples(CUE_CONFIRM_MS)
+        ) {
+          startCued = true;
+          d.cue.edge("start");
+        }
+      }
+      if (utt && prob !== undefined && !ep.sent && !guarded) {
         // Streaming: our own end of speech, ENDPOINT_MS under a threshold over the floor.
         const a = d.adapt?.state();
         if (prob >= endpointThreshold(ep.floor, a?.endpointMargin, a?.endpointMin)) {
@@ -1019,7 +1186,9 @@ export function createMic(d: {
         } else ep.quiet += frame.length;
         const sem = semanticMs();
         const early = sem > 0 && endsSentence(ep.partial);
-        const wait = early ? Math.min(sem, a?.endpointMs ?? ENDPOINT_MS) : (a?.endpointMs ?? ENDPOINT_MS);
+        const wait = early
+          ? Math.min(sem, a?.endpointMs ?? ENDPOINT_MS)
+          : (a?.endpointMs ?? ENDPOINT_MS);
         if (ep.heard && ep.quiet >= toSamples(wait)) {
           ep.sent = true;
           d.log?.({
@@ -1030,7 +1199,7 @@ export function createMic(d: {
           void vad?.flush();
         }
       }
-      if (prob !== undefined) {
+      if (prob !== undefined && !guarded && !shadow) {
         d.onProb?.(prob);
         probSum += prob;
         probN++;
@@ -1056,6 +1225,7 @@ export function createMic(d: {
     onMisfire() {
       d.adapt?.end(false);
       if (g !== gen || held) return;
+      shadow = false;
       clearTimer(cap);
       dropUtt();
       resetLive();
@@ -1064,14 +1234,32 @@ export function createMic(d: {
     },
     onSpeechEnd(audio) {
       // Only speech that is kept teaches the speech level (never the agent's echo).
-      d.adapt?.end(g === gen && !held && !tainted);
+      d.adapt?.end(g === gen && !held && !tainted && !shadow);
       const u = utt;
       utt = null;
       // Heard while the agent spoke (or begun before it did): the reply's echo, dropped.
-      if (held || tainted) return void u?.cancel();
+      if (held || tainted) {
+        shadow = false;
+        return void u?.cancel();
+      }
       clearTimer(cap);
       const mine = g === gen;
+      // A cue's own sound, with no speech of his after it: as if it had never started.
+      if (shadow) {
+        shadow = false;
+        u?.cancel();
+        speechLen = probSum = probN = 0;
+        lastVoice = undefined;
+        if (mine) {
+          resetLive();
+          dropCur();
+          if (state === "capturing") set("listening");
+          d.log?.({ ev: "cue-echo-drop", ms: toMs(audio.length) });
+        }
+        return;
+      }
       if (mine && state === "capturing") set("listening");
+      if (mine && !gated && !enrolling) d.cue?.edge("end");
       const seq = mine && cur !== null ? cur : q.add();
       if (mine) {
         cur = null;
@@ -1094,11 +1282,14 @@ export function createMic(d: {
       const prob = probN ? Math.round((probSum / probN) * 1000) / 1000 : undefined;
       speechLen = probSum = probN = 0;
       d.timing?.(seq, {
+        ...(speechStart !== undefined ? { t_speechStart: speechStart } : {}),
+        ...(cutAt !== undefined ? { t_cut: cutAt } : {}),
         ...(lastVoice !== undefined ? { t_lastVoice: lastVoice } : {}),
         t_speechEnd: now(),
         audioMs: toMs(audio.length),
       });
       lastVoice = undefined;
+      speechStart = cutAt = undefined;
       pending();
       if (gated && d.wake) {
         // Passive: nothing leaves the phone unless "Linky" is in it.
@@ -1121,7 +1312,13 @@ export function createMic(d: {
               audioMs: toMs(audio.length),
               ...(r.ms !== undefined ? { ms: r.ms } : {}),
               ...(r.error ? { error: r.error } : {}),
-              ...(r.hit ? { tokens: r.tokens.join(" "), restMs: toMs(r.rest.length) } : {}),
+              ...(r.hit
+                ? {
+                    tokens: r.tokens.join(" "),
+                    restMs: toMs(r.rest.length),
+                    ...(r.label ? { label: r.label } : {}),
+                  }
+                : {}),
             });
             // Never deaf: the spotter could not check it (it failed to load, say) and
             // the mic is active again by now, so it goes up as an active utterance would.
@@ -1131,11 +1328,22 @@ export function createMic(d: {
               q.resolve(seq, null);
               report();
             };
-            if (!r.hit) return drop();
+            if (!r.hit) {
+              keepPassive(audio);
+              return drop();
+            }
             const wake = (f?: LocalFinal) => {
-              w.onWake();
+              // A name heard: the line is addressed to it ("@coco …", polish.ts wakeMention).
+              const lead = w.onWake(r.label) || undefined;
               if (!r.rest.length) return drop();
-              send(seq, r.rest, toMs(r.rest.length), prob, f ? Promise.resolve(f) : undefined);
+              send(
+                seq,
+                r.rest,
+                toMs(r.rest.length),
+                prob,
+                f ? Promise.resolve(f) : undefined,
+                lead,
+              );
             };
             // The Mac's speaker check first, when it is reachable: the whole utterance
             // ("Linky" included) is scored, the text read from after it. Someone
@@ -1148,14 +1356,16 @@ export function createMic(d: {
             if (!local) return wake();
             local.then(
               (f) => {
-                if (f.speaker?.decision !== "other") return wake(f);
+                if (f.speaker?.decision !== "other" && !f.filtered) return wake(f);
+                keepPassive(audio, Promise.resolve(f));
+                if (f.filtered) d.filtered?.(f.filtered);
                 otherDrops++;
                 d.log?.({
                   ev: "speaker-other",
                   mode: "passive",
                   n: otherDrops,
-                  score: f.speaker.score,
-                  model: f.speaker.model,
+                  score: f.speaker?.score,
+                  model: f.speaker?.model,
                 });
                 drop();
               },
@@ -1163,6 +1373,7 @@ export function createMic(d: {
             );
           },
           () => {
+            keepPassive(audio);
             q.resolve(seq, null);
             report();
           },
@@ -1179,16 +1390,27 @@ export function createMic(d: {
     ms: number,
     prob: number | undefined,
     local?: Promise<LocalFinal>,
+    /** The @mention a wake name heard (polish.ts wakeMention); not for dropped lines. */
+    lead?: string,
   ) => {
     const wav = encodeWav(audio);
+    let signals: SttSignals | undefined;
     local?.catch(() => {}); // upload decides; never an unhandled rejection
     /** The Mac's speaker check on it; "other" in active mode counts towards passive. */
     let spk: SpeakerTag | undefined;
     let proof: string | undefined;
+    /** The local final, once it came (the recordings' source and its filter). */
+    let localF: LocalFinal | undefined;
+    const endAt = now();
+    let parts: LocalPart[] | undefined;
+    let localText: string | undefined;
     local?.then(
       (f) => {
         spk = f.speaker;
         proof = f.proof;
+        localF = f;
+        parts = f.parts;
+        localText = f.text;
       },
       () => {},
     );
@@ -1200,12 +1422,25 @@ export function createMic(d: {
       partial: false,
       local,
       onEcho: () => void (echo = true),
+      onSignals: (s) => void (signals = s),
     })
       .then(
         (heard) => {
           // Whisper's additions out of real speech: prompt echo, stock phrases, loops.
-          const c = cleanTranscript(heard);
-          const text = c.drop ? "" : c.text;
+          const c = cleanTranscript(heard, STT_PROMPTS, signals?.decoder !== "ctc");
+          // A loop of a longer unit, or one that is most of the line (stt-repeat.ts).
+          const loop = c.drop ? undefined : repeatGuard(c.text, d.repeat?.() ?? repeatLimits());
+          const looped = loop && loop.action !== "keep" ? loop : undefined;
+          const text = c.drop ? "" : (loop?.text ?? c.text);
+          if (looped)
+            d.log?.({
+              ev: "stt-cleaned",
+              repetition: looped.action,
+              runs: looped.runs,
+              unitChars: [...looped.unit].length,
+              share: Math.round(looped.share * 100) / 100,
+              removedChars: c.text.length - text.length,
+            });
           if (c.prompt || c.phrase || c.repeat)
             d.log?.({
               ev: "stt-cleaned",
@@ -1213,25 +1448,88 @@ export function createMic(d: {
               phrase: c.phrase,
               repeat: c.repeat,
               dropped: c.drop,
-              text: c.removed.join(" | ").slice(0, 80),
+              removedChars: c.removed.join("").length,
             });
-          const drop = c.drop || isHallucination(text, ms, prob);
-          if (drop && !c.drop) d.log?.({ ev: "stt-hallucination", text: text.slice(0, 80), ms, prob });
-          d.timing?.(seq, { t_sttDone: now(), dropped: drop || !text.trim() });
+          // The silence guard: before the queue, so the taps, the chat, the send
+          // and its cue, and the polish never hear a dropped line.
+          const reason = c.drop
+            ? null
+            : looped?.action === "drop"
+              ? ("repetition" as const)
+              : judgeFinal(
+                text,
+                { speechMs: ms, prob, frameRms: loudestFrameRms(audio), signals },
+                { ...guardLimits(), ...d.guard },
+              );
+          const drop = c.drop || !!reason;
+          if (reason) {
+            d.log?.({
+              ev: "stt-dropped",
+              reason,
+              chars: text.length,
+              ms,
+              prob,
+              decoder: signals?.decoder,
+              logprob: signals?.logprob,
+              vadShare: signals?.vadShare,
+            });
+          }
+          d.timing?.(seq, {
+            t_sttDone: now(),
+            dropped: drop || !text.trim(),
+            ...(looped?.action === "trim" ? { repeat: "trimmed" as const } : {}),
+          });
           const other = spk?.decision === "other";
+          // Split by speaker on the Mac, and the text is the Mac's as it came: one line per
+          // part, each noted as it lands (report). Anything changed it: one line, as before.
+          // A wake name in front ("coco, …") makes it one line, addressed.
+          const split =
+            !drop && !lead && !!parts && text.trim() === localText?.trim() ? parts : undefined;
           // The line's speaker tag (voiceprint.ts noteSpeaker): only for text that lands.
-          if (!drop && text.trim()) d.speaker?.(spk, proof);
+          if (!drop && text.trim() && !split) d.speaker?.(spk, proof);
           if (!echo)
             d.wake?.verdict(
               !drop && !!text.trim() && !other,
               drop ? "hallucination" : !text.trim() ? "empty" : other ? "other" : "ok",
             );
-          q.resolve(seq, drop ? null : text);
+          // A lane named in front ("小客，…"), or the name the wake word heard: its @mention.
+          q.resolve(seq, drop ? null : split ? text : wakeMention(text, lead), split);
+          // The recordings: the text the chat got, or none when the Mac's filter
+          // stopped it (someone else's voice: kept, untranscribed). Not the
+          // agent's echo, not a blip or a hallucination the guards dropped.
+          if (!d.record || echo) return;
+          const durationMs = toMs(audio.length);
+          if (localF?.filtered) return keepBare(wav, durationMs, endAt, "active");
+          if (drop || !text.trim()) return;
+          keep({
+            wav,
+            durationMs,
+            at: endAt,
+            text,
+            source: localF ? "local" : "cloud",
+            mode: "active",
+            speaker: spk?.decision,
+          });
         },
         (e) => {
           d.timing?.(seq, { t_sttDone: now(), dropped: true });
           q.resolve(seq, null);
           fail(e);
+          // Not transcribed: kept with the local text if it came, else bare.
+          if (!d.record) return;
+          const durationMs = toMs(audio.length);
+          const t = localF && !localF.filtered ? localF.text.trim() : "";
+          if (t)
+            keep({
+              wav,
+              durationMs,
+              at: endAt,
+              text: t,
+              source: "local",
+              mode: "active",
+              speaker: spk?.decision,
+            });
+          else keepBare(wav, durationMs, endAt, "active");
         },
       )
       .finally(report);
@@ -1314,7 +1612,13 @@ export function createMic(d: {
 }
 
 /** The STT route's answer (agent C's contract). */
-export type SttResult = { text: string; model?: string; ms?: number; language?: string };
+export type SttResult = {
+  text: string;
+  model?: string;
+  ms?: number;
+  language?: string;
+  signals?: SttSignals;
+};
 
 /**
  * POST one recording to /api/debug/stt, the raw audio as the body, with the
@@ -1325,19 +1629,45 @@ export async function postStt(
   f: typeof fetch = fetch,
   type = "audio/wav",
   hint?: string,
+  options: { signal?: AbortSignal; model?: string } = {},
 ): Promise<SttResult> {
-  const res = await f(hint ? `/api/debug/stt?hint=${encodeURIComponent(hint)}` : "/api/debug/stt", {
+  const query = new URLSearchParams();
+  if (hint) query.set("hint", hint);
+  if (options.model) query.set("model", options.model);
+  const res = await f(query.size ? `/api/debug/stt?${query}` : "/api/debug/stt", {
     method: "POST",
     body: wav as unknown as BodyInit,
     headers: { "content-type": type },
+    ...(options.signal ? { signal: options.signal } : {}),
   });
   const out = (await res.json().catch(() => ({}))) as Partial<SttResult> & { error?: string };
   if (!res.ok) throw new SttError(res.status, out.error ?? `stt ${res.status}`);
   return { ...out, text: out.text ?? "" };
 }
 
+/**
+ * An utterance Lianki's speech server transcribed (docs/local-stt.md): its
+ * length goes to /api/debug/stt/local, which books it to this account's cost
+ * ledger at a cloud-equivalent rate (docs/payments.md, "Cost ledger"). The
+ * speech server itself never touches lianki.com. Fire and forget: never
+ * awaited, never throws, never shown.
+ */
+export function reportLocalStt(audioMs: number, f: typeof fetch = fetch): void {
+  if (!(audioMs > 0)) return;
+  try {
+    void f("/api/debug/stt/local", {
+      method: "POST",
+      body: JSON.stringify({ audioMs: Math.round(audioMs) }),
+      headers: { "content-type": "application/json" },
+      keepalive: true,
+    }).catch(() => {});
+  } catch {}
+}
+
 /** What the sink said about one clip: its name, or why it was not kept. */
-export type ClipResult = { ok: true; name?: string } | { ok: false; status?: number; error: string };
+export type ClipResult =
+  | { ok: true; name?: string }
+  | { ok: false; status?: number; error: string };
 
 /**
  * Keep one utterance on the owner's dev server (scripts/dev/clip-sink): a
@@ -1412,55 +1742,6 @@ export function sideClip(
 
 /** The custom DOM event fired on window when a spoken sentence is sent by itself. */
 export const VOICE_SENT_EVENT = "lk:voice-sent";
-/** The send tick: two soft sine tones, this loud at their peak, this long in all. */
-export const TICK_GAIN = 0.08;
-export const TICK_MS = 80;
 
-/** The slice of an AudioContext the tick uses (a fake in the tests). */
-export type TickContext = {
-  currentTime: number;
-  destination: unknown;
-  createOscillator(): {
-    type: string;
-    frequency: { setValueAtTime(v: number, t: number): unknown };
-    connect(n: unknown): unknown;
-    start(t: number): void;
-    stop(t: number): void;
-  };
-  createGain(): {
-    gain: {
-      setValueAtTime(v: number, t: number): unknown;
-      linearRampToValueAtTime(v: number, t: number): unknown;
-      exponentialRampToValueAtTime(v: number, t: number): unknown;
-    };
-    connect(n: unknown): unknown;
-  };
-};
-
-/**
- * A short, soft "tick" when a spoken sentence goes out: two sine tones (the
- * second a fifth up, 30 ms later) through one gain with a 5 ms attack and an
- * exponential decay, TICK_MS long, peaking at TICK_GAIN. Web Audio only — no
- * <audio> element — so iOS keeps it silent when the ringer is muted.
- */
-export function scheduleTick(ctx: TickContext, at = ctx.currentTime) {
-  const end = at + TICK_MS / 1000;
-  const g = ctx.createGain();
-  g.gain.setValueAtTime(0.0001, at);
-  g.gain.linearRampToValueAtTime(TICK_GAIN, at + 0.005);
-  g.gain.exponentialRampToValueAtTime(0.0001, end);
-  g.connect(ctx.destination);
-  const tones: [number, number][] = [
-    [880, at],
-    [1320, at + 0.03],
-  ];
-  for (const [hz, t] of tones) {
-    const o = ctx.createOscillator();
-    o.type = "sine";
-    o.frequency.setValueAtTime(hz, t);
-    o.connect(g);
-    o.start(t);
-    o.stop(end);
-  }
-  return end;
-}
+// The cues' synth moved to cues.ts; the mic's callers still find it here.
+export { TICK_GAIN, TICK_MS, type TickContext, scheduleTick } from "./cues";

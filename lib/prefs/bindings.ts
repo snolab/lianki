@@ -13,13 +13,23 @@
  *   cannot import the app) needs no change. Writers call `notePrefWrite()`;
  *   a remote value fires `lk:pref-applied`, which usePref and friends follow.
  *
- * Device-local keys (mic, full screen, positions, dev URLs, echo cancel) are
+ * Device-local keys (mic, full screen, positions, dev URLs, echo cancel, and
+ * the user's own AI key `lk:byok` with its notice answer `lk:byok-ack`) are
  * not here, so they can never be sent.
  */
 import type { PrefBinding } from "@lianki/ui-state/account";
 import { REGISTRY, type UiStore } from "@lianki/ui-state";
 import { CATALOG_URLS, type PrefKey } from "@/lib/prefs/schema";
 import { LOCALE_PICK_KEY } from "@/lib/app-locale";
+import { ACCT_COOKIE_LINE } from "@/lib/account-locale";
+import { BYOK_BACKEND_KEY } from "@/lib/byok/config";
+import { LINK_CONFIRM_KEY, LINK_ALLOWED_KEY } from "@/lib/external-link";
+import { DONT_ASK_KEY } from "@/lib/dont-ask";
+import { AUTO_UPDATE_KEY } from "@/lib/auto-update";
+import { BADGE_DEFAULT, BADGE_PREF_KEY } from "@/lib/app-badge";
+import { MAIL_LOGIN_NOTICE_KEY } from "@/lib/mail-prefs";
+import { CARD_HEIGHT_KEY } from "@/lib/words/row-pinch";
+import { PREFERRED_LANGS_KEY } from "@/lib/lang-order";
 
 type Ls = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 const ls = (): Ls | null => {
@@ -149,6 +159,9 @@ function setLocaleCookies(v: unknown) {
   try {
     for (const name of ["NEXT_LOCALE", "lang"])
       document.cookie = `${name}=${String(v)}; path=/; max-age=${COOKIE_YEAR_S}; SameSite=Lax`;
+    // The `lang` cookie now holds the account's language: the server need not
+    // read it again (lib/account-locale.ts). A pick by hand this session stays one.
+    if (!/(?:^|;\s*)lang_src=pick(?:;|$)/.test(document.cookie)) document.cookie = ACCT_COOKIE_LINE;
   } catch {}
 }
 
@@ -183,6 +196,10 @@ export function prefBindings(): PrefBinding[] {
     plain("words.gradeTones", "lk:words-grade-tones", bool10, true),
     plain("words.voiceMode", "lk:words-voice-mode", bool10, false),
     plain("words.swipeMirror", "lk:words-swipe-mirror", bool10, false),
+    // lib/words/row-pinch.ts: the rows' height, pinched on the /words list.
+    plain("words.cardHeight", CARD_HEIGHT_KEY, num, 1),
+    // lib/words/onboarding.ts: the first-visit walkthrough, seen once per account.
+    plain("words.onboarded", "lk:words-onboarded", bool10, false),
     plain("swipe.variant", "lk:swipe-ab", text, "js"),
     field("swipe-feel.preset", "swipe-feel", 1, "preset", "light"),
     field("swipe-feel.tweaks", "swipe-feel", 1, "tweaks", {}),
@@ -191,6 +208,7 @@ export function prefBindings(): PrefBinding[] {
     field("text-size.ui", "text-size", 1, "ui", 1),
     field("text-size.chat", "text-size", 1, "chat", 1),
     field("text-size.cards", "text-size", 1, "cards", 1),
+    field("text-size.read", "text-size", 1, "read", 1),
     plain("ui.paper", "lk:paper", text, "b", {
       also: (v) => {
         try {
@@ -204,6 +222,30 @@ export function prefBindings(): PrefBinding[] {
     homePins(),
     plain("lab.immersionLangs", "lk:lab:immersion:langs", jsonCodec, []),
     plain("lab.immersionTranspose", "lk:lab:immersion:transpose", bool10, false),
+    // lib/lang-order.ts: preferred languages first wherever material comes in many languages.
+    plain("lang.preferred", PREFERRED_LANGS_KEY, jsonCodec, []),
+    // lib/read/sense-pick.ts: which entry a word in a book means, per word and sentence.
+    plain("read.sensePicks", "lk:read-sense-picks", jsonCodec, {}),
+    // lib/read/polish-offer.ts: the offer to tidy a raw transcript.
+    plain("read.polishOffer", "lk:read-polish-offer", bool10, true),
+    plain("read.polishSkips", "lk:read-polish-skips", jsonCodec, []),
+    // lib/read/translator-notes.ts: translator's notes in the reader's translations.
+    plain("read.translatorNotes", "lk:read-translator-notes", bool10, true),
+    // lib/vibe/translations.ts: a language's share before /vibe translates into it.
+    plain("vibe.translateMinPct", "lk:vibe-translate-min-pct", num, 20),
+    // lib/titles/client.ts: the difference from the default title rules.
+    plain("titles.rules", "lk:title-rules", jsonCodec, { off: [], add: [] }),
+    // lib/auto-update.ts: a new version applies itself on a clean page.
+    plain("app.autoUpdate", AUTO_UPDATE_KEY, bool10, true),
+    // lib/external-link.ts: the disclaimer before another site, and the sites not asked about.
+    plain("links.confirm", LINK_CONFIRM_KEY, bool10, true),
+    plain("links.allowedHosts", LINK_ALLOWED_KEY, jsonCodec, []),
+    // lib/dont-ask.ts: every "don't ask again" and the day it asks again.
+    plain("asks.dontAsk", DONT_ASK_KEY, jsonCodec, {}),
+    // lib/app-badge.ts: what the app-icon badge counts.
+    plain("notify.badge", BADGE_PREF_KEY, text, BADGE_DEFAULT),
+    // lib/mail-prefs.ts: the security notice mail (new-browser sign-in), on by default.
+    plain("mail.loginNotice", MAIL_LOGIN_NOTICE_KEY, bool10, true),
     plain("chat-voice.rate", "lk:agent-speech-rate", num, 1.5),
     plain("chat-voice.out", "lk:voice-out", text, "speech"),
     // The chat reads lk:agent-chat-speak, then its old name (storage-keys.ts).
@@ -211,5 +253,10 @@ export function prefBindings(): PrefBinding[] {
       read: () => getRaw("lk:agent-chat-speak") ?? getRaw("lk:debug-chat-speak"),
       also: (v) => setRaw("lk:debug-chat-speak", v ? "1" : "0"),
     }),
+    plain("chat-voice.cueSend", "lk:voice-cue-send", bool10, true),
+    plain("chat-voice.cueSpeech", "lk:voice-cue-speech", bool10, true),
+    // The user's own AI backend (docs/byok.md), only while they sync it (null:
+    // they do not). Its own key: the API key (`lk:byok`) is never a binding.
+    plain("byok.backend", BYOK_BACKEND_KEY, jsonCodec, null),
   ];
 }

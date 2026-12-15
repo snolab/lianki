@@ -1,8 +1,8 @@
 // /words long-session soak: study for N minutes on an iPhone-sized, muted
 // Chromium and snapshot what the page holds every minute, to find what grows.
 //
-//   node scripts/qa/words-soak.mjs                       # QA_BASE=http://localhost:3000, 16 min
-//   QA_BASE=http://localhost:3517 SOAK_MIN=3 node scripts/qa/words-soak.mjs
+//   bun scripts/qa/words-soak.mjs                       # QA_BASE=http://localhost:3000, 16 min
+//   QA_BASE=http://localhost:3517 SOAK_MIN=3 bun scripts/qa/words-soak.mjs
 //   SOAK_OUT=/tmp/soak.json …                            # also write the rows as JSON
 //
 // Signs up a throwaway qa+soak<ts>@lianki.test account (dev password auth, so
@@ -24,6 +24,17 @@ import { chromium, devices } from "playwright";
 import { writeFileSync } from "node:fs";
 import { launchSilent, newSilentContext } from "./silent.mjs";
 
+// "Add a list" is a tree (lib/words/add-tree.ts): unfold the language, tick
+// its first list, Add selected. Adding stays on the picker; tap the new row to study.
+const addAndOpen = async (page, c) => {
+  const node = page.locator(`[data-add-node="${c.id}"]`);
+  if (!(await node.isVisible()))
+    await page.locator(`[data-add-node="lang:${c.lang}"] button`).first().click();
+  await node.locator("label").click();
+  await page.locator("[data-add-selected]").click();
+  await page.locator("[data-added-toast]").waitFor({ timeout: 15000 });
+  await page.locator("[data-fresh] [data-open-list]").first().click();
+};
 const BASE = process.env.QA_BASE || "http://localhost:3000";
 const MINUTES = Number(process.env.SOAK_MIN || 16);
 const EMAIL = `qa+soak${Date.now()}@lianki.test`;
@@ -153,8 +164,7 @@ const catalog = await page.evaluate(
   async () => (await (await fetch("/words/index.json")).json()).lists,
 );
 const first = catalog.find((c) => c.lang === "fr") ?? catalog[0];
-await page.getByRole("button", { name: first.lang, exact: true }).click();
-await page.getByRole("button", { name: "add", exact: true }).first().click();
+await addAndOpen(page, first);
 await page.locator('[role="listitem"]').first().waitFor({ timeout: 20000 });
 console.error(`studying ${first.lang} as ${EMAIL} for ${MINUTES} min`);
 
@@ -198,6 +208,7 @@ async function tap(k) {
   await sleep(400);
 }
 async function scroll(dy) {
+  // macOS only: in headless Chromium on Linux this gesture scrolls nothing.
   await cdp.send("Input.synthesizeScrollGesture", {
     x: 195,
     y: 400,
@@ -213,10 +224,8 @@ async function toggleSettings() {
     .first()
     .click();
   await sleep(300);
-  await page
-    .getByRole("button", { name: /settings/i })
-    .first()
-    .click();
+  // A modal sheet now: its ✕ closes it (the scrim covers the button).
+  await page.locator("[data-words-settings-close]").click();
   await sleep(200);
 }
 
@@ -257,7 +266,7 @@ async function frames() {
     const times = [];
     for (let i = 0; i < 20; i++) {
       const t = performance.now();
-      el.scrollTop += i % 2 ? -44 : 44;
+      el.scrollTop += i % 2 ? -66 : 66;
       el.dispatchEvent(new Event("scroll"));
       await frame();
       times.push(performance.now() - t);
@@ -297,7 +306,7 @@ async function snapshot(minute) {
     return {
       dom: document.getElementsByTagName("*").length,
       rows: document.querySelectorAll('[role="listitem"]').length,
-      queue: list ? Math.round((list.scrollHeight - 2 * pad) / 44) : 0,
+      queue: list ? Math.round((list.scrollHeight - 2 * pad) / 66) : 0,
       graded: Number(
         document.querySelector("[data-words-top]")?.textContent.match(/(\d+) done/)?.[1] ?? 0,
       ),
@@ -368,15 +377,11 @@ for (let minute = 1; !process.env.SOAK_GROW && minute <= MINUTES; minute++) {
     await swipe(40); // Good
     await swipe(80); // Easy
     await swipe(-80); // Again: comes back within minutes
-    await scroll(44 * 3);
-    if (Math.random() < 0.3) await scroll(-44 * 6);
+    await scroll(66 * 3);
+    if (Math.random() < 0.3) await scroll(-66 * 6);
     if (Math.random() < 0.2) await toggleSettings();
-    if (Math.random() < 0.1)
-      await page
-        .getByRole("button", { name: /undo/i })
-        .first()
-        .click()
-        .catch(() => {});
+    // No Undo button in the toolbar (owner, 2026-11-03): Z undoes.
+    if (Math.random() < 0.1) await page.keyboard.press("z").catch(() => {});
   }
   const r = await snapshot(minute);
   rows.push(r);

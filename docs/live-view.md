@@ -10,6 +10,16 @@ or a Cloudflare tunnel, with hot reload:
 
 Owner's approval: Slack, 2026-11-01 11:41 JST ("要做").
 
+**One preview control (owner, 2026-11-03 20:00 JST: "ProfileDropdown 里面有两个
+『预览』的 Switch，有什么区别吗？").** Live view had its own menu switch
+(「实时预览 ⇄ 正常」) next to the whole-page **"Preview build"** switch
+([dev-whole-page.md](dev-whole-page.md)). They differ: the preview build moves
+the whole page to the dev server; live view keeps the page on lianki.com and
+loads only the widget and islands from the Mac, which agents still use for
+hot-replaced previews on his phone. So it stays, folded into the preview row
+as a chip and renamed "Dev parts", so the menu has one switch and the word
+"preview" once.
+
 ## Turn it on
 
 On the Mac, with the dev servers running (they print the line to use):
@@ -23,13 +33,129 @@ bun scripts/dev/live-view.ts status
 bun scripts/dev/live-view.ts off                      # stop
 ```
 
-On each device: account menu → **Live view ⇄ Normal**. It is a per-device
-switch (cookie `lk_live_view`), so the phone can be live while the laptop is
+On each device: account menu → the **"Preview build"** row → the
+**Dev parts** chip under its switch (「开发版部件」; the UI calls live view
+"Dev parts"). The chip appears only while a pointer is stored (it shows its
+branch@sha) or while it is already on, and only on lianki.com, not on the
+preview build, which is all dev code already. It is a per-device setting
+(cookie `lk_live_view`), so the phone can be live while the laptop is
 not. While a live pointer is loaded, a banner across the top says
-**Live view · <branch>@<sha>**, with a **Normal** button. With the switch on
-and no pointer, the menu says "Waiting for the dev machine", and the page is
+**Dev parts · <branch>@<sha>**, with a **Normal** button. With the chip on
+and no pointer, it says "Waiting for the dev machine", and the page is
 the normal one. A new pointer takes effect on the next page load; after that,
 saves reach the open page by hot reload, with no reload.
+
+## Same-origin pages (`?live=<id>`)
+
+Owner's approval: Slack, 2026-11-05 13:01 JST ("go"). The whole **page**
+comes from his dev server, at lianki.com's own address, while `/api` and
+`/auth` stay on production. It replaces opening preview.lianki.com for a
+look at a change: same origin, his real session, his real API.
+
+**Start** (on the Mac, with `serve … --public-host preview.lianki.com`
+running, docs/dev-whole-page.md):
+
+```bash
+bun scripts/dev/live-view.ts on --page preview        # prints https://lianki.com/?live=<id>
+```
+
+Open that link (any path works: `https://lianki.com/words?live=<id>`;
+`?live=on` finds the current one). A red **LIVE · branch@sha · stop** badge
+sits at the bottom centre, above the safe area (clear of next dev's dev-tools
+button on the left and the chat widget on the right; so is the notice). In-app
+navigation stays live (the badge's script keeps `?live=<id>` in the address).
+The "New version · Refresh" notice, and its reload-once, stay off on a live
+page (`onLivePage`, lib/live-view/live-page.ts: `?live=<digits>` in the
+address, or `window.__lkLive` from the badge's script): a dev build's id
+never matches production's. That check is in the app's code, so it reaches
+the live page once the dev server serves a checkout that has it.
+
+**Stop**: tap **stop** on the badge (`?live=off`), open any lianki.com page
+without `?live`, or `bun scripts/dev/live-view.ts off` (every device, at the
+next request; at most 5 s for chunks already loading). The pointer also ends
+at its expiry (12 h at most).
+
+**How** (`lib/live-view/page-proxy.ts`, called from `worker.ts` before
+OpenNext, not from Next's middleware):
+
+- A request without `live=` in its URL and without the live cookie goes
+  straight to OpenNext: two string checks, nothing else.
+- A **document** with `?live=<id>`: the viewer must be the owner (his
+  session, asked of the app's own `/api/dev/whoami`), and `<id>` the serial
+  of the stored pointer, which must name a `page` origin. Anyone else gets
+  the normal page, untouched. Then the page is fetched from that origin
+  through the gate (`scripts/dev/preview-gate.ts`), which the Worker enters
+  with its own secret, **LIVE_GATE_SECRET** (a Worker secret; its other copy
+  is `liveSecret` in the dev server's `.dev-whole-page.json`), never a
+  cookie. The gate then signs the dev server in as the owner, as for his
+  tunnel sessions. The response sets `__Host-lk_live`: Secure, HttpOnly,
+  SameSite=Lax, host-only, sealed (HMAC with the same secret), idle 1 h,
+  never past the pointer.
+- The cookie is used **only for subresources**: `/_next/*` and `/__nextjs*`
+  (the dev chunks, the dev overlay), the HMR websocket, and the router's RSC
+  fetches whose Referer still has `?live=<id>` (so another, normal tab is
+  never switched). Never `/api`, `/auth` or `/_lk`, never a POST, never a
+  service worker script (403). A document without `?live` clears it. Static
+  files that production already has (its own hashed chunks, fonts, `/sw.js`)
+  are served by the assets layer before the Worker runs, so a normal tab
+  with the cookie still loads production's.
+- **What goes up**: an allow-list of request headers (Accept,
+  Accept-Language, User-Agent, Next's router headers, Sec-Fetch-Dest/Mode,
+  conditional and range headers, the websocket handshake), Origin set to the
+  tunnel's, and the gate secret. Never the viewer's Cookie, Authorization,
+  `cf-*`, `x-forwarded-*` or Referer. The URL is the pointer's origin with
+  only the path and query set (`live` removed); `//`, backslashes, `%2F`,
+  `%5C`, `%00`, control characters and `@` (outside `/_next/`) are refused,
+  and the result must still be that origin.
+- **What comes down**: filtered (`lib/live-view/tunnel-headers.ts`: no
+  Set-Cookie, Clear-Site-Data, CSP, CORS, HSTS, Service-Worker-Allowed; the
+  same for the websocket's 101), marked `Cache-Control: no-store`,
+  `x-lk-live: <id>`, `Content-Security-Policy: frame-ancestors 'self'`,
+  `Referrer-Policy: same-origin`. A redirect that is relative or to the
+  tunnel becomes the same path on lianki.com, still with `?live=<id>`.
+- **The tunnel down or slow** (no answer within 20 s, or a 5xx such as the
+  gate's 503): the normal production page with a small notice, 「预览不可用，
+  这是正式版」, and the cookie cleared. Never a 502.
+- **The service worker stays out** (`public/sw.js`): a request with
+  `?live` in its URL or its Referer is left to the network, and an answer
+  marked `x-lk-live` is never cached, so a dev chunk (whose name next dev
+  reuses across edits) is never served stale and nothing of the preview is
+  kept for offline use.
+- **The badge and the notice are put in by a script** (DOM text only), not
+  as server HTML, and put back if removed: React's hydration removes body
+  nodes it did not render (seen on lianki.com, 2026-11-05).
+- **Reload storms**: the badge's script counts loads in sessionStorage; 6
+  within 20 s (the dev server's own `RestartStorm` numbers) switches to
+  `?live=off`.
+
+**The pointer's `page`** (`lib/live-view/rules.ts`, `livePageOk`): an exact
+origin, https, no path, query or credentials: one of `LIVE_PAGE_ORIGINS`
+(`https://preview.lianki.com`), or a Cloudflare quick tunnel's random host
+(`https://<words>.trycloudflare.com`), which is accepted only there, in a
+pointer the Mac signed, never as a JS source. `--page <origin>` names one;
+the gate must then run with `--public-host <that host>`.
+
+**Limits**: server actions (`"use server"` POSTs, used by /list and
+sign-in) go to production, which does not know the dev build's action ids,
+so those forms fail on a live page. The dev page's other absolute URLs
+(og tags) name the tunnel.
+
+**Setup, once** (an owner approval: it is a secret):
+`cd ~/ws/snolab/lianki/tree/preview-serve && bun scripts/dev/whole-page.ts live-secret`
+makes `liveSecret` if missing and pipes it to `wrangler secret put
+LIVE_GATE_SECRET` (never printed); then restart `serve`. Without the secret
+on the Worker, every `?live=` gets the production page and the notice "not
+set up".
+
+Tests: `unit/live-page-proxy.test.ts` (non-owner, no cookie or auth up,
+host escapes, 101 filtering, redirects, expiry, revoke, leaving, tunnel
+down, the gate's Worker entry), `unit/tunnel-headers.test.ts`;
+`scripts/qa/qa-api.mjs` (a non-owner's `?live=` and a forged cookie get the
+normal build).
+
+**Other people's frontends** use the same path with stricter rules:
+`?live=<22-character id>`, only for the user who registered it, no cookie
+or gate secret sent up, a strict CSP — [custom-frontend.md](custom-frontend.md).
 
 ## Design
 
@@ -53,7 +179,7 @@ Rules (`lib/live-view/rules.ts`, shared by the route, the page and the script):
   at most 60 s in the future;
 - sources: only the exact origins in `lib/live-view/origins.ts` (scheme,
   host and port), over https. Today that is the owner's Mac on the tailnet,
-  `https://taku.onca-tint.ts.net`. Any other `*.ts.net` host, another port,
+  `https://<your-mac>.ts.net`. Any other `*.ts.net` host, another port,
   or a tunnel not on the list is refused, signed or not. Credentials, a
   fragment, or more than 300 characters are refused too. `http://localhost`
   is allowed only in dev builds;
@@ -76,9 +202,11 @@ Both answer 404 to anyone else. The route is not under `/api/dev`, because
 the Mac's POST has no session, and Cloudflare Access on `/api/dev` would stop it.
 
 **Checked on the server, then again on the page.** For the owner only
-(`isOwner`), the app layout reads the switch cookie. Only while it is on, it
-reads the row and verifies it (lib/live-view/shell.server.ts). Everyone else
-gets no strings, no switch and no pointer. The page (`LiveViewBoot`) verifies
+(`isOwner`), the app layout reads the switch cookie and the row, and verifies
+it (lib/live-view/shell.server.ts): its branch@sha decides whether the menu
+offers the chip, and the pointer itself goes to the page only while the
+cookie is on. Everyone else gets no strings, no chip and no pointer, and no
+D1 read. The page (`LiveViewBoot`) verifies
 the pointer again with WebCrypto and the bundled keys. Only then does it
 publish the sources in `lib/live-view/client.ts`, which the widget host
 (DebugEval → `DebugChatHost src=`) and the islands (`useIslands`) read. One
@@ -103,14 +231,14 @@ phone through eval, and that was enough on lianki.com. Now, on lianki.com:
 1. the agent runs `bun scripts/dev/live-view.ts on --widget /<its serve path>`
    (or `--islands`), from the checkout it serves, so the banner names its
    branch;
-2. the owner turns on **Live view** once on that device. It stays on until he
+2. the owner turns on the **Dev parts** chip once on that device. It stays on until he
    turns it off, and later pointers need no tap.
 
 **The compact-mode preview (#401)**, hot-loaded today through
 `lk:agent-widget-src` from `/lianki-widget-compact`, keeps working after
 this deploys with `bun scripts/dev/live-view.ts on --widget /lianki-widget-compact`
-(run in the #401 checkout, so the banner names it), plus the Live view
-switch on the phone.
+(run in the #401 checkout, so the banner names it), plus the Dev parts
+chip on the phone.
 
 One pointer at a time: a new `on` replaces the previous one. The widget
 shows only where the chat does (debug mode on); islands show on every page
@@ -184,9 +312,9 @@ the event and one for the module.
 - `scripts/qa/qa-api.mjs`: a non-owner gets 404 from GET and DELETE; a malformed
   token gets 400; one signed by another key gets 401.
 - `bun scripts/dev/live-view-qa.ts [--shots <dir>]`: silent Chromium on the real
-  banner and switch (`scripts/dev/live-view-harness.tsx`), verifying with the
+  banner and chip (`scripts/dev/live-view-harness.tsx`), verifying with the
   browser's WebCrypto against a throwaway key. A good pointer shows the banner.
-  A stranger's key and an expired pointer show none, and the switch says why.
+  A stranger's key and an expired pointer show none, and the chip says why.
   Shots at 390 px, light and dark.
 
 ## Rotate the key

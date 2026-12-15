@@ -1,8 +1,10 @@
+import { logSanitizedError } from "@/lib/safeError";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/app/db";
 import { authUserOrNull } from "@/app/signInEmail";
 import { dbBackend, getD1 } from "@/lib/d1";
 import { PreferencesD1Repo } from "@/lib/repos/d1Repos";
+import { UserPrefsD1Repo } from "@/lib/repos/userPrefsD1";
 
 const Preferences = db.collection("preferences");
 
@@ -31,14 +33,19 @@ export interface UserPreferences {
 export async function GET() {
   try {
     const user = await authUserOrNull();
-    if (!user) return NextResponse.json({ error: "Login required" }, { status: 401 });
+    if (!user) return NextResponse.json({ error: "login-required" }, { status: 401 });
 
     if (dbBackend() === "d1") {
       const prefs = await new PreferencesD1Repo(getD1(), user.id).get();
+      // The userscript has no path to /api/prefs; it reads this (docs/title-clean.md).
+      const titleRules = await new UserPrefsD1Repo(getD1(), user.id)
+        .value("titles.rules")
+        .catch(() => undefined);
       return NextResponse.json({
         mobileExcludePatterns: prefs?.mobileExcludePatterns ?? [],
         reviewOrder: prefs?.reviewOrder ?? DEFAULT_REVIEW_ORDER,
         watchTracking: asWatchTracking(prefs?.watchTracking),
+        titleRules: titleRules ?? null,
       });
     }
 
@@ -76,17 +83,19 @@ export async function GET() {
       watchTracking: asWatchTracking(prefs.watchTracking),
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return NextResponse.json({ error: message }, { status: 500 });
+    logSanitizedError("preferences", error);
+    return NextResponse.json({ error: "failed" }, { status: 500 });
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
     const user = await authUserOrNull();
-    if (!user) return NextResponse.json({ error: "Login required" }, { status: 401 });
+    if (!user) return NextResponse.json({ error: "login-required" }, { status: 401 });
     const body = await req.json();
-    const patterns: FilterPattern[] = body.mobileExcludePatterns || [];
+    // Filters live on the device now (lib/review-filters.ts): the page sends
+    // none, and that must not wipe the copy older userscripts and phones read.
+    const patterns: FilterPattern[] | undefined = body.mobileExcludePatterns;
     // Only apply an order when one was sent — the filter-patterns form posts
     // without it, and defaulting here would quietly reset a saved choice.
     const reviewOrder =
@@ -101,7 +110,7 @@ export async function POST(req: NextRequest) {
 
     const preferences: Partial<UserPreferences> = {
       userId: user.id,
-      mobileExcludePatterns: patterns,
+      ...(patterns !== undefined && { mobileExcludePatterns: patterns }),
       ...(reviewOrder !== undefined && { reviewOrder }),
       ...(watchTracking !== undefined && { watchTracking }),
       updatedAt: new Date(),
@@ -119,7 +128,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ success: true });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return NextResponse.json({ error: message }, { status: 500 });
+    logSanitizedError("preferences", error);
+    return NextResponse.json({ error: "failed" }, { status: 500 });
   }
 }

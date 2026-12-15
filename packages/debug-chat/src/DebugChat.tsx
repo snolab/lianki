@@ -1,5 +1,10 @@
 "use client";
 
+import { MiniAppCards, type MiniAppEmbedView, type MiniAppSizing } from "./MiniAppCards";
+
+import { createScrollFollow } from "./scroll-follow";
+import { evalTrustStrings } from "./eval-trust-strings";
+import { shortPage } from "./short-page";
 import { type AdaptState, voiceAdapt } from "./adaptive";
 import {
   type ReactNode,
@@ -13,10 +18,11 @@ import {
 } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { useUi } from "@lianki/ui-state";
-import { chatPrefs, chatUi } from "./ui-store";
+import { chatDock, chatFold, chatPrefs, chatUi } from "./ui-store";
+import { lineTier, richOf, spokenOf } from "./rich-text";
+import { RichBody, RichLine } from "./RichText";
 import {
   COMPACT_BLUR_MS,
-  COMPACT_PEEK_MS,
   COMPACT_SCROLL_MS,
   compactLines,
   foldIn,
@@ -42,13 +48,20 @@ import {
   parseAddress,
   pathLabel,
   type VoiceTiming,
+  type SttTag,
+  type AttachmentRef,
   type ChatContext,
+  type RecheckMark,
+  cleanContext,
+  cleanAttachments,
 } from "./wire";
 import { latencyLines, viaAt, voiceLatency } from "./latency";
 import { getKey, setKey } from "./storage-keys";
 import { LiagentMark } from "./LiagentMark";
 import { Avatar } from "./Avatar";
-import { type AvatarSource, lineAvatar, runStarts, runsOf } from "./avatar-rules";
+import { readersFor, validReadSeq } from "./read-receipts";
+import { useVisibleReads } from "./use-visible-reads";
+import { type AvatarSource, isLineFolded, isOtherVoice, isOwnVoice, lineAvatar, passageStarts, runsOf } from "./avatar-rules";
 import {
   VOICE_SENT_EVENT,
   appendDictation,
@@ -58,14 +71,60 @@ import {
 import { CLIPS_AUTOSTOP_MIN, activeSink } from "./clips";
 import { clipsAction, clipsDevice, clipsLive } from "./clips-store";
 import { ClipsBadge } from "./ClipsBadge";
-import { LOCAL_STT_KEY, localSttFrom } from "./local-stt";
+import { LOCAL_STT_KEY, localSttRoute } from "./local-stt";
 import { learnSttHint } from "./stt-hint";
-import { AttachButton, AttachChip, AttachMenu, QuoteBlock, useAddItems, usePageSelection } from "./AttachMenu";
-import { BAR_CONTROL, barGeometry } from "./bar-geometry";
-import { DebugMic, canCapture, pageMic, playSentTick, voiceDevice } from "./MicButton";
-import { VoiceMark, VoiceprintPanel, panelDeps } from "./VoiceprintPanel";
+import { DevMenuGroup } from "./DevMenuGroup";
+import { AttachButton, AttachMenu, QuoteBlock, useAddItems, usePageSelection } from "./AttachMenu";
+import { EtaBar, EtaList } from "./EtaBar";
+import { type EvalLink, type EvalSession } from "./link-state";
+import { GanttFull } from "./GanttFull";
+import { type EtaTask, etaClock, etaParts, etaPartsText, etaTasks } from "./eta";
+import type { TickerConfig } from "./eta-ticker";
+import { useEtaTicker } from "./eta-ticker-hook";
+import { type ChatFiles, createPendingFiles, dragHasFiles, filesFrom } from "./files";
+import { InboxPanel, PendingFilesRow, SentFiles, usePending } from "./FileChips";
+import { pendingBubble, planPendingSend } from "./pending-bubble";
+import {
+  BAR_CONTROL,
+  INPUT_START,
+  NO_SELECT,
+  TAP_44_CSS,
+  TEXT_SELECT,
+  barGeometry,
+  STRIP_INSET_PX,
+  stripTopRadius,
+} from "./bar-geometry";
+import { DebugMic, canCapture, pageCues, pageMic, pttRecorder, setWakeWord, voiceDevice, wakeWordOn } from "./MicButton";
+import { CUE_SEND_KEY, CUE_SPEECH_KEY, cueOn, setCue } from "./cues";
+import { micTaps } from "./mic-taps";
+import { PASSAGE_END_MS, joinVerdict, reopenMsOf } from "./voice-merge";
+import {
+  type RecheckAmend,
+  type RecheckCall,
+  type RecheckConf,
+  createPassageRecheck,
+} from "./whisper-recheck";
+import { VoiceMark } from "./VoiceMark";
+import { hasVoiceDetails } from "./voice-details";
+import { VoiceprintPanel, panelDeps } from "./VoiceprintPanel";
 import { clearSpeaker, takeSpeaker } from "./voiceprint";
-import { SPEAK_KEY, type VoiceState, speechEnabled, unheard, voice } from "./voice";
+import {
+  type ReadTiming,
+  SPEAK_KEY,
+  type VoiceState,
+  speechEnabled,
+  unheard,
+  voice,
+} from "./voice";
+import {
+  READ_SWEEP_CSS,
+  SPEAKING_BG,
+  SWEEP_ATTR,
+  initialSweep,
+  sweepStep,
+  sweepStyle,
+} from "./read-sweep";
+import { hideStops, isDesktop } from "./voice-bg";
 import {
   type ReadingLeft,
   initialRead,
@@ -75,11 +134,22 @@ import {
   sentenceCount,
   sentenceRanges,
   sentenceState,
+  showsReading,
 } from "./read-progress";
-import { cloudOut, noSpeechVoices, outMode } from "./voice-out";
+import { cloudOut, existingCtx, noSpeechVoices, outMode } from "./voice-out";
+import { UNLOCK_EVENTS, activationNow, unlockOnGesture } from "./speech-unlock";
 import { AEC_EVENT, aecOn, applyAec } from "./aec";
-import type { SpeakMeta } from "./speak-rules";
-import { createAxisLock, createDragFlag, createTapper, scrubBack } from "./tap-gesture";
+import { type SpeakMeta, isWithdrawn } from "./speak-rules";
+import { createGripGesture, gripMenuPosition } from "./grip-gesture";
+import { createAxisLock, createDragFlag, scrubBack } from "./tap-gesture";
+import {
+  DRAG_PERF_KEY,
+  type DragGeom,
+  createFrameWriter,
+  createGapMeter,
+  dragStep,
+  dragTransform,
+} from "./drag-frame";
 import {
   FADE_MS,
   FLOAT_MAX,
@@ -88,11 +158,39 @@ import {
   createArrivals,
   createFloatLife,
   dwellMs,
+  fifoDwellMs,
   minimizeFloat,
 } from "./float-lines";
 import { Icon, POLISHED_ICON } from "./icons";
+import { useMessageDetails } from "./MessageDetails";
 import { PolishedMark } from "./PolishedMark";
-import { showTypingGlass, typingGlassLook, typingGlassMotion } from "./typing-glass";
+import { readbackOf } from "./polish-readback";
+import { LINE_SELECTABLE } from "./copy-line";
+import { type Held, logEngaged, typingLook } from "./log-engage";
+import { wireLogHold } from "./log-hold-dom";
+import {
+  JUMP_END_PX,
+  JUMP_GAP_PX,
+  JUMP_H_PX,
+  asksAbove,
+  jumpLabel,
+  jumpRoom,
+  jumpTop,
+  jumpWidth,
+  nearestAbove,
+  openAskIds,
+} from "./ask-above";
+import { lineIn, watchAsksAbove } from "./ask-above-dom";
+import { installSelectFence } from "./select-fence-dom";
+import {
+  barInGlass,
+  BAR_IN_GLASS_TRANSITION,
+  glassAroundLog,
+  panelOpaque,
+  showTypingGlass,
+  typingGlassLook,
+  typingGlassMotion,
+} from "./typing-glass";
 import {
   LINE_HALO,
   SHEET_FILTER,
@@ -105,11 +203,29 @@ import {
   logSurface,
   nearEnd,
   pickAnchor,
-  repinEnd,
-  stillAtEnd,
   sheetScrim,
 } from "./log-surface";
-import { treeDefaults, uiStrings } from "./ui-strings";
+import { EMBED_NAME, embedLang, treeDefaults, uiStrings } from "./ui-strings";
+import { chatExtra, chatLocale } from "./chat-ui-locales";
+import {
+  ADDRESSED_CSS,
+  FLASH_MS,
+  addressedLanes,
+  createAddressFlash,
+  flashProps,
+  latestOfLane,
+} from "./addressed";
+import {
+  NEW_ATTR,
+  SCRUB_ATTR,
+  SCRUB_PULSE_MS,
+  SHIMMER_CSS,
+  createNewLines,
+  newShimmer,
+} from "./shimmer";
+import { type PttState, createPttGesture } from "./ptt";
+import { createPttSubmission, type PttPreview } from "./ptt-submission";
+import { WAITING_INK, lastPendingIndex, waitingMark } from "./waiting-mark";
 import { TreeChips } from "./TreeChips";
 import { keepTree, navIndexOf, restoreTree } from "./tree-keep";
 import {
@@ -123,23 +239,99 @@ import {
 import { SPEECH_RATES, setSpeechRate, speechRate } from "./speech-rate";
 import { notePrefWrite } from "@lianki/ui-state/account";
 import { confirmLeave } from "@lianki/ui-state/dirty";
-import { type AnchorSide, placeBox } from "./anchor";
+import { ANCHOR_GUTTER_PX, type AnchorSide, placeBox } from "./anchor";
+import {
+  type Fold,
+  type FoldEvent,
+  type FoldState,
+  HANDLE_SHAPE,
+  HANDLE_SIZE,
+  floatSide,
+  foldNext,
+  handleTop,
+  handleTouch,
+  mirrorShift,
+  mirrored,
+  nearestEdge,
+  pushedAgainst,
+} from "./fold";
+import { DockResize } from "./DockResize";
+import {
+  DOCK_WIDTH_VAR,
+  DOCK_RIGHT_VAR,
+  clampDockWidth,
+  dockBounds,
+  dockViewport,
+} from "./dock-resize";
 import { keyboardLift } from "./keyboard-lift";
+import {
+  FULL_H_VAR,
+  FULL_LOG_STYLE,
+  FULL_PB_VAR,
+  FULL_SCREEN_STYLE,
+  FULL_SIDEBAR_STYLE,
+  FULL_TOP_VAR,
+  SIDEBAR_QUERY,
+  SIDEBAR_MIN_REM,
+  SIDEBAR_W,
+  SIDEBAR_RESERVE_VAR,
+  escapeLeaves,
+  fullBarSpan,
+  sidebarReserve,
+  fullBottomPad,
+  fullScreenAllowed,
+  fullScreenBack,
+  fullScreenBox,
+  fullScreenOn,
+  dragLeavesFull,
+  dropEntersFull,
+  FULL_HINT_HAPTIC_MS,
+  FULL_HINT_STYLE,
+  fullHintStep,
+} from "./full-screen";
+import { FullScreenMenuItem } from "./FullScreenMenuItem";
+import { CHAT_UI_EVENT, chatUiOf, runMenuCue } from "./ui-cue";
 import { onChatOpen } from "./island-bus";
 import { createJoystick, deadZoneSpeed, joystickTune } from "./joystick";
+import { type ScrollBox, forwardWheel } from "./wheel-forward";
 import { AskCard } from "./AskCard";
 import type { AskChoices } from "./ask";
 import { VOICE_CAPTURE_EVENT, createJoiner, isBlip, voiceTune } from "./voice-tune";
 import { TreeFragment, useTreeSource as useFragmentSource } from "./TreeFragment";
 import { FrontierLines, type RenderAvatar } from "./Frontier";
-import type { Frontier } from "./frontier-view";
+import { type LaneId, withLane } from "./voices";
+import { withLaneEvent } from "./lane-events";
+import {
+  AddressedMarks,
+  LineTag,
+  agentAvatar as tokenPicture,
+  laneAvatar,
+  voiceAvatar,
+  withTokenName,
+} from "./LaneMark";
+import { type ParticipantChange, PresenceStack } from "./PresenceStack";
+import type { Present } from "./presence";
+import { wakeNames } from "./wake-names";
+import { PUBLIC_ROUTE_LIST, publicSttAvailable, readConsent, writeConsent } from "./public-stt";
+import { SttServersCard } from "./SttServersCard";
+import { MicCaret } from "./MicCaret";
+import {
+  HOLD_MS,
+  LIVE_ID,
+  type SentHold,
+  holdOf,
+  liveHolds,
+  liveSpeech,
+  spokenPending,
+  takesSpoken,
+} from "./live-speech";
+import { type Frontier, treeFrontier } from "./frontier-view";
 import {
   type TreeSource,
   type TreeStrings,
   treeStrings,
   useTreeSource,
 } from "./StateTree";
-import { type TreeNode, crumbs, frontier as frontierOf } from "./state-tree";
 
 /** Typing pauses this long before the draft is sent. */
 const DEBOUNCE_MS = 3_000;
@@ -154,52 +346,58 @@ const OPEN_KEY = "lk:debug-chat-open";
 const END_CONFIRM_MS = 3_000;
 /** In the input while the bar is held. */
 const DRAG_HINT = "drag: move · tap: minimize · double-tap: menu";
-/** The mark's gestures, for its title and aria-description. */
-const MARK_HINT = "Tap: minimize or restore · double-tap: menu · drag: move the chat";
+/** Text inside the mirrored row stays left to right; LTR adds no box of its own. */
+const LTR_TEXT = { direction: "ltr" } as const;
+const LTR = { display: "contents", direction: "ltr" } as const;
 const ALIGN_ITEMS = { left: "items-start", center: "items-center", right: "items-end" } as const;
 const TEXT_ALIGN = { left: "left", center: "center", right: "right" } as const;
-/**
- * The minimized bar's lines from a tree (state-tree.ts frontier()), in the
- * shape the bar draws (frontier-view.ts): a group as its ≈ summary and count,
- * its items with breadcrumbs and assignees; one item as its title.
- */
-function toFrontierView(root: TreeNode | null): Frontier | undefined {
-  if (!root) return undefined;
-  const f = frontierOf(root);
-  const line = (e: (typeof f)["done"]) =>
-    e && {
-      text: e.count > 1 && e.summary ? e.summary : e.title,
-      count: e.count,
-      assignee: e.assignee,
-      items:
-        e.count > 1 ? e.items.map((it) => ({ title: it.title, path: crumbs(it.path), assignee: it.assignee })) : undefined,
-    };
-  const out: Frontier = {};
-  if (f.done) out.done = line(f.done);
-  if (f.doing) out.doing = line(f.doing);
-  if (f.next) out.next = line(f.next);
-  return out.done || out.doing || out.next ? out : undefined;
-}
-
 /** Surface props with extra classes. */
 const withClass = <T extends { className: string }>(p: T, cls: string): T => ({
   ...p,
   className: `${p.className} ${cls}`,
 });
 /** The mic's extra gesture, for its title and aria-description. */
-const MIC_SCRUB_HINT = "Drag up or down (or press ↑/↓) to scroll back through the chat";
+const MIC_PTT_HINT = "Hold to talk: one line, sent when you let go (slide away to cancel). Tap: always listening. ↑/↓: scroll back through the chat";
+/** The light haptic when a press becomes push to talk (navigator.vibrate; none on iOS). */
+const PTT_HAPTIC_MS = 10;
 /** A minimized scrub shows this many lines at a time. */
 const SCRUB_LINES = 3;
 const POS_KEY = "lk:debug-chat-pos";
+/** After an up-arrow tap, how long its card is put back at the top if the run reflows. */
+const REALIGN_MS = 1500;
 /** The chat bar: the page shows through at about half. */
 const INPUT_BG = "color-mix(in oklch, var(--background) 55%, transparent)";
+/**
+ * The bottom strip's glass while the progress bar shows (owner, 2026-11-10):
+ * the bar's own look (INPUT_BG, backdrop-blur-md, saturate 150%) over both,
+ * so the input row with no progress bar looks as it always did.
+ */
+const STRIP_GLASS = {
+  background: INPUT_BG,
+  backdropFilter: "blur(12px) saturate(1.5)",
+  WebkitBackdropFilter: "blur(12px) saturate(1.5)",
+} as const;
 
 /**
  * Drag the box (by its header, or the collapsed pill) anywhere on screen: an
  * offset from its bottom-right home, kept on screen and remembered. A press
  * that moves under 5 px is still a click.
  */
-function useDrag() {
+/**
+ * Where a drag left the bar and its box: their spans, viewport px (fold.ts
+ * edges); `bottom` is the bar's resting bottom (full-screen.ts dropEntersFull).
+ */
+type DropSpan = { left: number; right: number; boxLeft: number; boxRight: number; bottom: number };
+
+/** Full screen as a drag sees it: on now, and the way out when the drag leaves it upward. */
+type DragFull = { now: () => boolean; leave: () => void };
+
+function useDrag(
+  onDrop?: (at: DropSpan) => void,
+  fullDrag?: DragFull,
+  /** Where the bar would rest after each move; null once the press is over (the full-screen hint). */
+  onMove?: (at: DropSpan | null) => void,
+) {
   const [pos, setPos] = useState<{ x: number; y: number }>(() => {
     try {
       const v = JSON.parse(read(POS_KEY) ?? "null") as { x: number; y: number } | null;
@@ -208,53 +406,155 @@ function useDrag() {
       return { x: 0, y: 0 };
     }
   });
-  const drag = useRef<{ px: number; py: number; x: number; y: number; moved: boolean } | null>(
-    null,
-  );
+  /** The offset as rendered (a press that begins after a flushSync reads the new one). */
+  const posRef = useRef(pos);
+  posRef.current = pos;
+  const drag = useRef<{
+    px: number;
+    py: number;
+    x: number;
+    y: number;
+    moved: boolean;
+    /** The bar and box, measured once on the drag's first frame (drag-frame.ts). */
+    geom?: DragGeom;
+    /** The offset written after the last frame, and the bar's span: the drop's edge (fold.ts). */
+    at?: { x: number; y: number };
+    last?: DropSpan;
+    box?: HTMLElement;
+    gaps?: ReturnType<typeof createGapMeter>;
+  } | null>(null);
+  const dropRef = useRef(onDrop);
+  dropRef.current = onDrop;
+  const moveRef = useRef(onMove);
+  moveRef.current = onMove;
   /** The click that ends a drag is not a tap (cleared on the next press, or after 400 ms). */
   const dragged = useRef(createDragFlag());
   /** The pill is held down: the input shows how to use it. */
   const [holding, setHolding] = useState(false);
+  /**
+   * One frame of a drag (drag-frame.ts): the box follows the latest pointer,
+   * written straight to its style; React hears of it once, when the press ends.
+   * Its first frame measures the bar and box (the only layout reads of a drag).
+   */
+  const frame = useRef<ReturnType<typeof createFrameWriter<{ cx: number; cy: number }>> | null>(null);
+  frame.current ??= createFrameWriter<{ cx: number; cy: number }>(({ cx, cy }, t) => {
+    const d = drag.current;
+    const box = d?.box;
+    if (!d || !box) return;
+    if (!d.geom) {
+      const row = (box.querySelector("[data-debug-chat-row]") ?? box).getBoundingClientRect();
+      const b = box.getBoundingClientRect();
+      // The rect is where the box is rendered now; the drag starts from (d.x, d.y).
+      const rx = posRef.current.x - d.x;
+      const ry = posRef.current.y - d.y;
+      d.geom = {
+        left: row.left - rx,
+        top: row.top + liftOf(box) - ry,
+        width: row.width,
+        height: row.height,
+        boxLeft: b.left - rx,
+        boxRight: b.right - rx,
+        vw: innerWidth,
+        vh: innerHeight,
+        safeTop: safeTop(),
+      };
+      box.style.willChange = "transform";
+      if (dragPerfOn()) d.gaps = createGapMeter();
+    }
+    const s = dragStep(d.geom, d, cx - d.px, cy - d.py);
+    d.at = { x: s.x, y: s.y };
+    d.last = s.span;
+    box.style.transform = dragTransform(s.x, s.y, KB_LIFT_VAR);
+    d.gaps?.frame(t);
+    moveRef.current?.(d.last);
+  });
+  useEffect(() => () => frame.current?.cancel(), []);
+  /**
+   * Move the box to follow the pointer: only the latest point is kept, and the
+   * next animation frame moves the box (no React render, no layout read here).
+   */
+  const moveTo = (box: HTMLElement | null, cx: number, cy: number) => {
+    const d = drag.current;
+    if (!d || !box) return;
+    const dx = cx - d.px;
+    const dy = cy - d.py;
+    if (!d.moved && Math.hypot(dx, dy) < 5) return;
+    d.moved = true;
+    // Full screen does not move: a drag up past FULL_LEAVE_PX leaves it, and
+    // the panel, back where it was, follows the finger from the next move on
+    // (measured afresh then: this frame's rect is still the full-screen bar's).
+    if (fullDrag?.now()) {
+      if (dragLeavesFull({ full: true, dy })) {
+        fullDrag.leave();
+        d.geom = undefined;
+      }
+      return;
+    }
+    d.box = box;
+    frame.current!.push({ cx, cy });
+  };
+  /**
+   * The host's bottom island may dock above (or leave) the bar now, and only
+   * now (lib/nav/nav-core.ts, CHAT_MOVED_EVENT): after the new place is painted.
+   */
+  const moved = () =>
+    requestAnimationFrame(() => dispatchEvent(new CustomEvent("lk:chat-moved")));
+  /**
+   * The drag's frames are over: the last point is written, and React takes the
+   * offset back (one render). `save` remembers it (a drop, not a cancel).
+   */
+  const settle = (d: NonNullable<typeof drag.current>, save: boolean) => {
+    frame.current!.flush();
+    if (d.box) d.box.style.willChange = "";
+    if (d.gaps) logDragPerf(d.gaps.report());
+    const at = d.at;
+    if (!at) return;
+    posRef.current = at;
+    setPos(at);
+    if (save) write(POS_KEY, JSON.stringify(at));
+  };
+  /** The press is over: a drag is saved, and its drop told (the fold's edge, fold.ts). */
+  const end = () => {
+    setHolding(false);
+    const d = drag.current;
+    if (d?.moved) settle(d, true);
+    else frame.current!.cancel();
+    drag.current = null;
+    moveRef.current?.(null);
+    if (!d?.moved) return;
+    dragged.current.dragEnded();
+    if (d.last) dropRef.current?.(d.last);
+    moved();
+  };
+  /** Move the box sideways by dx, saved: the pill kept in place as the box mirrors (fold.ts). */
+  const shift = (dx: number) => {
+    if (!dx) return;
+    setPos((p) => {
+      const next = { x: p.x + dx, y: p.y };
+      write(POS_KEY, JSON.stringify(next));
+      return next;
+    });
+  };
   const handle = {
     onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
       if ((e.target as HTMLElement).closest("button:not([data-drag-handle]), textarea")) return;
       setHolding(true);
-      drag.current = { px: e.clientX, py: e.clientY, x: pos.x, y: pos.y, moved: false };
+      const p = posRef.current;
+      drag.current = { px: e.clientX, py: e.clientY, x: p.x, y: p.y, moved: false };
       dragged.current.down();
       e.currentTarget.setPointerCapture(e.pointerId);
     },
-    onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
-      const d = drag.current;
-      if (!d) return;
-      const dx = e.clientX - d.px;
-      const dy = e.clientY - d.py;
-      if (!d.moved && Math.hypot(dx, dy) < 5) return;
-      d.moved = true;
-      // Keep the chat bar on screen, up to the very top under the notch: its
-      // rect at the start, moved by the delta. The click-through log above it
-      // may go off-screen.
-      const box = e.currentTarget.closest("[data-debug-chat]") as HTMLElement;
-      const row = (box.querySelector("[data-debug-chat-row]") ?? box).getBoundingClientRect();
-      const left = row.left - (pos.x - d.x);
-      const top = row.top + liftOf(box) - (pos.y - d.y);
-      const x = d.x + Math.max(-left, Math.min(innerWidth - row.width - left, dx));
-      const y = d.y + Math.max(safeTop() - top, Math.min(innerHeight - row.height - top, dy));
-      setPos({ x, y });
-    },
-    onPointerUp: () => {
-      setHolding(false);
-      const d = drag.current;
-      drag.current = null;
-      if (!d?.moved) return;
-      dragged.current.dragEnded();
-      setPos((p) => {
-        write(POS_KEY, JSON.stringify(p));
-        return p;
-      });
-    },
+    onPointerMove: (e: React.PointerEvent<HTMLElement>) =>
+      moveTo(e.currentTarget.closest("[data-debug-chat]") as HTMLElement, e.clientX, e.clientY),
+    onPointerUp: () => end(),
     onPointerCancel: () => {
       setHolding(false);
+      const d = drag.current;
+      // Where the finger left it stays (not remembered), as before.
+      if (d?.moved) settle(d, false);
+      else frame.current!.cancel();
       drag.current = null;
+      moveRef.current?.(null);
     },
     style: { touchAction: "none" as const, cursor: "grab" },
   };
@@ -264,7 +564,8 @@ function useDrag() {
    */
   const begin = (px: number, py: number) => {
     setHolding(true);
-    drag.current = { px, py, x: pos.x, y: pos.y, moved: false };
+    const p = posRef.current;
+    drag.current = { px, py, x: p.x, y: p.y, moved: false };
   };
   /**
    * Bring the chat bar back on screen, e.g. after restoring the box where the
@@ -304,8 +605,14 @@ function useDrag() {
     // The keyboard lift (keyboard-lift.ts) is a CSS variable set straight on
     // the box from visualViewport events: no render, and never saved.
     offset: { transform: `translate(${pos.x}px, calc(${pos.y}px - var(${KB_LIFT_VAR}, 0px)))` },
+    /** The box's sideways offset from its home: full screen keeps the bar at the panel's span. */
+    dx: pos.x,
     handle,
     begin,
+    moveTo,
+    end,
+    shift,
+    moved,
     wasDrag,
     holding,
     fit,
@@ -314,12 +621,9 @@ function useDrag() {
 
 /** A sentence read aloud: a quieter grey, still legible (light and dark). */
 const SPOKEN_STYLE = { color: "light-dark(oklch(0.5 0.01 260), oklch(0.72 0.01 260))" };
-/** The sentence being read: a soft highlight behind it. */
-const SPEAKING_STYLE = {
-  background: "light-dark(oklch(0.92 0.06 90 / 0.7), oklch(0.36 0.05 250 / 0.7))",
-  borderRadius: 3,
-};
-/** The full-screen log's wipe in and out (and its sheet's fade). */
+/** The sentence being read, its length not known: a soft highlight behind it (else read-sweep.ts). */
+const SPEAKING_STYLE = { background: SPEAKING_BG, borderRadius: 3 };
+/** The full-screen log's wipe in and out. */
 const WIPE = "clip-path 200ms ease-out";
 /** The input-started full-screen log fades in and out, as the bar does the other way. */
 const FADE = "opacity 200ms ease-out";
@@ -348,6 +652,20 @@ const sheetLook = () => {
 const KB_LIFT_VAR = "--lk-kb-lift";
 const liftOf = (box: HTMLElement) =>
   Number.parseFloat(box.style.getPropertyValue(KB_LIFT_VAR)) || 0;
+/** The drag perf log (drag-frame.ts) is switched on: a dev's localStorage key, never in the UI. */
+const dragPerfOn = () => {
+  try {
+    return localStorage.getItem(DRAG_PERF_KEY) === "1";
+  } catch {
+    return false;
+  }
+};
+/** One drag's frame gaps, ms: logged, and kept on `__lkDragPerf` for a scripted check. */
+function logDragPerf(r: { frames: number; max: number; p95: number }) {
+  (globalThis as { __lkDragPerf?: unknown[] }).__lkDragPerf ??= [];
+  (globalThis as unknown as { __lkDragPerf: unknown[] }).__lkDragPerf.push(r);
+  console.debug(`[drag-perf] ${r.frames} frames, gap p95 ${r.p95.toFixed(1)} ms, max ${r.max.toFixed(1)} ms`);
+}
 
 /** env(safe-area-inset-left/right) in px (a landscape notch). */
 function safeSides() {
@@ -376,10 +694,16 @@ function safeBottom() {
 
 /** env(safe-area-inset-top) in px (the notch), measured once per drag. */
 function safeTop() {
+  return safeInset("top");
+}
+
+/** env(safe-area-inset-<side>) in px, through a probe. */
+function safeInset(side: "top" | "bottom") {
   const probe = document.createElement("div");
-  probe.style.cssText = "position:fixed;visibility:hidden;padding-top:env(safe-area-inset-top)";
+  probe.style.cssText = `position:fixed;visibility:hidden;padding-${side}:env(safe-area-inset-${side})`;
   document.body.append(probe);
-  const v = Number.parseFloat(getComputedStyle(probe).paddingTop) || 0;
+  const cs = getComputedStyle(probe);
+  const v = Number.parseFloat(side === "top" ? cs.paddingTop : cs.paddingBottom) || 0;
   probe.remove();
   return v;
 }
@@ -406,6 +730,11 @@ export function setTarget(path: string) {
  * re-mounts on every rebuild (and may mount after a setTarget call).
  */
 type TargetHolder = { __lkDebugChatTarget?: string };
+/** What the passage end uses of the mic session (`__lkMic`, mic-session.ts); recheck from v16. */
+type MicRecheckSlice = {
+  view?: () => { state: string };
+  recheck?: RecheckCall;
+};
 const keptTarget = () =>
   typeof window === "undefined"
     ? ROOT_NODE
@@ -433,15 +762,21 @@ export function speakReply(text: string, meta?: SpeakMeta): boolean {
 }
 
 let unlocked = false;
-/** iOS speaks only after a user gesture: an empty utterance on the first one unlocks it. */
-function unlockSpeech() {
+/**
+ * iOS speaks only after a user gesture: an empty utterance on the first one
+ * unlocks it. A press that is not yet an activation (a touch's pointerdown,
+ * speech-unlock.ts) waits for the one that is. True: nothing left to unlock.
+ */
+function unlockSpeech(): boolean {
   const s = synth();
-  if (unlocked || !s) return;
+  if (unlocked || !s) return true;
+  if (activationNow() === false) return false;
   unlocked = true;
   s.speak(new SpeechSynthesisUtterance(""));
   // The cloud voice's <audio> element too: lk:voice-out = "cloud", or a
   // device with no speechSynthesis voices, whose replies the cloud reads.
   if (outMode() === "cloud" || noSpeechVoices()) cloudOut()?.unlock();
+  return true;
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -469,6 +804,24 @@ export type DebugChatProps = {
   listeners: number;
   messages: ChatMessage[];
   /**
+   * `messages` are the host's copy kept on this device, shown while the hub's
+   * history is on its way (docs/cold-start.md, "The chat at once"): marked
+   * `data-cached` on the chat, and the status still says it is not connected.
+   */
+  cached?: boolean;
+  /** Account-bound draft storage; unscoped only for standalone hosts. */
+  draftScope?: string;
+  /** Authenticated hub verdict for this scope: receipt dots appear only in the viewer’s own authenticated thread. */
+  viewerOwnThread?: boolean;
+  onReadSeq?: (seq: number) => void;
+  readReceiptThrottleMs?: number;
+  /** Touch/pen long press on the grip opens its menu; mouse movement starts immediately. */
+  gripHoldMs?: number;
+  /** The ETA bar's change ticker (eta-ticker.ts): config chat.etaTickerSec / chat.etaTickerKeep. */
+  etaTicker?: TickerConfig;
+  /** Accepted locally, awaiting the hub acknowledgement. */
+  outgoing?: readonly { id: string; text: string; rejected?: string; attachments?: AttachmentRef[]; context?: ChatContext }[];
+  /**
    * Send a line; `to` is the state-tree node it is addressed to (absent = the
    * main thread). `opts.source` is "stt" when the line is the mic's text, unchanged;
    * then `opts.timing` carries its timestamps (latency.ts), when the mic left any.
@@ -479,11 +832,25 @@ export type DebugChatProps = {
     opts?: {
       source?: MessageSource;
       timing?: VoiceTiming;
+      /** Which recognizer made a voice line's text (wire.ts SttTag). */
+      stt?: SttTag;
+      recheck?: RecheckMark;
       speakerProof?: string[];
       /** Attached with the + menu (AttachMenu.tsx): the page selection and where. */
       context?: ChatContext;
+      /** Files sent with the line (files.ts): the host's refs, already uploaded. */
+      attachments?: AttachmentRef[];
+      /** This spoken line asks to amend that one (voice-merge.ts); the hub decides. */
+      continues?: string;
     },
   ) => boolean;
+  /**
+   * The speech after a merged line went quiet: the passage is over (hub: polish-due).
+   * `recheck`: his Mac's Whisper re-read the run, for the hub to amend the line with first.
+   */
+  onPassageEnd?: (recheck?: RecheckAmend) => void;
+  /** The undo on a merged line: split it back into the lines it was made from. */
+  onUnmerge?: (id: string) => void;
   /**
    * A tap on an ask card (AskCard.tsx): the page sends {type:"answer",
    * askId, choices}; the hub stamps it. Absent (an older page): the choice
@@ -499,17 +866,52 @@ export type DebugChatProps = {
   evalRan?: boolean;
   /** A friend's page: pairings are previews (no chat scope to grant). */
   friend?: boolean;
+  /**
+   * The hub verified this as the owner's session (DebugEval `owner`): with no
+   * stored `lk:agent-local-stt`, the mic defaults to his local STT
+   * (localSttRoute, docs/local-stt.md). Never set for friends or other users.
+   * Also requires a `dev` grant (DebugEval): only then does the menu list
+   * pairings (eval sessions) and full page paths with their devices.
+   */
+  owner?: boolean;
   /** Shown instead of the input when this account cannot chat (blocked). */
   notice?: string;
   /** With `notice`: a link under it (the read-only partner on another site: type on lianki.com). */
   noticeHref?: { href: string; label: string };
   /** A one-line note above the input (a message dropped by the rate limit). */
   warning?: string;
+  /** With `warning`: a link after it (out of credits: where credits are bought). */
+  warningHref?: { href: string; label: string };
   /**
    * The agent's heartbeat says it is working on a message (DebugEval decides,
    * from real beats only): a spinner at the right end of the input.
    */
   busy?: { label: string } | null;
+  /**
+   * The connection chip (LinkChip.tsx), left of the progress bar: given only on
+   * a developer's page (DebugEval: `dev`, or the hub's verdict). `link`: remote
+   * code on this page; `sessions`: the eval grants in time; `beatAt`: the
+   * agent's latest heartbeat (it saw what came before); `onEnd` revokes one.
+   */
+  /**
+   * Who is here (presence.ts, PresenceStack.tsx): the hub's list for this
+   * page, how many avatars the stack shows (chat.presenceShown), and the
+   * viewer's own token actions (rename / picture over the hub socket; Remove
+   * revokes the token). Shown right of the connection chip.
+   */
+  presence?: {
+    list: Present[];
+    shown: number;
+    onChange?: (tok: string, change: ParticipantChange) => void;
+    onRemove?: (id: string) => Promise<boolean>;
+  };
+  link?: {
+    state: EvalLink;
+    sessions: (EvalSession & { here: boolean })[];
+    now: number;
+    beatAt?: number;
+    onEnd: (pair: string) => void;
+  };
   /** A line in the pill's menu (where this widget was loaded from, or why not). */
   note?: string;
   /** This audience's open debug pages (tabs, devices), one row each in the menu. */
@@ -572,6 +974,62 @@ export type DebugChatProps = {
    * (app/embed/partner): it cannot see the page's selection, and its box is tiny.
    */
   attach?: boolean;
+  /**
+   * The host's file handling (files.ts): paste, drop and the + menu's File /
+   * Photo upload through it, sent lines show their files from its URLs, and
+   * the menu's Inbox lists (and deletes) what it stored. Absent: no files.
+   */
+  files?: ChatFiles;
+  /** Signed-in host only: private mini apps reuse the host sandbox and capability prompts. */
+  miniApps?: { sizing: MiniAppSizing; renderHost: (view: MiniAppEmbedView) => ReactNode };
+  /**
+   * The host keeps the account's chat history (Lianki: /chat/history,
+   * docs/chat-history.md): the + menu's View group gets History, which calls this.
+   */
+  onHistory?: () => void;
+  /**
+   * The ETA bar (eta.ts, flag chat.eta-bar; the owner's pages only): a summary
+   * of the tree's timed tasks above the input, a tap opens the tree, which
+   * lists each. Needs `treeSource`.
+   */
+  etaBar?: boolean;
+  /** This page's timer saw a task's estimate run out, unsent: tell the hub (once per estimate). */
+  onEtaDue?: (id: string) => void;
+  /**
+   * Set by DebugChatHost when the hot tree (the dev server's outline) took
+   * `treeSource`'s place: the host's live source, which the ETA bar reads.
+   */
+  etaSource?: TreeSource;
+  /**
+   * Full screen for this viewer (full-screen.ts): the host's server-side read
+   * of the flag `partner.fullscreen`. Off, only the owner's pages (`owner`)
+   * get it. Never on another site (`embedded`).
+   */
+  fullScreen?: boolean;
+  /**
+   * Flag voice.fold-others (default true): fold voice lines recognized as someone
+   * other than the owner into a compact avatar button by default. Off: lines show expanded.
+   */
+  foldOthers?: boolean;
+  /**
+   * Flag stt.whisper-recheck and its config (whisper-recheck.ts): at a run's passage
+   * end the local STT's Whisper re-reads the run whole first. None: the passage end at once.
+   */
+  whisperRecheck?: RecheckConf;
+  /** Stop an unresolved held recording at this duration; partial text is retained. */
+  pttMaxCaptureMs?: number;
+  /**
+   * Config stt.mergeReopenSec (voice-merge.ts reopenVerdict): within this many seconds
+   * of his last voice line the next one asks to join it, posted or not. None: off.
+   */
+  mergeReopenSec?: number;
+  /**
+   * The host's "Back closes an overlay" (Lianki: lib/back-to-close.ts
+   * openBackToClose, docs/ui-state.md): opening full screen by a tap pushes
+   * one history entry, Back runs `onBack`, and the returned close consumes the
+   * entry when full screen ends any other way. Absent: Escape and the button only.
+   */
+  backToClose?: (onBack: () => void) => () => void;
 };
 
 /** The voice session before the page has one (server render, first paint). */
@@ -582,7 +1040,26 @@ const QUIET: VoiceState = {
   ducked: false,
   queued: 0,
   paused: false,
+  blocked: false,
 };
+
+/**
+ * In a tap, after the browser refused to play a reply: unlock the outputs
+ * (the AudioContext, the cloud's element, speechSynthesis) and read on.
+ */
+function unblockVoice() {
+  // Once: the chip's own tap is also the page's tap (both listen).
+  if (!voice().state().blocked) return;
+  // Not an activation yet (a touch's pointerdown): its pointerup or click is.
+  if (activationNow() === false) return;
+  void existingCtx()?.resume().catch(() => {});
+  // Whatever the mode: a sentence in a language with no voice here goes to the cloud too.
+  cloudOut()?.unlock();
+  try {
+    synth()?.speak(new SpeechSynthesisUtterance(""));
+  } catch {}
+  voice().unblock?.();
+}
 
 /** A log line's avatar, square: fixed, so a picture loading late shifts nothing. */
 const AVATAR_PX = 18;
@@ -590,22 +1067,38 @@ const AVATAR_PX = 18;
 /** The input grows to about five lines, then scrolls inside itself. */
 const INPUT_MAX_PX = 128;
 
+const NONE_ABOVE: ReadonlySet<string> = new Set();
+
 /** The one panel over the log. */
 type Panel = "none" | "menu" | "tree" | "voiceprint";
+
+/** One live line (live-speech.ts): what it shows, and whether it is spoken, sending or failed. */
+type PttLine = { text: string; timing?: VoiceTiming; stt?: SttTag; recheck?: RecheckMark; speakerProof?: string[]; to: string };
+type LiveRow = { key: string; text: string; tail: string; state: "speaking" | "sending" | "unsent"; reason?: string; attachments?: AttachmentRef[]; context?: ChatContext };
 
 export function DebugChat({
   live,
   listeners,
-  messages,
+  messages: rawMessages,
+  cached = false,
+  draftScope,
+  viewerOwnThread = false,
+  onReadSeq,
+  readReceiptThrottleMs = 2000,
+  gripHoldMs = 500,
+  etaTicker,
+  outgoing,
   onSend,
   onAnswer,
+  onPassageEnd,
   sessions = [],
   onEnd,
-  evalRan = false,
   friend = false,
+  owner = false,
   notice,
   noticeHref,
   warning,
+  warningHref,
   busy = null,
   note,
   pages = [],
@@ -628,8 +1121,118 @@ export function DebugChat({
   embedded = false,
   portalRoot,
   attach = true,
+  files,
+  miniApps,
+  onHistory,
+  etaBar = false,
+  onEtaDue,
+  etaSource,
+  link,
+  presence,
+  fullScreen: fullScreenFlag = false,
+  foldOthers = true,
+  whisperRecheck,
+  pttMaxCaptureMs,
+  mergeReopenSec,
+  backToClose,
 }: DebugChatProps) {
   const t = chatStrings(strings);
+  /**
+   * Agent lines with their lane (voices.ts): a `【lane】` prefix becomes the name tag and mark.
+   * A line inside a summary (`collapsedInto`) is not shown: the summary's tap shows it as heard.
+   */
+  const messages = useMemo(
+    () =>
+      rawMessages
+        .filter((m) => !m.collapsedInto)
+        // A lane's system line (lane-events.ts) in this page's language.
+        .map((m) => withTokenName(withLane(withLaneEvent(m, chatLocale())))),
+    [rawMessages],
+  );
+  /** Which lines arrived live: they shimmer while read (shimmer.ts). Seen at render, idempotent. */
+  const newLines = useRef<ReturnType<typeof createNewLines> | null>(null);
+  newLines.current ??= createNewLines();
+  newLines.current.see(messages, Date.now());
+  const shimmerOf = (m: ChatMessage) => newLines.current!.shimmer(m, Date.now());
+  /** Who is here (presence.ts), by token tag: a line's name and picture follow the owner's choice. */
+  const latestOwn = messages.findLast((m) => m.from === (friend ? "friend" : "owner"));
+  const readBy = readersFor(latestOwn?.seq, presence?.list ?? [], viewerOwnThread).slice(0, Math.max(0, presence?.shown ?? 0));
+  const byTok = useMemo(
+    () => new Map((presence?.list ?? []).filter((p) => p.tok).map((p) => [p.tok!, p])),
+    [presence?.list],
+  );
+  // Everyone's name is a wake word (wake-names.ts): the agents here, the main agent, and him.
+  // A rename or a newcomer changes the set; the spotter swaps its keywords in place.
+  const presentNames = (presence?.list ?? []).map((p) => p.name).join("\n");
+  useEffect(() => {
+    wakeNames().set({
+      mainName: t.name,
+      agents: presentNames ? presentNames.split("\n") : [],
+      owner: viewer?.name,
+    });
+  }, [t.name, presentNames, viewer?.name]);
+  const laneOpts = {
+    laneAvatar,
+    tokenAvatar: tokenPicture,
+    participant: (tok: string) => byTok.get(tok),
+    // Another voice on his voice line (speaker-avatar.ts): its own disc, not his picture.
+    voiceAvatar,
+    otherVoice: t.vpOtherVoice,
+  };
+  /**
+   * Who the owner called (addressed.ts): each owner line's addressed lanes
+   * (small marks after it, kept), and what flashes now: `lane:<id>` pulses
+   * that lane's most recent avatar, `line:<id>` an arrived line's marks.
+   * Each key is on for FLASH_MS.
+   */
+  const addressedOf = useMemo(() => {
+    const out = new Map<string, LaneId[]>();
+    for (const m of messages) {
+      if (m.from !== "owner") continue;
+      const lanes = addressedLanes(m.text);
+      if (lanes.length) out.set(m.id, lanes);
+    }
+    return out;
+  }, [messages]);
+  const latestLane = useMemo(() => latestOfLane(messages), [messages]);
+  const addrFlash = useRef<ReturnType<typeof createAddressFlash> | null>(null);
+  addrFlash.current ??= createAddressFlash();
+  const [flashOn, setFlashOn] = useState<ReadonlySet<string>>(() => new Set());
+  const flashTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const flashKeys = useCallback((keys: string[]) => {
+    if (!keys.length) return;
+    setFlashOn((s) => new Set([...s, ...keys]));
+    for (const k of keys) {
+      clearTimeout(flashTimers.current.get(k));
+      flashTimers.current.set(
+        k,
+        setTimeout(() => {
+          flashTimers.current.delete(k);
+          setFlashOn((s) => {
+            const n = new Set(s);
+            n.delete(k);
+            return n;
+          });
+        }, FLASH_MS),
+      );
+    }
+  }, []);
+  useEffect(() => {
+    const timers = flashTimers.current;
+    return () => {
+      for (const t of timers.values()) clearTimeout(t);
+      timers.clear();
+    };
+  }, []);
+  useEffect(() => {
+    const r = addrFlash.current!.lines(messages, Date.now());
+    flashKeys([...r.lanes.map((l) => `lane:${l}`), ...r.arrived.map((a) => `line:${a.id}`)]);
+  }, [messages, flashKeys]);
+  /** Props that flash message `id`'s avatar when it is its lane's most recent and the lane was just called. */
+  const laneFlash = (m: { id: string; lane?: LaneId }) =>
+    m.lane && latestLane[m.lane] === m.id && flashOn.has(`lane:${m.lane}`)
+      ? flashProps(m.lane)
+      : undefined;
   /** This window's recording session, as the hub holds it (clips.ts); null before it spoke. */
   const clipsHub = useUi(clipsLive(), (s) => s.hub);
   const clipsAuto = useUi(clipsDevice(), (s) => s.autoStop);
@@ -639,20 +1242,126 @@ export function DebugChat({
     const v = read(OPEN_KEY);
     return v === null ? !location.pathname.startsWith("/words") : v === "1";
   });
+  /**
+   * Full screen (full-screen.ts): the open chat fills the app. Chosen per
+   * device (ui-store.ts chatPrefs `full`); `flag || owner`, never on another site.
+   */
+  const fullAllowed = fullScreenAllowed({ flag: fullScreenFlag, owner, embedded });
+  const fullPref = useUi(chatPrefs(), (s) => s.full);
+  const full = fullScreenOn({ allowed: fullAllowed, pref: fullPref, open });
+  const fullOn = useRef(full);
+  fullOn.current = full;
+  /** Wider than SIDEBAR_QUERY (35em): full screen is a sidebar docked right; the media query's change event, no polling. */
+  const [sidebar, setSidebar] = useState(
+    () => typeof matchMedia !== "undefined" && matchMedia(SIDEBAR_QUERY).matches,
+  );
+  useEffect(() => {
+    if (typeof matchMedia === "undefined") return;
+    const mq = matchMedia(SIDEBAR_QUERY);
+    const on = () => setSidebar(mq.matches);
+    on();
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
+  const asSidebar = full && sidebar;
+  const dockSavedWidth = useUi(chatDock(), (s) => s.width);
+  const dockSaved = useRef(dockSavedWidth);
+  dockSaved.current = dockSavedWidth;
+  const dockPreview = useRef<number | null>(null);
+  const asSidebarNow = useRef(asSidebar);
+  asSidebarNow.current = asSidebar;
+  // The sidebar leaves the page usable beside it: the page reflows clear of it.
+  useEffect(() => {
+    if (!asSidebar || typeof document === "undefined") return;
+    const restore = sidebarReserve(document.documentElement);
+    liftRef.current();
+    return () => {
+      restore();
+      root.current?.style.removeProperty(DOCK_WIDTH_VAR);
+      root.current?.style.removeProperty(DOCK_RIGHT_VAR);
+    };
+  }, [asSidebar]);
   const [speak, setSpeak] = useState(speechEnabled);
   /** Echo cancellation on the mic (lk:voice-aec): the menu's A/B switch. */
   const [aec, setAecState] = useState(aecOn);
+  /** The wake word (lk:agent-wake): the menu's switch; off keeps the mic active. */
+  const [wakeWord, setWakeWordState] = useState(wakeWordOn);
+  // A selection started on a chat line stays in the chat (select-fence.ts).
+  useEffect(() => installSelectFence(), []);
   // The same switch in /words' Settings sheet: follow it.
   useEffect(() => {
     const f = () => setAecState(aecOn());
     window.addEventListener(AEC_EVENT, f);
     return () => window.removeEventListener(AEC_EVENT, f);
   }, []);
+  /** The voice cues' two switches (cues.ts), synced with the account. */
+  const [cueSend, setCueSend] = useState(() => cueOn(CUE_SEND_KEY));
+  const [cueSpeech, setCueSpeech] = useState(() => cueOn(CUE_SPEECH_KEY));
+  // Another tab's change, or another device's arriving (docs/prefs-sync.md).
+  useEffect(() => {
+    const f = () => {
+      setCueSend(cueOn(CUE_SEND_KEY));
+      setCueSpeech(cueOn(CUE_SPEECH_KEY));
+    };
+    window.addEventListener("storage", f);
+    window.addEventListener("lk:pref-applied", f);
+    return () => {
+      window.removeEventListener("storage", f);
+      window.removeEventListener("lk:pref-applied", f);
+    };
+  }, []);
   /** How fast replies are read (speech-rate.ts; per device, default 1.5×). */
   const [rate, setRate] = useState(speechRate);
-  const { offset, handle, begin, wasDrag, holding, fit } = useDrag();
+  /** A drag of the box ended (useDrag): its edge, or a tuck (fold.ts). */
+  const onDrop = useRef((_at: DropSpan) => {});
+  /** A drag up out of full screen (set once setFull exists below). */
+  const leaveFull = useRef(() => {});
+  /** A drag of the box moved (useDrag): the full-screen hint (set below, where its rule is). */
+  const onDragMove = useRef((_at: DropSpan | null) => {});
+  const { offset, handle, begin, moveTo, end, shift, moved, wasDrag, holding, fit } = useDrag(
+    (bar) => onDrop.current(bar),
+    { now: () => fullOn.current, leave: () => leaveFull.current() },
+    (bar) => onDragMove.current(bar),
+  );
+  /**
+   * The drag would enter full screen if let go now (owner, 2026-11-10): the
+   * bottom edge grows toward full screen as a preview, with a light haptic.
+   */
+  const [fullHint, setFullHint] = useState(false);
+  const fullHintRef = useRef(false);
+  /**
+   * How far the chat is folded (fold.ts): open, a pill, or tucked into the
+   * screen edge, and the edge it keeps to (on the left, everything mirrors).
+   * Tucked and the edge are kept per device (ui-store.ts chatFold).
+   */
+  const foldStore = chatFold();
+  const tuckedPref = useUi(foldStore, (s) => s.tucked);
+  const edge = useUi(foldStore, (s) => s.edge);
+  /**
+   * The third level, tucked into the screen edge, is removed for now (owner,
+   * 2026-11-07 20:32 JST: useless, to be rethought; fold.ts never steps into
+   * it). A device that saved it shows the plain pill, and the saved value is
+   * cleared. The handle's code stays dormant until it is rethought.
+   */
+  const fold: Fold = open ? "open" : "pill";
+  const tucked = (fold as Fold) === "tucked";
+  useEffect(() => {
+    if (tuckedPref) foldStore.setState({ tucked: false });
+  }, [tuckedPref]);
+  const mirrorRow = mirrored(edge);
+  const foldNow = useRef<FoldState>({ fold, edge });
+  foldNow.current = { fold, edge };
+  /** The box sliding into or out of the edge: its transform animates, then this clears. */
+  const [sliding, setSliding] = useState(false);
+  const slideEnd = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(slideEnd.current), []);
+  const endSlide = () => {
+    clearTimeout(slideEnd.current);
+    setSliding(false);
+    moved();
+  };
   /** Session UI state (draft, panel, tree): survives a refresh and a hot swap. */
-  const uiStore = chatUi();
+  const uiStore = chatUi(draftScope);
   /** The box: its bar is kept on screen, expanded or minimized. */
   const root = useRef<HTMLElement | null>(null);
   // Only expanding or minimizing refits (fit itself is fresh each render).
@@ -682,7 +1391,11 @@ export function DebugChat({
   const tree = panel === "tree";
   const setMenu = (v: boolean) => setPanel((p) => (v ? "menu" : p === "menu" ? "none" : p));
   // Expanding, minimizing or opening the tree refits (fit itself is fresh each render).
-  useLayoutEffect(() => fit(root.current, open), [open, tree]);
+  // Tucked, the box is past the edge on purpose: never pulled back on screen.
+  // Full screen places itself; the panel's own place is kept for the way back.
+  useLayoutEffect(() => {
+    if (!tucked && !full) fit(root.current, open);
+  }, [open, tree, full]);
   /** The floating box's side and left edge (px from the bar row's left), anchor.ts. */
   const [place, setPlace] = useState<{ side: AnchorSide; left: number }>({
     side: "left",
@@ -698,6 +1411,7 @@ export function DebugChat({
     if (!bar || !row) return;
     const { left: insetLeft, right: insetRight } = safeSides();
     const p = placeBox({
+      side: floatSide(foldNow.current.edge),
       barLeft: bar.left,
       barRight: bar.right,
       boxWidth: floatBox.current?.getBoundingClientRect().width ?? 0,
@@ -711,6 +1425,65 @@ export function DebugChat({
   // Re-placed when what it holds changes, after a drag, and on any resize
   // (window, rotation, the visual viewport, the box's own size). All events.
   useLayoutEffect(() => placeRef.current());
+  /**
+   * The tucked handle's top (fold.ts handleTop): level with the pill it
+   * stands in for (the slide is sideways only), measured on tucking and on
+   * any resize while tucked.
+   */
+  const [handleAt, setHandleAt] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    if (!tucked) return;
+    const measure = () => {
+      const bar = barEl.current?.getBoundingClientRect();
+      if (!bar) return;
+      const top = handleTop({
+        centerY: (bar.top + bar.bottom) / 2,
+        height: HANDLE_SIZE[HANDLE_SHAPE].h,
+        vh: innerHeight,
+        // Clear of the notch and the home indicator, with the floating box's gutter.
+        safeTop: safeTop() + ANCHOR_GUTTER_PX,
+        safeBottom: safeInset("bottom") + ANCHOR_GUTTER_PX,
+      });
+      setHandleAt((cur) => (cur === top ? cur : top));
+    };
+    measure();
+    addEventListener("resize", measure);
+    return () => removeEventListener("resize", measure);
+  }, [tucked]);
+  /** The press on the handle became a drag (its click is not a tap). */
+  const handleDragged = useRef(false);
+  /**
+   * A press on the handle: moved past the slop, the pill comes back at once
+   * and follows the finger as a drag of the box (useDrag), so it can be
+   * carried anywhere, or to the other edge. A tap is the button's click.
+   */
+  const pressHandle = (e: React.PointerEvent<HTMLButtonElement>) => {
+    unlockSpeech();
+    handleDragged.current = false;
+    const sx = e.clientX;
+    const sy = e.clientY;
+    let started = false;
+    const move = (ev: PointerEvent) => {
+      if (!started) {
+        if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 5) return;
+        started = true;
+        handleDragged.current = true;
+        // Back where it was before the drag measures it: no slide.
+        flushSync(() => foldBy({ type: "handle" }, true));
+        begin(sx, sy);
+      }
+      moveTo(root.current, ev.clientX, ev.clientY);
+    };
+    const up = () => {
+      removeEventListener("pointermove", move);
+      removeEventListener("pointerup", up);
+      removeEventListener("pointercancel", up);
+      if (started) end();
+    };
+    addEventListener("pointermove", move);
+    addEventListener("pointerup", up);
+    addEventListener("pointercancel", up);
+  };
   /** The notch, px: measured on mount and on rotation, not per viewport event. */
   const notch = useRef(0);
   /**
@@ -724,6 +1497,34 @@ export function DebugChat({
     const bar = box?.querySelector("[data-debug-chat-row]")?.getBoundingClientRect();
     const vv = typeof visualViewport === "undefined" ? null : visualViewport;
     if (!box || !bar) return;
+    // Full screen: the box is the visible area (full-screen.ts), so the bar
+    // already sits above the keyboard; no lift.
+    if (fullOn.current) {
+      if (asSidebarNow.current) {
+        const viewport = dockViewport(innerWidth, vv);
+        const bounds = dockBounds(
+          viewport.width,
+          SIDEBAR_MIN_REM * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16),
+        );
+        const desired = dockPreview.current ?? dockSaved.current;
+        const width = desired === null
+          ? `min(${SIDEBAR_W}, ${viewport.width}px)`
+          : `${clampDockWidth(desired, bounds)}px`;
+        box.style.setProperty(DOCK_WIDTH_VAR, width);
+        box.style.setProperty(DOCK_RIGHT_VAR, `${viewport.right}px`);
+        document.documentElement.style.setProperty(SIDEBAR_RESERVE_VAR, width);
+      }
+      const b = fullScreenBox({ innerHeight, vv });
+      box.style.setProperty(FULL_TOP_VAR, `${b.top}px`);
+      box.style.setProperty(FULL_H_VAR, `${b.height}px`);
+      box.style.setProperty(FULL_PB_VAR, fullBottomPad(b.keyboard));
+      if (b.keyboard) box.dataset.kb = "";
+      else delete box.dataset.kb;
+      box.style.setProperty(KB_LIFT_VAR, "0px");
+      delete box.dataset.kbLift;
+      return;
+    }
+    delete box.dataset.kb;
     const cur = liftOf(box);
     let next = vv
       ? keyboardLift({
@@ -784,7 +1585,9 @@ export function DebugChat({
   };
   /** Keeps the box on screen (fit) on a resize. */
   const fitRef = useRef(() => {});
-  fitRef.current = () => fit(root.current, open);
+  fitRef.current = () => {
+    if (foldNow.current.fold !== "tucked") fit(root.current, open);
+  };
   /** The tree's scroll, kept across the sheet ⇄ column switch. */
   const treeScroll = useRef(uiStore.getState().tree?.scroll ?? 0);
   /** Bumped each time the tree opens: the source loads again (never polled). */
@@ -794,10 +1597,53 @@ export function DebugChat({
   }, [tree]);
   /** The host's tree (StateTree.tsx), loaded while it is open or the bar shows its frontier. */
   const treeData = useTreeSource(treeSource, treeRev, treeRepo);
+  /** The tree's timed tasks (eta.ts), and the clock that moves their bars. */
+  const etaData = useTreeSource(etaBar ? etaSource : undefined, 0, treeRepo);
+  const etaRoot = etaSource ? etaData.root : treeData.root;
+  const etaList = useMemo<EtaTask[]>(
+    () => (etaBar && (etaSource ?? treeSource) ? etaTasks(etaRoot) : []),
+    [etaBar, etaSource, treeSource, etaRoot],
+  );
+  const [etaNow, setEtaNow] = useState(() => Date.now());
+  /** The full-screen Gantt (GanttFull.tsx), opened from the ETA bar. */
+  const [ganttOpen, setGanttOpen] = useState(false);
+  const onEtaDueRef = useRef(onEtaDue);
+  onEtaDueRef.current = onEtaDue;
+  const etaClockRef = useRef<ReturnType<typeof etaClock> | null>(null);
+  useEffect(() => {
+    if (!etaBar) return;
+    const c = etaClock({ onDue: (id) => onEtaDueRef.current?.(id), onTick: setEtaNow });
+    etaClockRef.current = c;
+    return () => {
+      c.stop();
+      etaClockRef.current = null;
+    };
+  }, [etaBar]);
+  useEffect(() => {
+    setEtaNow(Date.now());
+    etaClockRef.current?.update(etaList);
+  }, [etaList]);
+  /** Agents' changes to the tasks, announced in the bar (eta-ticker.ts); not before the tree loads. */
+  const etaNews = useEtaTicker(etaBar && etaRoot ? etaList : null, etaNow, etaTicker);
   /** Without a host tree: the dev fragment at lk:tree-src (TreeFragment.tsx). */
   const fetchedTree = useFragmentSource(tree && !renderTree && !treeSource);
   /** The widget's strings for the page's language (ui-strings.ts), under the host's. */
   const ui = uiStrings();
+  /** The Learning Partner's name in the page's language: the tag on Li's replies in his thread. */
+  const partnerName = EMBED_NAME[embedLang()];
+  // The strings that were inline here, in the page's language (chat-ui-locales.ts).
+  const ux = chatExtra();
+  const details = useMessageDetails(ux.messageDetails, ux, owner ? ui : undefined, owner ? ux : undefined);
+  const voiceMark = (message: ChatMessage, sender: string) => {
+    if (message.from !== "owner" || !hasVoiceDetails(message)) return null;
+    if (!owner) return message.speaker?.decision === "me" ? <VoiceMark label={t.vpVerified} /> : null;
+    const route = message.stt?.route;
+    const label = route ? `${ux.voiceDetails}: ${route === "local" ? ui.latLocal : ui.latCloud}` : ux.voiceDetails;
+    return <VoiceMark label={label} verified={message.speaker?.decision === "me"}
+      controls={details.id} onOpen={(anchor) => details.openVoice(message, sender, anchor)} />;
+  };
+  const withNew = (label: string, n: number) =>
+    n ? `${label}, ${ux.newCount.replace("{n}", String(n))}` : label;
   /** Agent lines not read aloud because the page was in the background (voice.ts gateVoice). */
   const [unheardIds, setUnheardIds] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => {
@@ -922,8 +1768,30 @@ export function DebugChat({
       else if (top < box.top) el.scrollTop -= box.top - top;
     }
   }, [nav, open]);
-  /** The minimized bar's lines: the host's, else the tree's frontier. */
-  const shownFrontier = frontier ?? toFrontierView(treeData.root);
+  /**
+   * The minimized bar's lines: the host's, else the tree's frontier. With a
+   * timed task (the ETA bar on), its in-progress line is the two ends instead
+   * of the ≈ summary: "<nearest task> 5 min · <last task> 40 min" (eta.ts).
+   */
+  const treeLines = treeFrontier(treeData.root, {
+    locale: globalThis.document?.documentElement.lang,
+    inProgress: ui.nowDoing,
+  });
+  const etaLine = etaBar ? etaParts(etaList, etaNow) : null;
+  const shownFrontier =
+    frontier ??
+    (etaLine
+      ? {
+          ...treeLines,
+          doing: {
+            text: etaPartsText(etaLine),
+            parts: etaLine,
+            items: etaList
+              .filter((x) => !x.done)
+              .map((x) => ({ title: x.title, path: x.id.startsWith("/") ? x.id : undefined })),
+          },
+        }
+      : treeLines);
   /** The tree overflows (or is scrolled): its top edge fades, as the log's. */
   const [treeFade, setTreeFade] = useState(false);
   const onTreeScroll = () => {
@@ -967,14 +1835,21 @@ export function DebugChat({
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);
   }, [tree]);
-  /** The pill's mark: one tap minimizes or restores, two open the menu (the single waits for a second). */
-  const gripAct = useRef({ single: () => {}, double: () => {} });
-  const gripTaps = useRef<ReturnType<typeof createTapper> | null>(null);
-  gripTaps.current ??= createTapper({
+  /** Grip callbacks stay fresh; its gesture controller survives rerenders. */
+  const gripEl = useRef<HTMLButtonElement | null>(null);
+  const [gripMenuAt, setGripMenuAt] = useState<ReturnType<typeof gripMenuPosition> | null>(null);
+  const gripAct = useRef({ single: () => {}, double: () => {}, menu: () => {}, cancelDrag: () => {}, holdMs: 500 });
+  gripAct.current.holdMs = gripHoldMs;
+  const gripGesture = useRef<ReturnType<typeof createGripGesture> | null>(null);
+  gripGesture.current ??= createGripGesture({
     onSingle: () => gripAct.current.single(),
     onDouble: () => gripAct.current.double(),
+    onMenu: () => gripAct.current.menu(),
+    onHoldCancelDrag: () => gripAct.current.cancelDrag(),
+    holdMs: () => gripAct.current.holdMs,
   });
-  useEffect(() => () => gripTaps.current?.cancel(), []);
+  useEffect(() => () => gripGesture.current?.cancel(), []);
+  useEffect(() => { if (!menu) setGripMenuAt(null); }, [menu]);
   /** The chat session whose End was tapped once: a second tap within END_CONFIRM_MS ends it. */
   const [endArmed, setEndArmed] = useState<string | null>(null);
   const endTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -992,11 +1867,123 @@ export function DebugChat({
       ...(v ? {} : { caret: null }),
     });
   /** The + menu (AttachMenu.tsx): the page selection kept outside the chat, and what goes with the next line. */
-  const pageSel = usePageSelection(embedded);
+  const pageSel = usePageSelection(embedded, draftScope ?? files?.scope);
   const appAddItems = useAddItems();
+  const setDraftRef = useRef(setDraft);
+  setDraftRef.current = setDraft;
   const attached = useUi(uiStore, (s) => s.attached);
+  useEffect(() => {
+    // A page selection is a candidate, never a send request on its own.
+    if (!attach || notice || !pageSel.sel) return;
+    const { at: _at, ...context } = pageSel.sel;
+    uiStore.setState({ attached: context });
+  }, [pageSel.sel, attach, notice, uiStore]);
+  const expandedOthersList = useUi(uiStore, (s) => s.expandedOthers);
+  const expandedOthers = useMemo(() => new Set(expandedOthersList), [expandedOthersList]);
+  const toggleExpandOther = useCallback(
+    (id: string) => {
+      uiStore.setState((s) => {
+        const has = s.expandedOthers.includes(id);
+        return {
+          expandedOthers: has
+            ? s.expandedOthers.filter((x) => x !== id)
+            : [...s.expandedOthers, id],
+        };
+      });
+    },
+    [uiStore],
+  );
+
   const [attachMenu, setAttachMenu] = useState(false);
   const closeAttachMenu = useCallback(() => setAttachMenu(false), []);
+  /** Files for the next line (files.ts): uploading or stored, removable until sent. */
+  const filesRef = useRef(files);
+  filesRef.current = attach ? files : undefined;
+  const [pending] = useState(() =>
+    createPendingFiles({
+      files: () => filesRef.current,
+      objectUrl:
+        typeof URL !== "undefined" && URL.createObjectURL
+          ? { create: (f) => URL.createObjectURL(f), revoke: (u) => URL.revokeObjectURL(u) }
+          : undefined,
+    }),
+  );
+  const pendingFiles = usePending(pending);
+  const pendingView = pendingBubble(pendingFiles);
+  /** A send waited for uploads (submit): it goes when they are done. */
+  const waitFiles = useRef(false);
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const fileScope = attach ? (files?.scope ?? null) : null;
+  const previousFileScope = useRef(fileScope);
+  useEffect(() => {
+    if (previousFileScope.current !== fileScope) {
+      uiStore.setState({ attached: null });
+      pageSel.clear();
+      previousFileScope.current = fileScope;
+    }
+    // No private file names, thumbnails or in-flight callbacks cross accounts.
+    pending.take();
+    waitFiles.current = false;
+    setInboxOpen(false);
+    return () => {
+      pending.take();
+      waitFiles.current = false;
+    };
+  }, [fileScope, pending, attach]);
+  const [dragging, setDragging] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+  // Files dragged into the window: the whole chat box takes the drop (its log
+  // is click-through otherwise), so a dropped file uploads instead of its
+  // name landing in the input as text. Ends on drop, or on leaving the window.
+  useEffect(() => {
+    if (!files || !attach) return;
+    let depth = 0;
+    const enter = (e: DragEvent) => {
+      if (!dragHasFiles(e.dataTransfer ?? undefined)) return;
+      depth++;
+      setDragging(true);
+    };
+    const leave = () => {
+      depth = Math.max(0, depth - 1);
+      if (!depth) setDragging(false);
+    };
+    const done = () => {
+      depth = 0;
+      setDragging(false);
+    };
+    window.addEventListener("dragenter", enter, true);
+    window.addEventListener("dragleave", leave, true);
+    window.addEventListener("drop", done, true);
+    window.addEventListener("dragend", done, true);
+    return () => {
+      window.removeEventListener("dragenter", enter, true);
+      window.removeEventListener("dragleave", leave, true);
+      window.removeEventListener("drop", done, true);
+      window.removeEventListener("dragend", done, true);
+    };
+  }, [files, attach]);
+  /** The file picker the + menu opened is up: the input counts as in use (typing-glass.ts inputInUse). */
+  const [picking, setPicking] = useState(false);
+  const pickFiles = (accept?: string) => {
+    const el = picker.current;
+    if (!el) return;
+    el.accept = accept ?? "";
+    setPicking(true);
+    el.click();
+  };
+  // The picker answered (change, below) or was dismissed: its "cancel", or the
+  // page getting the focus back where a browser has no "cancel".
+  useEffect(() => {
+    if (!picking) return;
+    const el = picker.current;
+    const done = () => setPicking(false);
+    el?.addEventListener("cancel", done);
+    window.addEventListener("focus", done);
+    return () => {
+      el?.removeEventListener("cancel", done);
+      window.removeEventListener("focus", done);
+    };
+  }, [picking]);
   /** The node the next line goes to: the chip in the bar ("/" = the main thread, no chip). */
   const [target, setTargetState] = useState(keptTarget);
   const targetRef = useRef(target);
@@ -1017,25 +2004,89 @@ export function DebugChat({
   /** Arrival order up to which the agent's lines count as read (see countUnread). */
   const [readSeq, setReadSeq] = useState(0);
   const draftRef = useRef(uiStore.getState().draft);
+  const [pttLive, setPttLive] = useState<PttPreview | null>(null);
+  const pttLiveRef = useRef(pttLive);
+  pttLiveRef.current = pttLive;
+  const pttScope = useRef(draftScope ?? files?.scope ?? null);
+  pttScope.current = draftScope ?? files?.scope ?? null;
+  const pttSendRef = useRef<(line: PttLine) => boolean>(() => false);
+  const pttFailedDraft = useRef(false);
+  const pttSubmission = useRef<ReturnType<typeof createPttSubmission<PttLine>> | null>(null);
+  pttSubmission.current ??= createPttSubmission<PttLine>({
+    scope: () => pttScope.current,
+    show: (preview) => { pttLiveRef.current = preview; setPttLive(preview); },
+    send: (line) => pttSendRef.current(line),
+  });
+  /** What the input box shows (live-speech.ts): the draft, or nothing while it is the live line. */
+  const shownInput = useRef("");
+  /**
+   * He took the spoken draft into the input to edit it (typing started, or a
+   * tap on the live line): from then on it is an ordinary draft. Not kept
+   * across reloads: a restored spoken draft is the live line again.
+   */
+  const [inInput, setInInput] = useState(false);
+  const inInputRef = useRef(false);
+  inInputRef.current = inInput;
+  /** Spoken lines sent from the live line, shown as "sending" until their echo (live-speech.ts). */
+  const [holds, setHolds] = useState<SentHold[]>([]);
+  const holdKey = useRef(0);
   const composing = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   /** The chat's one scroller: the tree (when open) and the log. */
   const log = useRef<HTMLDivElement | null>(null);
   /** The log is scrolled to its end (new messages follow it there). */
   const atEnd = useRef(true);
-  /** The scrollTop the resize re-pin set, until its scroll event comes. */
+  /** Latest programmatic pin; repeated delayed scroll events keep the same follow intent. */
   const pinnedAt = useRef<number | null>(null);
+  const tail = useMemo(() => {
+    const follow = createScrollFollow({box: () => log.current, following: atEnd, pinned: pinnedAt});
+    follow.reset(); // A fresh account/thread starts at newest, never another thread's scroll position.
+    return follow;
+  }, [draftScope]);
+  const touchScrollY = useRef<number | null>(null);
   const [scrolledUp, setScrolledUp] = useState(false);
+  /**
+   * The ETA bar's height (margin included), 0 without it. The floating buttons
+   * above the input (scroll-down, ask jump) sit this much higher, so they never
+   * cover the bar (owner, 2026-11-08 19:58 JST, Android: all in one spot).
+   */
+  const [etaH, setEtaH] = useState(0);
+  const etaRo = useRef<ResizeObserver | null>(null);
+  const etaEl = useRef<HTMLDivElement | null>(null);
+  const setEtaBox = (el: HTMLDivElement | null) => {
+    if (etaEl.current === el) return;
+    etaRo.current?.disconnect();
+    etaEl.current = el;
+    if (!el) return setEtaH(0);
+    const read = () => setEtaH(Math.ceil(el.getBoundingClientRect().height));
+    read();
+    if (typeof ResizeObserver !== "undefined") {
+      etaRo.current = new ResizeObserver(read);
+      etaRo.current.observe(el);
+    }
+  };
   /** Messages that arrived while scrolled up: a dot on the scroll-down button. */
   const [below, setBelow] = useState(0);
   const shown = useRef(messages.length);
   /** The log overflows (or is scrolled): its top edge fades. */
   const [fade, setFade] = useState(false);
+  /** The lines whose ask card is above the log's view (ask-above-dom.ts). */
+  const [askCardsAbove, setAskCardsAbove] = useState<ReadonlySet<string>>(NONE_ABOVE);
+  /** Sets `held` through log-hold-dom.ts, which drops it on a press outside the chat. */
+  const holdLog = useRef<((held: Held) => void) | null>(null);
   /**
    * The input has focus: the log opens to 30vh. Otherwise it shows only the
    * last 3 lines, scrolled to the end.
    */
   const [typing, setTyping] = useState(false);
+  /**
+   * The history is held engaged (log-engage.ts): by a press-and-hold on it, a
+   * press on it while typing, or a selection open in the chat; a press
+   * outside the chat drops it.
+   */
+  const [held, setHeld] = useState<Held>(false);
+  /** Typing, for the log's height, the glass and the opacity (held open counts). */
+  const typingNow = typingLook(typing, held);
   /** The log's last scroll while shown (kept across the tree taking its place). */
   const lastLogScroll = useRef(0);
   const onLogScroll = () => {
@@ -1043,21 +2094,17 @@ export function DebugChat({
     if (!el || el.hidden) return;
     lastLogScroll.current = el.scrollTop;
     setFade(el.scrollHeight > el.clientHeight + 1 || el.scrollTop > 0);
-    // Our own re-pin's scroll (below) can land a frame late, after the log
-    // shrank further (the keyboard): it is not him leaving the end.
-    const own = pinnedAt.current !== null && Math.abs(el.scrollTop - pinnedAt.current) <= 1;
-    pinnedAt.current = null;
-    const end = stillAtEnd({ gap: el.scrollHeight - el.scrollTop - el.clientHeight, ownPin: own });
-    atEnd.current = end;
+    const end = tail.scroll();
     setScrolledUp(!end);
     if (end) setBelow(0);
   };
   /**
    * A vertical drag on the bar (the mic, or the empty input) scrolls the log,
    * and for as long as it lasts the log goes full screen: it grows upward to
-   * the top of the visible area over a glass sheet, while the bar stays put
+   * the top of the visible area over the panel's own glass (never a sheet
+   * over the page), while the bar stays put
    * and floats over it. The lines at its bottom edge do not move; the older
-   * ones are revealed above them (a clip-path wipe and the sheet's fade,
+   * ones are revealed above them (a clip-path wipe and the glass's fade,
    * ~200 ms ease-out; at once under reduced motion). On release it folds
    * back the same way: the bar's resting log is the compact one, and a sheet
    * left up over the page would need its own way out.
@@ -1106,22 +2153,25 @@ export function DebugChat({
     expanded,
     typing,
     tree,
-    fullLog: fullLog !== "off",
+    // Full screen is for reading the whole chat: compact waits until it ends.
+    fullLog: fullLog !== "off" || full,
   });
-  /** The whole chat, from the compact line: for reading, so a longer hold. */
-  const peek = () => {
-    hold(COMPACT_PEEK_MS);
-    atEnd.current = true;
-    setExpanded(true);
-  };
+  useVisibleReads({
+    root: log,
+    enabled: open && !tree && !compact && fullLog !== "leaving",
+    scope: draftScope,
+    messages,
+    throttleMs: readReceiptThrottleMs,
+    onReadSeq,
+  });
   useEffect(() => {
     const d = foldIn({
       pref: compactPref,
       open,
       expanded,
-      typing,
+      typing: typingNow,
       scrolledUp,
-      busy: panel !== "none" || fullLog !== "off",
+      busy: panel !== "none" || fullLog !== "off" || full,
       holdUntil: holdUntil.current,
       now: Date.now(),
     });
@@ -1129,7 +2179,7 @@ export function DebugChat({
     if (d === "now") return setExpanded(false);
     const t = setTimeout(() => setFoldTick((n) => n + 1), d);
     return () => clearTimeout(t);
-  }, [compactPref, open, expanded, typing, scrolledUp, panel, fullLog, foldTick]);
+  }, [compactPref, open, expanded, typingNow, scrolledUp, panel, fullLog, full, foldTick]);
   // A reply arriving while the whole chat is up: he is reading it, so the
   // fold waits for its reading time (float-lines.ts dwellMs).
   const lastMsg = messages.at(-1);
@@ -1193,8 +2243,9 @@ export function DebugChat({
     start: (from: "mic" | "input" = "mic") => {
       const el = log.current;
       // The tree in the log's place: the drag scrolls it; no full-screen log.
-      if (tree) fullRef.current.lastDy = 0;
-      if (!el || !open || tree) return;
+      // Full screen: the log already spans it, so the drag only scrolls.
+      if (tree || full) fullRef.current.lastDy = 0;
+      if (!el || !open || tree || full) return;
       // Compact: the log comes back first, so it can be measured.
       if (compact) flushSync(() => setExpanded(true));
       const r = el.getBoundingClientRect();
@@ -1208,6 +2259,8 @@ export function DebugChat({
           visibleBottom: vv ? vv.offsetTop + vv.height : innerHeight,
           safe: { top: notch.current, bottom: safeBottom() },
           log: { left: r.left, width: r.width, bottom: r.bottom, height: r.height },
+          // The mic on: the bar (and its mic button) stays; the log ends above it.
+          barTop: micActive ? barEl.current?.getBoundingClientRect().top : undefined,
         });
         // Section-relative: the box's bottom and left edges do not move when
         // the log leaves the flow (the box hangs from its bottom).
@@ -1236,7 +2289,11 @@ export function DebugChat({
         gap,
         lastDy: 0,
       };
-      setFullLog("on");
+      // At once, before the first move scrolls it: the switch's layout effect
+      // holds the anchored line where it was at the press, so a scroll it ran
+      // after that first move would undo the move (the log lagged the finger
+      // by the touch slop from then on).
+      flushSync(() => setFullLog("on"));
     },
     /** The joystick drives it: the finger's travel is taken without scrolling, so coming back inside does not jump. */
     hold: (dy: number) => {
@@ -1256,7 +2313,9 @@ export function DebugChat({
     },
   };
   /** The log's surface props, full screen: lifted to the visible top, or its own snapped box. */
-  const fullSurface = (p: ReturnType<typeof logSurface>) => {
+  const fullSurface = (p: ReturnType<typeof logSurface>, fullScreenNow = false) => {
+    // Full screen: the log takes the height the bar leaves (full-screen.ts).
+    if (fullScreenNow) return { ...p, style: { ...p.style, ...FULL_LOG_STYLE } };
     if (fullLog === "off") return p;
     const box = fullRef.current.box;
     const transition = reducedMotion() || box ? "none" : WIPE;
@@ -1284,8 +2343,6 @@ export function DebugChat({
       },
     };
   };
-  /** The bar steps aside while the log spans the screen (fullLogBox hideBar). */
-  const barAside = fullLog === "on" && !!fullRef.current.box?.hideBar;
   /**
    * The empty input takes the same vertical drag (with a draft, a drag is the
    * draft's own: it scrolls or selects its text). A tap still focuses it.
@@ -1323,7 +2380,7 @@ export function DebugChat({
   const inputDrag = {
     onPointerDown: (e: React.PointerEvent<HTMLTextAreaElement>) => {
       tune.current = joystickTune();
-      if (!open || draftRef.current) return;
+      if (!open || shownInput.current) return;
       inputAxis.current.down(e.clientX, e.clientY);
       // Captured from the press: a quick flick leaves the input before the
       // axis locks, and its moves must still come here (touch pointers are
@@ -1369,7 +2426,7 @@ export function DebugChat({
           gap: fullRef.current.gap,
         });
       // Its own box: the same node, the same width, only taller, the line
-      // being read held in place: nothing to animate (the sheet fades), and
+      // being read held in place: nothing to animate (the glass fades), and
       // never an opacity-0 start, which left the list blank.
       if (reducedMotion() || fullRef.current.box) return;
       const h = revealed();
@@ -1482,7 +2539,7 @@ export function DebugChat({
       el.setSelectionRange(end, end);
       el.scrollTop = el.scrollHeight;
     }
-  }, [draft, open]);
+  }, [draft, open, inInput]);
   // The log is click-through, so it can't be swiped: a vertical swipe on the
   // empty input scrolls it instead (inputDrag, by pointer events). Here the
   // swipe only keeps the page from scrolling; it once scrolled the log as
@@ -1510,6 +2567,41 @@ export function DebugChat({
       el.removeEventListener("touchmove", move);
     };
   }, [open]);
+  // A wheel or trackpad scroll over the bar (the input, its buttons) scrolls
+  // the log, as a drag on the empty input does (wheel-forward.ts). A long
+  // draft (or a menu) that can still scroll that way keeps it. Not passive:
+  // the forwarded wheel must not also scroll the page; one left alone is
+  // never cancelled. Touch never fires wheel: the drag paths are untouched.
+  const holdRef = useRef(hold);
+  holdRef.current = hold;
+  useEffect(() => {
+    const bar = barEl.current;
+    if (!bar) return;
+    const wheel = (e: WheelEvent) => {
+      const own: ScrollBox[] = [];
+      for (let n = e.target as HTMLElement | null; n && n !== bar; n = n.parentElement) {
+        const oy = getComputedStyle(n).overflowY;
+        if (oy === "auto" || oy === "scroll") own.push(n);
+      }
+      const el = treeShown.current ? treeBodyEl.current : log.current;
+      const dy = forwardWheel({
+        deltaX: e.deltaX,
+        deltaY: e.deltaY,
+        deltaMode: e.deltaMode,
+        ctrlKey: e.ctrlKey,
+        own,
+        log: el && !el.hidden ? el : null,
+      });
+      if (!dy || !el) return;
+      if (e.cancelable) e.preventDefault();
+      if (dy < 0 && el === log.current) tail.away();
+      el.scrollTop += dy;
+      userScrollAt.current = Date.now();
+      holdRef.current(COMPACT_SCROLL_MS);
+    };
+    bar.addEventListener("wheel", wheel, { passive: false });
+    return () => bar.removeEventListener("wheel", wheel);
+  }, [open]);
   const sendRef = useRef(onSend);
   sendRef.current = onSend;
 
@@ -1517,6 +2609,17 @@ export function DebugChat({
     synth()?.getVoices(); // starts loading them, so the first reply finds one
     return () => clearTimeout(timer.current);
   }, []);
+  /**
+   * The mic's local STT route (localSttRoute): a stored value wins; with none,
+   * the owner's page defaults to his Mac. Never on a friend's page.
+   */
+  const storedStt = read(LOCAL_STT_KEY);
+  const sttRoute = friend ? { source: "none" as const } : localSttRoute(storedStt, owner, true); // rtc:lianki may be mixed in (MicButton isMixedRoutes)
+  useEffect(() => {
+    // The devLog says where speech goes: `via` on the ready line, and here the route's source.
+    if (sttRoute.source !== "none")
+      voice().log({ ev: "local-stt", state: "route", source: sttRoute.source, urls: sttRoute.urls ?? "" });
+  }, [sttRoute.source, sttRoute.urls]);
   /** The voice session (voice.ts): mic on, reading, sentences queued. */
   const [vs, setVs] = useState<VoiceState>(QUIET);
   useEffect(() => {
@@ -1524,39 +2627,55 @@ export function DebugChat({
     setVs(v.state());
     return v.subscribe(setVs);
   }, []);
-  // The tab hiding stops the reading — unless the mic is on (hands-free).
+  // Any tap or key on the page unlocks Li's voice (speech-unlock.ts): a reply
+  // on /reader is read with no tap on the chat, after a reload too.
+  useEffect(() => unlockOnGesture(window, unlockSpeech), []);
+  // Playback refused (autoplay, or iOS dropping speech before a tap): the next
+  // tap anywhere on the page lets it go on too. Kept until one is an activation.
+  useEffect(() => {
+    if (!vs.blocked) return;
+    const on = () => unblockVoice();
+    for (const t of UNLOCK_EVENTS) window.addEventListener(t, on, { capture: true, passive: true });
+    return () => {
+      for (const t of UNLOCK_EVENTS) window.removeEventListener(t, on, { capture: true });
+    };
+  }, [vs.blocked]);
+  // The tab hiding stops the reading — unless the mic is on (hands-free), or on
+  // a computer, where it reads on in the background (voice-bg.ts).
   useEffect(() => {
     const hide = () =>
-      document.visibilityState !== "visible" && !voice().state().mic && voice().stop();
+      document.visibilityState !== "visible" &&
+      hideStops(isDesktop()) &&
+      !voice().state().mic &&
+      voice().stop();
     document.addEventListener("visibilitychange", hide);
     return () => document.removeEventListener("visibilitychange", hide);
   }, []);
-  // Compact again (the input lost focus): back to the newest lines.
+  // Compact again (the input lost focus): follow newest only if still following. Not while
+  // held open: a press on a line took the focus, and the lines must stay put
+  // under the drag that selects them.
   useLayoutEffect(() => {
-    if (typing) return;
+    if (typingNow) return;
     const el = log.current;
     if (!el) return;
-    el.scrollTo({ top: el.scrollHeight });
-    atEnd.current = true;
-    setScrolledUp(false);
-    setBelow(0);
-  }, [typing]);
+    if (tail.pin()) {
+      setScrolledUp(false);
+      setBelow(0);
+    }
+  }, [typingNow, tail]);
   useLayoutEffect(() => {
     if (!open) return;
     const added = messages.length - shown.current;
     shown.current = messages.length;
-    // Follow new messages only from the end (or the owner's own, just sent);
-    // scrolled up, they wait under the scroll-down button's dot.
-    const mine = added > 0 && messages.at(-1)?.from !== "agent";
-    if (atEnd.current || mine) {
-      log.current?.scrollTo({ top: log.current.scrollHeight });
-      atEnd.current = true;
+    // The same follow intent handles cache, every seq replay batch and live rows.
+    // A history batch ending in an owner line is not an explicit local send.
+    if (tail.pin()) {
       setScrolledUp(false);
       setBelow(0);
     } else if (added > 0) setBelow((n) => n + added);
     const el = log.current;
     if (el) setFade(el.scrollHeight > el.clientHeight + 1 || el.scrollTop > 0);
-  }, [messages, open]);
+  }, [messages, open, tail]);
   // At the end, the log stays there when it or its lines change size (the
   // keyboard, the text size, the box moved, a card opening): a shrinking
   // scroller keeps its scrollTop, which showed older lines. Scrolled up, it
@@ -1566,31 +2685,41 @@ export function DebugChat({
     if (!el || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => {
       if (el.hidden || fullNow.current !== "off") return;
-      const top = repinEnd({
-        atEnd: atEnd.current,
-        scrollTop: el.scrollTop,
-        scrollHeight: el.scrollHeight,
-        clientHeight: el.clientHeight,
-      });
-      if (top === null) return;
-      el.scrollTop = top;
-      pinnedAt.current = el.scrollTop;
+      tail.pin();
     });
     ro.observe(el);
     if (el.firstElementChild) ro.observe(el.firstElementChild);
     return () => ro.disconnect();
-  }, [open]);
+  }, [open, tail]);
 
+  const messagesNow = useRef(messages);
+  messagesNow.current = messages;
+  /** How many commands the mic's taps had kept at the last spoken line. */
+  const tapsAtVoice = useRef(0);
+  // A quota/transport refusal leaves the draft intact, including its consumed mic metadata.
+  const preparedVoice = useRef<{
+    draft: string;
+    taken: { timing?: VoiceTiming; stt?: SttTag };
+    heardFrom: ReturnType<typeof takeSpeaker>;
+  } | null>(null);
   /** Send the draft; true when it went out. */
-  const submit = (): boolean => {
+  const submit = (candidateTapped = false, pttLine?: PttLine): boolean => {
+    if (!pttLine && pttSubmission.current?.busy()) {
+      if (pttSubmission.current.ready()) {
+        const accepted = pttSubmission.current.retry();
+        if (accepted) armRef.current();
+        return accepted;
+      }
+      return false;
+    }
     clearTimeout(timer.current);
     // Sent another way (Enter, the send button): nothing is held any more.
     joiner.current?.cancel();
     setArmed(0);
-    let text = draftRef.current.trim();
+    let text = (pttLine?.text ?? draftRef.current).trim();
     // A leading "@/words › prefetch " addresses that node, and keeps it as the target.
-    const addr = parseAddress(text);
-    let to = targetRef.current;
+    const addr = pttLine ? null : parseAddress(text);
+    let to = pttLine?.to ?? targetRef.current;
     if (addr) {
       if (!addr.complete) return false;
       to = addr.to;
@@ -1602,18 +2731,75 @@ export function DebugChat({
         return false;
       }
     }
-    if (!text) return false;
-    const source = draftSource(draftRef.current, pureDictation.current);
+    // The batch is one message: a failed upload stays beside its successful siblings.
+    if (pending.get().length && !pending.ready()) {
+      waitFiles.current = true;
+      return false;
+    }
+    const plan = planPendingSend({
+      text,
+      files: pending.get(),
+      attached: uiStore.getState().attached,
+      candidate: attach ? pageSel.sel : null,
+      candidateTapped,
+    });
+    if (!plan) return false;
+    text = plan.text;
+    const source = pttLine ? "stt" : draftSource(draftRef.current, pureDictation.current);
+    /** It was the live line (spoken, not taken into the input): it stays as "sending" till its echo. */
+    const fromLive = !!pttLine || (!!source && !inInputRef.current);
     // A voice line carries its timestamps (latency.ts): the latest utterance in it.
-    const timing = source ? voiceLatency().take() : undefined;
+    // And which recognizer made it (SttTag): an older store (hot swap) has no takeLine.
+    const lat = voiceLatency();
+    const prepared = !pttLine && source && preparedVoice.current?.draft === draftRef.current
+      ? preparedVoice.current : null;
+    const taken: { timing?: VoiceTiming; stt?: SttTag } = pttLine
+      ? { timing: pttLine.timing, stt: pttLine.stt }
+      : source ? (prepared?.taken ?? lat.takeLine?.() ?? { timing: lat.take() }) : {};
+    const timing = taken.timing;
+    const stt = taken.stt;
     // And the Mac's speaker check (voiceprint.ts): the weakest of its utterances.
     // The Mac's signed proofs ride along; the hub verifies them and stores the tag.
-    const speakerProof = source ? takeSpeaker().proofs : (clearSpeaker(), undefined);
+    const heardFrom = pttLine ? undefined : source ? (prepared?.heardFrom ?? takeSpeaker()) : (clearSpeaker(), undefined);
+    if (!pttLine) preparedVoice.current = source ? { draft: draftRef.current, taken, heardFrom: heardFrom! } : null;
+    const speakerProof = pttLine?.speakerProof ?? heardFrom?.proofs;
     // What was attached with the + menu rides along, this line only.
-    const context = uiStore.getState().attached ?? undefined;
+    const context = plan.context;
+    const attachments = plan.attachments;
+    // Continuous speech (voice-merge.ts): asks to amend the line before, if it is
+    // stamped mergeable (the flag is on) and no command ran since: a live merge, or a
+    // reopen of the line he posted within stt.mergeReopenSec. The hub decides.
+    const tapsNow = micTaps().kept?.() ?? 0;
+    const lastLine = messagesNow.current.at(-1);
+    // One speaker's part of a split final: a new line, never an amendment.
+    const fromSplit = !!pttLine || splitPart.current;
+    if (!pttLine) splitPart.current = false;
+    const continues =
+      source &&
+      !fromSplit &&
+      lastLine &&
+      tapsAtVoice.current === tapsNow &&
+      joinVerdict(
+        lastLine,
+        {
+          text,
+          ...(timing ? { timing } : {}),
+          ...(to === ROOT_NODE ? {} : { to }),
+          ...(context ? { context } : {}),
+          ...(heardFrom?.tag ? { speaker: heardFrom.tag } : {}),
+          attachments,
+        },
+        reopenMsOf(mergeReopenSec),
+      ).ok
+        ? lastLine.id
+        : undefined;
     const opts = {
+      ...(attachments.length ? { attachments } : {}),
+      ...(continues ? { continues } : {}),
       ...(source ? { source } : {}),
       ...(source && timing ? { timing } : {}),
+      ...(source && stt ? { stt } : {}),
+      ...(pttLine?.recheck ? { recheck: pttLine.recheck } : {}),
       ...(source && speakerProof?.length ? { speakerProof } : {}),
       ...(context ? { context } : {}),
     };
@@ -1628,25 +2814,76 @@ export function DebugChat({
       return false;
     }
     setOffline(false);
+    if (!pttLine) {
+      pttFailedDraft.current = false;
+      if (pttLiveRef.current?.state === "unsent") pttSubmission.current?.cancel();
+    }
+    waitFiles.current = false;
+    if (!pttLine) preparedVoice.current = null;
+    // The live line becomes "sending" in the same paint the draft empties: no blink, no gap.
+    if (fromLive && outgoing === undefined) {
+      const h = holdOf(++holdKey.current, text, messagesNow.current, Date.now(), continues);
+      flushSync(() => setHolds((x) => [...x, h]));
+    }
     if (context) {
       uiStore.setState({ attached: null });
       pageSel.clear();
     }
+    if (pending.get().length) pending.take();
     // A typed line says which language the owner speaks: the mic's STT hint.
     if (!source) learnSttHint(text);
+    // A spoken line went out, by whichever path (the join, Enter, the debounce):
+    // one cue for it (cues.ts), here and nowhere else. Typed lines are silent.
+    else {
+      // Amending the last line is not a new message: its own softer cue. The page asks by
+      // the rule the hub applies, so they agree but for a reply already on its way.
+      window.dispatchEvent(
+        new CustomEvent(VOICE_SENT_EVENT, {
+          detail: { sound: continues ? pageCues().amend() : pageCues().send() },
+        }),
+      );
+      tapsAtVoice.current = tapsNow;
+      passage.current?.final();
+    }
     // Sent: an interruption is over, and the queue (still relevant) reads on.
     voice().resume();
+    if (pttLine) return true;
     draftRef.current = "";
     pureDictation.current = null;
     settledLen.current = 0;
+    inInputRef.current = false;
+    setInInput(false);
     setDraft("");
     return true;
   };
+  pttSendRef.current = (line) => submit(false, line);
   /**
    * The draft as dictation left it, while nothing typed is in it (else null):
    * a line sent while the draft still equals it is the mic's, `source: "stt"`.
    */
   const pureDictation = useRef<string | null>(uiStore.getState().pureDictation);
+  /**
+   * Half a spoken line when the page reloaded (ui-store.ts `interim`): read
+   * once, before the mic reports its own (empty) interim, and put in the draft
+   * as dictation, unsent, so he can go on. Not after a hot swap: the same page
+   * load's mic is still hearing that utterance and will send its final.
+   */
+  const keptInterim = useRef(uiStore.getState().interim);
+  useEffect(() => {
+    const kept = keptInterim.current;
+    keptInterim.current = null;
+    if (!kept || kept.page === performance.timeOrigin) return;
+    const next = joinText(draftRef.current, kept.text);
+    pureDictation.current = dictatedDraft(draftRef.current, pureDictation.current, next);
+    caretToEnd.current = true;
+    draftRef.current = next;
+    setDraft(next);
+    uiStore.setState({ interim: null });
+    // Runs once on mount; the refs are stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  /** The next line sent is one speaker's part of a final the Mac split (voiceBreak). */
+  const splitPart = useRef(false);
   /** The draft's length when it last changed outside an IME composition. */
   // A restored draft is settled text, not a burst.
   const settledLen = useRef(draftRef.current.length);
@@ -1656,6 +2893,191 @@ export function DebugChat({
   const micOn = useRef(false);
   /** The mic is on (drives the open log too: iOS drops input focus on a button tap). */
   const [micActive, setMicActive] = useState(false);
+  /**
+   * Lianki's speech servers for an account other than the owner (public-stt.ts):
+   * asked once per page when the mic first turns on (GET /api/stt/session: 404
+   * while the flag stt.worker is off or the account is not on the list), never in
+   * an utterance's path. "ask" shows the consent card; only "on" changes the route.
+   * The owner's own route (sttRoute) is never touched.
+   */
+  const [publicStt, setPublicStt] = useState<"unknown" | "no" | "ask" | "on">("unknown");
+  useEffect(() => {
+    if (owner || !micActive || publicStt !== "unknown" || sttRoute.source !== "none") return;
+    let live = true;
+    void publicSttAvailable().then((ok) => {
+      if (!live) return;
+      const c = readConsent();
+      setPublicStt(!ok || c === "off" ? "no" : c === "on" ? "on" : "ask");
+    });
+    return () => {
+      live = false;
+    };
+  }, [owner, micActive, publicStt, sttRoute.source]);
+  const micRoute = sttRoute.source === "none" && !owner && publicStt === "on" ? PUBLIC_ROUTE_LIST : sttRoute.urls;
+  /** The history takes the pointer: wheel and drag scroll it, its lines select (log-engage.ts). */
+  /**
+   * The bar steps aside while the log spans the screen (fullLogBox hideBar),
+   * never while the mic is on: its button stays in sight to turn it off.
+   */
+  const barAside = fullLog === "on" && !!fullRef.current.box?.hideBar && !micActive;
+  const engaged = logEngaged({ typing, plusMenu: attachMenu || picking, micActive, held });
+  const busyRef = useRef(false);
+  busyRef.current = engaged && !held;
+  // Open asks above the view (ask-above.ts). Only the shown log has a view: the
+  // compact line shows its open asks itself, and a drag's full-screen log is
+  // under the finger. An answer (from any device) arrives in `messages`, an
+  // expiry is read on the next render or tap, so neither needs a timer.
+  const openAsks = openAskIds(messages, Date.now());
+  const openAsksKey = openAsks.join("\n");
+  const askWatch = open && !tree && !compact && fullLog === "off";
+  useEffect(() => {
+    const el = log.current;
+    if (!el || !askWatch || !openAsksKey) {
+      setAskCardsAbove(NONE_ABOVE);
+      return;
+    }
+    return watchAsksAbove(el, openAsksKey.split("\n"), setAskCardsAbove);
+  }, [askWatch, openAsksKey]);
+  const asksUp = askWatch ? asksAbove(openAsks, askCardsAbove) : [];
+  /** Nothing over the bar has the place the button would take. */
+  const askJumpShown = asksUp.length > 0 && !attachMenu && !inboxOpen && panel === "none";
+  const askJumpText = jumpLabel(
+    strings?.askJump ? t.askJump : ui.askJump,
+    asksUp.length,
+  );
+  /** One tap: the nearest question above, at the log's top, with the log open to read and answer it. */
+  const jumpToAsk = () => {
+    const el = log.current;
+    const id = nearestAbove(asksAbove(openAskIds(messages, Date.now()), askCardsAbove));
+    const line = id && el && lineIn(el, id);
+    if (!id || !el || !line) return;
+    tail.away();
+    el.scrollTop = jumpTop({
+      scrollTop: el.scrollTop,
+      lineTop: line.getBoundingClientRect().top,
+      rootTop: el.getBoundingClientRect().top,
+    });
+    hold(COMPACT_SCROLL_MS);
+    if (!typing && !micActive) holdLog.current?.("open");
+    jumpedTo.current = { id, at: Date.now() };
+    // The observer says so a frame later; a quick second tap goes on from here.
+    setAskCardsAbove((s) => new Set([...s].filter((x) => x !== id)));
+  };
+  /**
+   * The card a tap just brought in. When the arrow then hides (or its count
+   * changes), the newest run's side room goes or shrinks and the run reflows:
+   * a card inside a long run of one sender's lines moved up past the view's
+   * top (#664). Put it back at the top once, in the same frame.
+   */
+  const jumpedTo = useRef<{ id: string; at: number } | null>(null);
+  useLayoutEffect(() => {
+    const j = jumpedTo.current;
+    const el = log.current;
+    if (!j || !el) return;
+    if (Date.now() - j.at > REALIGN_MS) {
+      jumpedTo.current = null;
+      return;
+    }
+    const line = lineIn(el, j.id);
+    if (!line) return;
+    el.scrollTop = jumpTop({
+      scrollTop: el.scrollTop,
+      lineTop: line.getBoundingClientRect().top,
+      rootTop: el.getBoundingClientRect().top,
+    });
+    if (!askJumpShown) jumpedTo.current = null;
+  }, [askJumpShown, asksUp.length]);
+  /**
+   * Into full screen and back (full-screen.ts). Only the view changes: the
+   * line being read keeps its place on screen across the switch (at the end,
+   * the resize re-pin keeps the newest line); the draft, its focus and the
+   * mic are the same elements, untouched.
+   */
+  const fullAnchor = useRef<ReturnType<typeof anchorNow>>(null);
+  /** Entered by a tap in this page: it owns one history entry (Back leaves full screen). */
+  const fullByTap = useRef(false);
+  const setFull = (on: boolean, byTap = false) => {
+    if (on === fullOn.current) return;
+    fullAnchor.current = atEnd.current ? null : anchorNow();
+    fullByTap.current = on && byTap;
+    chatPrefs().setState({ full: on });
+  };
+  leaveFull.current = () => setFull(false);
+  useLayoutEffect(() => {
+    const el = log.current;
+    const a = fullAnchor.current;
+    fullAnchor.current = null;
+    if (!el || !a) return;
+    const row = el.querySelector<HTMLElement>(`[data-testid=debug-chat-line][data-msg="${a.id}"]`);
+    if (!row) return;
+    const v = el.getBoundingClientRect();
+    el.scrollTop = anchorScrollTop({
+      before: a.top,
+      after: row.getBoundingClientRect().top,
+      height: a.height,
+      view: { top: v.top, bottom: v.bottom },
+      scrollTop: el.scrollTop,
+      maxScroll: el.scrollHeight - el.clientHeight,
+    });
+  }, [full]);
+  // Back leaves full screen (docs/ui-state.md, "Back closes an overlay";
+  // full-screen.ts fullScreenBack): its entry is taken at once after a tap,
+  // else at the first gesture. Left any other way, the entry is consumed.
+  useEffect(() => {
+    if (!full || !backToClose) return;
+    const close = fullScreenBack(
+      window,
+      backToClose,
+      () => {
+        fullByTap.current = false;
+        chatPrefs().setState({ full: false });
+      },
+      fullByTap.current,
+    );
+    return () => {
+      fullByTap.current = false;
+      close();
+    };
+  }, [full]);
+  /** The + menu or the inbox is up: their own Escape closes them first. */
+  const attachMenuNow = useRef(false);
+  const attachButtonRef = useRef<HTMLButtonElement | null>(null);
+  attachMenuNow.current = attachMenu || inboxOpen;
+  // Escape leaves full screen, after the tree's and the + menu's own Escape.
+  // Caught before the mic's Escape (which turns it off): leaving full screen
+  // never does.
+  useEffect(() => {
+    if (!full) return;
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      // Native message popovers dismiss before the surrounding full-screen chat.
+      if (document.querySelector(":popover-open")) return;
+      if (!escapeLeaves({ full: fullOn.current, panelOpen: panelNow.current !== "none", plusMenu: attachMenuNow.current }))
+        return;
+      e.stopPropagation();
+      setFull(false);
+    };
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
+  }, [full]);
+  // At rest the history is click-through; a press-and-hold on it engages it
+  // and selects the line under the finger (log-hold-dom.ts). Events only.
+  useEffect(
+    () =>
+      wireLogHold({
+        log: () => {
+          const el = treeShown.current ? treeBodyEl.current : log.current;
+          return el && !el.hidden ? el : null;
+        },
+        chat: () => root.current,
+        busy: () => busyRef.current,
+        onHeld: setHeld,
+        onReady: (hold) => {
+          holdLog.current = hold;
+        },
+      }),
+    [],
+  );
   // The tree's fade follows its size: on opening, switching mode, expanding.
   useLayoutEffect(() => {
     if (tree) onTreeScroll();
@@ -1667,6 +3089,177 @@ export function DebugChat({
   useEffect(() => setHasMic(!embedded && canCapture()), [embedded]);
   /** Dimmed after the draft: partial transcripts, or "…" for those still out. */
   const [interim, setInterim] = useState("");
+  /** Where the spoken words show: the log's live line, or (typed text in the draft) the input. */
+  const speech = liveSpeech({ draft, pureDictation: pureDictation.current, interim, inInput });
+  shownInput.current = speech.input;
+  // The draft emptied (sent, cleared): the next spoken words are the live line again.
+  useEffect(() => {
+    if (!draft && inInput) setInInput(false);
+  }, [draft, inInput]);
+  /** The held lines still waiting for their echo: the echo removes one in the render it arrives. */
+  const shownHolds = liveHolds(holds, messages, Date.now());
+  useEffect(() => {
+    if (!holds.length) return;
+    const now = Date.now();
+    const next = liveHolds(holds, messages, now);
+    if (next.length !== holds.length) return void setHolds(next);
+    const wait = Math.min(...holds.map((h) => h.at + HOLD_MS - now));
+    const t = setTimeout(
+      () => setHolds((x) => liveHolds(x, messagesNow.current, Date.now())),
+      Math.max(0, wait) + 20,
+    );
+    return () => clearTimeout(t);
+  }, [holds, messages]);
+  /**
+   * Typing starts (a key, a paste, an IME composition) or a tap on the live
+   * line: the spoken draft moves into the input, editable, before the key
+   * lands. The join's pending send is dropped: he is editing it now, and the
+   * typed draft's own rules (the debounce, Enter) send it.
+   */
+  const takeSpoken = (): boolean => {
+    if (inInputRef.current || !spokenPending(draftRef.current, pureDictation.current)) return false;
+    joiner.current?.cancel();
+    caretToEnd.current = true;
+    inInputRef.current = true;
+    flushSync(() => setInInput(true));
+    return true;
+  };
+  /**
+   * The live lines, newest last: spoken lines sent and waiting for their echo
+   * ("sending"), then the words being spoken now ("speaking"; "unsent" when
+   * the send failed). Drawn as his own lines, never ChatMessages: not stored,
+   * not sent, not read aloud, no hub id.
+   */
+  const liveRows: LiveRow[] = [
+    ...(outgoing ?? shownHolds.map((h) => ({ id: `${LIVE_ID}-${h.key}`, text: h.text, rejected: undefined, attachments: undefined, context: undefined }))).map((h) => ({
+      key: h.id,
+      text: h.text,
+      tail: "",
+      state: h.rejected ? "unsent" as const : "sending" as const,
+      reason: h.rejected,
+      attachments: cleanAttachments(h.attachments),
+      context: cleanContext(h.context),
+    })),
+    ...(pttLive ? [{ key: `ptt-${pttLive.key}`, text: pttLive.text, tail: "", state: pttLive.state, reason: pttLive.reason }] : []),
+    ...(speech.bubble && !pttLive
+      ? [
+          {
+            key: LIVE_ID,
+            text: speech.bubble.text,
+            tail: speech.bubble.tail,
+            state: offline && speech.bubble.text ? ("unsent" as const) : ("speaking" as const),
+          },
+        ]
+      : []),
+  ];
+  const liveWho = lineAvatar(
+    { id: LIVE_ID, from: friend ? "friend" : "owner", label: "", text: "", at: 0 },
+    { friend, viewer, agentAvatar, avatarFor, agentName: t.name, you: t.you, ...laneOpts },
+  );
+  /** A tap on the words being spoken: they come into the input to be edited. */
+  const editLive = () => {
+    if (!open) toggle(true);
+    if (takeSpoken()) requestAnimationFrame(() => input.current?.focus());
+  };
+  function liveLine(r: LiveRow, where: "log" | "compact" | "float") {
+    const label =
+      r.reason ? ux.liveNotSent : r.state === "speaking" ? ux.liveSpeaking : ux.liveSending;
+    const Tag = where === "compact" ? "div" : "li";
+    return (
+      <Tag
+        key={r.key}
+        data-testid="debug-chat-live"
+        data-live={r.state}
+        aria-busy={!r.reason || undefined}
+        title={r.reason ?? label}
+        onClick={r.key === LIVE_ID && r.state !== "sending" ? editLive : undefined}
+        style={where === "float" ? { textShadow: LINE_HALO } : undefined}
+        // His own line's look, outlined dashed and a little faded: not sent yet.
+        className={`pointer-events-auto flex items-start gap-1.5 rounded-md border border-dashed border-current/30 px-1 leading-snug opacity-80 ${r.state === "sending" ? "" : "cursor-text"} ${where === "float" ? "py-0.5" : ""}`}
+      >
+        <Avatar
+          src={liveWho.src}
+          name={liveWho.name}
+          initialFrom={liveWho.initialFrom}
+          seed={liveWho.seed}
+          size={AVATAR_PX}
+          hidden
+        />
+        <div className="m-0 min-w-0 flex-1 whitespace-pre-wrap break-words pt-px">
+          <span className="sr-only">
+            {liveWho.name} ({label}):{" "}
+          </span>
+          {r.context && <QuoteBlock t={t} ctx={r.context} />}
+          {r.attachments?.length ? <SentFiles refs={r.attachments} files={files} /> : null}
+          {r.text !== r.context?.selection || r.attachments?.length ? r.text : null}
+          {r.tail && (
+            <span data-testid="debug-chat-live-tail" className="text-gray-400">
+              {r.tail}
+            </span>
+          )}
+          {r.state === "speaking" && micActive && <MicCaret />}
+          {r.reason ? (
+            <>
+              <span className="ms-1 fs-10" style={{ color: "oklch(0.6 0.17 45)" }}>
+                {r.reason}
+              </span>
+            </>
+          ) : (
+            // Speaking: a soft pulse (none under reduced motion); sending: still.
+            <span
+              aria-hidden
+              data-testid="debug-chat-live-mark"
+              className={`ms-1 inline-block size-1.5 rounded-full bg-current align-middle opacity-50 ${r.state === "speaking" ? "animate-pulse motion-reduce:animate-none" : ""}`}
+            />
+          )}
+        </div>
+      </Tag>
+    );
+  }
+  function pendingLine(where: "log" | "compact" | "float") {
+    if (!attach || notice || (!pendingFiles.length && !attached)) return null;
+    const Tag = where === "compact" ? "div" : "li";
+    return (
+      <Tag data-testid="debug-chat-pending" data-state={pendingView.state}
+        aria-busy={pendingFiles.some((file) => file.state === "uploading") || undefined}
+        className="pointer-events-auto flex min-w-0 items-start gap-1.5 rounded-md border border-dashed border-current/30 px-1 py-0.5 leading-snug opacity-80">
+        <Avatar src={liveWho.src} name={liveWho.name} initialFrom={liveWho.initialFrom}
+          seed={liveWho.seed} size={AVATAR_PX} hidden />
+        <div className="min-w-0 flex-1 pt-px">
+          <span className="sr-only">{liveWho.name}: </span>
+          {attached && <div className="mb-0.5 flex min-w-0 items-start gap-1 border-s-2 ps-1.5" style={{ borderInlineStartColor: "oklch(0.6 0.11 22.3 / 0.75)" }}>
+            <button type="button" data-testid="debug-chat-candidate" title={t.attachSelection}
+              onPointerDown={(e) => e.preventDefault()} onClick={() => submit(true)}
+              className="min-w-0 flex-1 whitespace-pre-wrap break-words text-start fs-11 text-gray-600 dark:text-gray-300">
+              {attached.selection}
+            </button>
+            <button type="button" data-testid="debug-chat-attached-remove" aria-label={t.attachRemove}
+              onPointerDown={(e) => e.preventDefault()} onClick={() => { uiStore.setState({ attached: null }); pageSel.clear(); }}
+              className="tap-40 shrink-0 px-1.5 text-sm text-gray-500">×</button>
+          </div>}
+          {pendingFiles.length > 0 && <PendingFilesRow t={t} list={pendingFiles} onRemove={(key) => pending.remove(key)} />}
+          {pendingFiles.some((file) => file.state === "failed") && <button type="button"
+            data-testid="debug-chat-file-retry" onPointerDown={(e) => e.preventDefault()}
+            onClick={() => { for (const file of pending.get()) if (file.state === "failed") pending.retry(file.key); }}
+            className="tap-40 fs-11 underline">{ux.liveRetry}</button>}
+        </div>
+      </Tag>
+    );
+  }
+  // At the end, the log follows the live line as it grows.
+  const liveSig = liveRows.map((r) => `${r.key}:${r.text}${r.tail}`).join("|") +
+    (attached || pendingFiles.length ? `${attached?.selection ?? ""}:${pendingFiles.map((file) => `${file.key}:${file.state}:${file.sent}`).join("|")}` : "");
+  useLayoutEffect(() => {
+    const el = log.current;
+    if (!open || !liveSig || !el || !atEnd.current) return;
+    el.scrollTo({ top: el.scrollHeight });
+    pinnedAt.current = el.scrollTop;
+  }, [liveSig, open]);
+  // A name heard in the live interim flashes its lane at once, once per utterance (addressed.ts).
+  useEffect(() => {
+    const lanes = addrFlash.current!.heard(interim ? joinText(draft, interim) : "", Date.now());
+    flashKeys(lanes.map((l) => `lane:${l}`));
+  }, [interim, draft, flashKeys]);
   const mirror = useRef<HTMLDivElement | null>(null);
   /** A transcript lands in the draft, as typed text would, but is never sent by itself. */
   /**
@@ -1677,12 +3270,7 @@ export function DebugChat({
    * hub's edit is the agent's). The cost is up to joinMs on a line that is
    * really done; it is tunable, and 0 sends at once.
    */
-  const sendVoice = () => {
-    if (submit()) {
-      const sound = playSentTick();
-      window.dispatchEvent(new CustomEvent(VOICE_SENT_EVENT, { detail: { sound } }));
-    }
-  };
+  const sendVoice = () => void submit();
   const joiner = useRef<ReturnType<typeof createJoiner> | null>(null);
   joiner.current ??= createJoiner({
     send: () => sendVoiceRef.current(),
@@ -1690,21 +3278,72 @@ export function DebugChat({
     setTimer: (f, ms) => setTimeout(f, ms),
     clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
   });
+  /**
+   * The end of a passage: a second join, on what was already sent. No speech for
+   * PASSAGE_END_MS after a spoken line, with nothing being heard or transcribed, and
+   * if that line is a merged one the hub is told (one polish for all of it).
+   */
+  const passage = useRef<ReturnType<typeof createJoiner> | null>(null);
+  const whisperRef = useRef(whisperRecheck);
+  whisperRef.current = whisperRecheck;
+  /** Level 2 first (whisper-recheck.ts): the passage end carries Whisper's reading of the run. */
+  const recheckEnd = useRef<ReturnType<typeof createPassageRecheck> | null>(null);
+  recheckEnd.current ??= createPassageRecheck({
+    conf: () => whisperRef.current,
+    recheck: () => (globalThis as { __lkMic?: MicRecheckSlice }).__lkMic?.recheck,
+    line: (id) => messagesNow.current.find((m) => m.id === id),
+    send: (recheck) => onPassageEndRef.current?.(recheck),
+  });
+  const passageEnd = () => {
+    const mic = (globalThis as { __lkMic?: MicRecheckSlice }).__lkMic?.view?.();
+    if (micPending.current || mic?.state === "capturing") return passage.current?.final();
+    const line = messagesNow.current.findLast((m) => m.from === "owner");
+    if (line?.parts) void recheckEnd.current?.(line);
+  };
+  const passageEndRef = useRef(passageEnd);
+  passageEndRef.current = passageEnd;
+  const onPassageEndRef = useRef(onPassageEnd);
+  onPassageEndRef.current = onPassageEnd;
+  passage.current ??= createJoiner({
+    send: () => passageEndRef.current(),
+    joinMs: () => PASSAGE_END_MS,
+    setTimer: (f, ms) => setTimeout(f, ms),
+    clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+  });
   const sendVoiceRef = useRef(sendVoice);
   sendVoiceRef.current = sendVoice;
+  /** Uploads finished: a held send goes now; files alone send after the usual pause. */
+  const afterUpload = useRef(() => {});
+  afterUpload.current = () => {
+    if (!pending.ready()) return;
+    if (pttSubmission.current?.busy()) {
+      if (pttSubmission.current.retry()) armRef.current();
+      return;
+    }
+    if (waitFiles.current) {
+      waitFiles.current = false;
+      submit();
+    } else arm();
+  };
+  useEffect(() => pending.subscribe(() => afterUpload.current()), [pending]);
   useEffect(() => {
-    const on = () => joiner.current?.speechStart();
+    const on = () => {
+      joiner.current?.speechStart();
+      passage.current?.speechStart();
+    };
     window.addEventListener(VOICE_CAPTURE_EVENT, on);
     return () => {
       window.removeEventListener(VOICE_CAPTURE_EVENT, on);
       joiner.current?.cancel();
+      passage.current?.cancel();
     };
   }, []);
   const dictated = (t: string) => {
     // A blip (one short Latin word, or only 嗯/呃) is not a line; short answers pass.
     if (isBlip(t)) {
-      voice().log({ ev: "stt-blip", text: t.slice(0, 40) });
+      voice().log({ ev: "stt-blip", chars: t.length });
       joiner.current?.idle();
+      passage.current?.idle();
       return;
     }
     voiceLatency().shown();
@@ -1715,6 +3354,7 @@ export function DebugChat({
     settledLen.current = next.length; // not a typed "burst"
     setDraft(next);
     setOffline(false);
+    if (pttSubmission.current?.busy() || pttFailedDraft.current) return;
     // A spoken sentence goes out after the join window (a soft tick; typed
     // sends are silent), unless more speech joins it; anything else waits
     // for the usual rules.
@@ -1724,8 +3364,20 @@ export function DebugChat({
     }
     arm();
   };
+  /**
+   * The Mac split a final by speaker (docs/local-stt.md, "Two speakers in one
+   * final"): what dictation put in the draft goes out now, so the next part is a
+   * line of its own with its own tag. That part never continues the line before
+   * it (voice-merge.ts): it is another speaker's by construction. A draft with
+   * typed text in it is left alone; the parts then join it, as before.
+   */
+  const voiceBreak = () => {
+    if (draftRef.current.trim() && draftSource(draftRef.current, pureDictation.current)) submit();
+    splitPart.current = true;
+  };
   const arm = () => {
     clearTimeout(timer.current);
+    if (pttSubmission.current?.busy() || pttFailedDraft.current) return setArmed(0);
     if (!composing.current) {
       const text = draftRef.current;
       const burst = isDictationBurst(settledLen.current, text);
@@ -1738,15 +3390,48 @@ export function DebugChat({
       composing.current ||
       micOn.current ||
       micPending.current ||
-      !draftRef.current.trim() ||
+      (!draftRef.current.trim() && !pending.get().some((p) => p.state === "done")) ||
       parseAddress(draftRef.current)?.complete === false
     )
       return setArmed(0);
     setArmed((n) => n + 1);
     timer.current = setTimeout(submit, DEBOUNCE_MS);
   };
+  const armRef = useRef(arm);
+  armRef.current = arm;
+  useEffect(() => {
+    // Legacy unscoped text needs the verified owner's migration before any auto-resume.
+    if (!draftScope || draftScope === "guest") return;
+    const resume = () => {
+      if (pttSubmission.current?.busy()) {
+        if (pttSubmission.current.retry()) armRef.current();
+        return;
+      }
+      if (pttFailedDraft.current || !draftRef.current.trim()) return;
+      const mic = (globalThis as { __lkMic?: { view?: () => { state: string } } }).__lkMic?.view?.();
+      if (micPending.current || mic?.state === "capturing") return;
+      if (draftSource(draftRef.current, pureDictation.current)) joiner.current?.final();
+      else armRef.current();
+    };
+    let mounted = true;
+    queueMicrotask(() => { if (mounted) resume(); });
+    window.addEventListener("online", resume);
+    return () => {
+      mounted = false;
+      window.removeEventListener("online", resume);
+      clearTimeout(timer.current);
+    };
+  }, [uiStore, draftScope]);
+  useEffect(() => {
+    if (draftScope && draftScope !== "guest" && live && offline) {
+      if (pttSubmission.current?.busy()) { if (pttSubmission.current.retry()) armRef.current(); }
+      else if (draftRef.current.trim()) armRef.current();
+    }
+  }, [live, offline, draftScope]);
   const toggle = (v: boolean) => {
     if (v) atEnd.current = true;
+    // Opened from anywhere (the island, a voice command, the menu): no longer tucked.
+    if (v && chatFold().getState().tucked) chatFold().setState({ tucked: false });
     setOpen(v);
     write(OPEN_KEY, v ? "1" : "0");
   };
@@ -1777,12 +3462,140 @@ export function DebugChat({
     focusOnOpen.current = false;
     input.current?.focus();
   }, [open]);
+  /**
+   * One step of the fold (fold.ts): open or minimize, tuck or untuck (a
+   * slide unless `instant`), and the edge, keeping a minimized pill where it
+   * is when the box mirrors.
+   */
+  const foldBy = (ev: FoldEvent, instant = false) => {
+    const cur = foldNow.current;
+    const next = foldNext(cur, ev);
+    if (next.fold === cur.fold && next.edge === cur.edge) return;
+    shift(
+      mirrorShift({
+        from: cur.edge,
+        to: next.edge,
+        fold: cur.fold,
+        boxWidth: root.current?.getBoundingClientRect().width ?? 0,
+        pillWidth: barEl.current?.getBoundingClientRect().width ?? 0,
+      }),
+    );
+    const tuckNow = next.fold === "tucked";
+    if (tuckNow !== (cur.fold === "tucked")) {
+      if (tuckNow) {
+        // What was floating stays behind; only what arrives from now on peeks.
+        setFloats([]);
+        setPanel("none");
+      }
+      const slide = !instant && !reducedMotion() && next.fold !== "open";
+      setSliding(slide);
+      clearTimeout(slideEnd.current);
+      // The slide's transitionend ends it; this only in case none comes.
+      slideEnd.current = setTimeout(endSlide, slide ? 400 : 0);
+    }
+    foldNow.current = next;
+    foldStore.setState({ tucked: tuckNow, edge: next.edge });
+    if ((next.fold === "open") !== open) toggle(next.fold === "open");
+  };
+  /**
+   * The agent's view change (ui-cue.ts; `lianki-dev ui fullscreen --on|--off`):
+   * the menu opens, the Full screen row pulses, then it flips as his own tap
+   * would and the menu closes. Off another site's chat (no full screen), ignored.
+   * A newer one cancels the one under way.
+   */
+  const [fullCue, setFullCue] = useState(false);
+  const cueRun = useRef<(on: boolean) => void>(() => {});
+  cueRun.current = (on) => {
+    if (!fullAllowed) return;
+    cueStop.current?.();
+    cueStop.current = runMenuCue({
+      openMenu: () => {
+        if (on && !openRef.current) foldBy({ type: "restore" });
+        setMenu(true);
+      },
+      cue: setFullCue,
+      apply: () => {
+        setFull(on);
+        chatPrefs().setState({ full: on });
+      },
+      closeMenu: () => setMenu(false),
+    });
+  };
+  const cueStop = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    const heard = (e: Event) => {
+      const ui = chatUiOf((e as CustomEvent).detail);
+      if (ui) cueRun.current(ui.on);
+    };
+    window.addEventListener(CHAT_UI_EVENT, heard);
+    return () => {
+      window.removeEventListener(CHAT_UI_EVENT, heard);
+      cueStop.current?.();
+    };
+  }, []);
+  // While dragging: the moment letting go would enter full screen, preview it.
+  onDragMove.current = (bar) => {
+    const on =
+      !!bar &&
+      dropEntersFull({
+        allowed: fullAllowed && !tucked,
+        open,
+        full: fullOn.current,
+        barBottom: bar.bottom,
+        vh: innerHeight,
+      });
+    const step = fullHintStep(fullHintRef.current, on);
+    if (!step) return;
+    fullHintRef.current = on;
+    setFullHint(on);
+    // A light tick on the way in (Android; navigator.vibrate is absent on iOS).
+    if (step === "enter") navigator.vibrate?.(FULL_HINT_HAPTIC_MS);
+  };
+  // A drag of the box ended: it follows its nearest edge (no tuck: that level is removed).
+  onDrop.current = (bar) => {
+    const vw = innerWidth;
+    // Dropped flush against the bottom: full screen (full-screen.ts dropEntersFull).
+    if (
+      dropEntersFull({
+        allowed: fullAllowed && !tucked,
+        open,
+        full: fullOn.current,
+        barBottom: bar.bottom,
+        vh: innerHeight,
+      })
+    )
+      setFull(true, true);
+    foldBy({
+      type: "dropped",
+      nearest: nearestEdge(bar.boxLeft, bar.boxRight, vw),
+      against: pushedAgainst(bar.left, bar.right, vw),
+    });
+  };
   gripAct.current = {
+    // Open: minimize into the pill. The pill: open it again.
     single: () => {
       setPanel("none");
-      toggle(!open);
+      foldBy({ type: "mark" });
     },
-    double: () => setPanel((p) => (p === "menu" ? "none" : "menu")),
+    double: () => {
+      if (!fullAllowed) return;
+      setPanel("none");
+      if (!openRef.current) foldBy({ type: "restore" });
+      setFull(!fullOn.current, true);
+    },
+    menu: () => {
+      const rect = gripEl.current?.getBoundingClientRect();
+      if (rect) {
+        const vv = window.visualViewport;
+        setGripMenuAt(gripMenuPosition(rect, {
+          width: vv?.width ?? innerWidth, height: vv?.height ?? innerHeight,
+          left: vv?.offsetLeft ?? 0, top: vv?.offsetTop ?? 0,
+        }));
+      }
+      setMenu(true);
+    },
+    cancelDrag: () => handle.onPointerCancel(),
+    holdMs: gripHoldMs,
   };
   /**
    * Minimized, the log is hidden and messages float above the bar instead
@@ -1790,6 +3603,8 @@ export function DebugChat({
    * on the mic brings back. Each fades on its own after its dwell.
    */
   const [floats, setFloats] = useState<ChatMessage[]>([]);
+  /** Each floating line's life, by id: a line never fades before the one above it (fifoDwellMs). */
+  const floatLives = useRef(new Map<string, { remaining: () => number }>());
   /** Polished voice lines shown as first heard (their mark tapped). */
   const [rawIds, setRawIds] = useState<ReadonlySet<string>>(() => new Set());
   const toggleRaw = (id: string) =>
@@ -1798,25 +3613,49 @@ export function DebugChat({
       if (!next.delete(id)) next.add(id);
       return next;
     });
-  /** A polished line's text as shown, and its mark (nothing for any other line). */
+  /**
+   * A polished line's text as shown, and its mark (nothing for any other line).
+   * A summary's mark is a visible tag (ui.summary), and its raw is every line as heard.
+   * Other polished or merged voice lines keep their text in place: the same
+   * sparkle opens their raw transcript in a popover.
+   */
   const polish = (m: ChatMessage) => {
-    if (!m.edited || m.raw === undefined) return { text: m.text, mark: null };
-    const raw = rawIds.has(m.id);
+    if ((!m.edited && !m.summary && !m.passage) || m.raw === undefined)
+      return { text: m.text, mark: null };
+    const raw = Boolean(m.summary) && rawIds.has(m.id);
     return {
       text: raw ? (
         <span data-testid="debug-chat-raw" className="text-gray-500">
-          {m.raw}
+          <RichBody rich={richOf(m.raw, "markdown")} onOpenPage={onOpenPage} />
         </span>
       ) : (
         m.text
       ),
       mark: (
-        <PolishedMark
-          icon={polishedIcon}
-          label={strings?.polished ? t.polished : ui.polished}
-          showRaw={raw}
-          onToggle={() => toggleRaw(m.id)}
-        />
+        <>
+          <PolishedMark
+            by={m.edited?.by}
+            icon={
+              m.summary ? (
+                <span data-testid="debug-chat-summary" className="rounded border border-current px-1 text-[0.8em]">
+                  {ui.summary}
+                </span>
+              ) : (
+                polishedIcon
+              )
+            }
+            label={
+              m.summary
+                ? ui.summaryTip
+                : strings?.polished
+                  ? t.polished
+                  : ui.polished
+            }
+            showRaw={raw}
+            onToggle={() => toggleRaw(m.id)}
+            rawText={m.summary ? undefined : m.raw}
+          />
+        </>
       ),
     };
   };
@@ -1864,6 +3703,15 @@ export function DebugChat({
       if (!next.length) back.current = 0;
       return next;
     });
+  /** The scrub moved within SCRUB_PULSE_MS: the lines pulse (shimmer.ts); stops when it rests. */
+  const [scrubMoving, setScrubMoving] = useState(false);
+  const scrubRest = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const scrubMoved = () => {
+    setScrubMoving(true);
+    clearTimeout(scrubRest.current);
+    scrubRest.current = setTimeout(() => setScrubMoving(false), SCRUB_PULSE_MS);
+  };
+  useEffect(() => () => clearTimeout(scrubRest.current), []);
   /** Show the SCRUB_LINES lines that end `n` back from the newest. */
   const scrubTo = (n: number) => {
     back.current = n;
@@ -1872,62 +3720,157 @@ export function DebugChat({
     setFloatEpoch((e) => e + 1);
   };
   /**
-   * A press on the mic: a tap toggles it (MicButton); locked vertically it
-   * scrubs the history (minimized) or scrolls the log (expanded); locked
-   * horizontally it moves the box. Either lock swallows the click.
+   * A press on the mic (owner, 2026-11-10, push to talk: ptt.ts): a tap
+   * toggles always-on listening (MicButton's click); a long press is one
+   * voice line, recorded from the pointerdown and sent on release; held, a
+   * slide PTT_CANCEL_PX away arms a cancel. Locked horizontally before the
+   * hold, it moves the box. It no longer scrubs the history (drag the
+   * history itself; ↑/↓ still step through it).
    */
   const micAxis = useRef(createAxisLock());
   const micDragged = useRef(createDragFlag());
-  const micPress = useRef({ x: 0, y: 0, back: 0, scroll: 0 });
+  const micPress = useRef({ x: 0, y: 0 });
+  /** The push-to-talk state for the button (held: the red ring and the elapsed time). */
+  const [pttView, setPttView] = useState<{ state: PttState; since: number }>({
+    state: "idle",
+    since: 0,
+  });
+  const pttRec = useRef<ReturnType<typeof pttRecorder> | null>(null);
+  const pttKey = useRef<number | null>(null);
+  const pttAt = useRef(0);
+  const pttTarget = useRef(ROOT_NODE);
+  const pttOptions = useRef({ localStt: micRoute, recheck: whisperRecheck, maxCaptureMs: pttMaxCaptureMs });
+  pttOptions.current = { localStt: micRoute, recheck: whisperRecheck, maxCaptureMs: pttMaxCaptureMs };
+  const pttStopping = useRef(false);
+  const pttFailureKey = useRef<number | null>(null);
+  const failPtt = (key: number, error: unknown) => {
+    if (!pttSubmission.current?.current(key) || pttFailureKey.current === key) return;
+    pttFailureKey.current = key;
+    pttFailedDraft.current = true;
+    const partial = pttLiveRef.current?.text ?? "";
+    if (partial.trim()) {
+      const next = joinText(draftRef.current, partial);
+      pureDictation.current = dictatedDraft(draftRef.current, pureDictation.current, next);
+      draftRef.current = next;
+      settledLen.current = next.length;
+      setDraftRef.current(next);
+    }
+    const code = (error as { code?: string; message?: string })?.code ?? (error as Error)?.message;
+    pttSubmission.current.failed(key, code === "ptt-too-long" ? ux.pttTooLong : ux.liveNotSent);
+    voice().log({ ev: "ptt-error", error: String(code ?? error) });
+  };
+  const failPttRef = useRef(failPtt);
+  failPttRef.current = failPtt;
+  /** The last press was push to talk: its click is no tap. */
+  const pttWasHold = useRef(false);
+  const ptt = useRef<ReturnType<typeof createPttGesture> | null>(null);
+  ptt.current ??= createPttGesture({
+    press: (at) => {
+      const key = pttSubmission.current!.begin(at);
+      if (key === null) return;
+      pttKey.current = key;
+      pttAt.current = at;
+      pttTarget.current = targetRef.current;
+      const rec = pttRecorder({ ...pttOptions.current,
+        onPartial: (text) => pttSubmission.current?.partial(key, text),
+        onFailure: (error) => failPttRef.current(key, error),
+      });
+      pttRec.current = rec;
+      rec.start(at);
+    },
+    hold: () => {
+      pttWasHold.current = true;
+      if (pttKey.current !== null) pttSubmission.current?.hold(pttKey.current);
+      clearTimeout(timer.current);
+      joiner.current?.speechStart();
+      passage.current?.speechStart();
+      navigator.vibrate?.(PTT_HAPTIC_MS);
+    },
+    release: (at) => {
+      const rec = pttRec.current;
+      const key = pttKey.current;
+      const start = pttAt.current;
+      const to = pttTarget.current;
+      if (!rec || key === null) return;
+      pttSubmission.current?.release(key, at);
+      void rec.finish(at).then((result) => {
+        if (!pttSubmission.current?.current(key)) return;
+        const done = Date.now();
+        const accepted = pttSubmission.current.complete(key, {
+          text: result.text,
+          to,
+          stt: result.stt,
+          recheck: result.recheck,
+          speakerProof: result.speakerProof,
+          timing: { ...result.timing, t_speechStart: start, t_speechEnd: at,
+            t_shown: done, t_sent: done, audioMs: result.audioMs },
+        });
+        if (accepted) armRef.current();
+      }).catch((error: unknown) => {
+        failPttRef.current(key, error);
+      }).finally(() => {
+        if (pttRec.current === rec) pttRec.current = null;
+      });
+    },
+    drop: () => {
+      pttRec.current?.abort();
+      pttRec.current = null;
+      pttKey.current = null;
+      pttSubmission.current?.cancel();
+      if (!pttStopping.current) armRef.current();
+    },
+    state: (st) => setPttView((v) => ({ state: st, since: st === "held" && v.state !== "away" ? pttAt.current : v.since })),
+  });
+  useEffect(() => {
+    pttStopping.current = false;
+    pttFailedDraft.current = false;
+    return () => {
+      pttStopping.current = true;
+      ptt.current?.cancel();
+      pttRec.current?.abort();
+      pttRec.current = null;
+      pttKey.current = null;
+      pttSubmission.current?.cancel();
+    };
+  }, [draftScope, fileScope]);
   const micGesture = {
-    description: MIC_SCRUB_HINT,
+    description: MIC_PTT_HINT,
+    ptt: pttView,
     onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
+      if (pttSubmission.current?.busy()) {
+        pttWasHold.current = true;
+        if (pttSubmission.current.retry()) armRef.current();
+        return;
+      }
       micAxis.current.down(e.clientX, e.clientY);
       micDragged.current.down();
-      micPress.current = {
-        x: e.clientX,
-        y: e.clientY,
-        back: floats.length ? back.current : 0,
-        scroll: log.current?.scrollTop ?? 0,
-      };
+      micPress.current = { x: e.clientX, y: e.clientY };
+      pttWasHold.current = false;
+      ptt.current!.down(e.clientX, e.clientY);
       e.currentTarget.setPointerCapture?.(e.pointerId);
     },
     onPointerMove: (e: React.PointerEvent<HTMLButtonElement>) => {
+      const g = ptt.current!;
+      // Held: the finger only arms or disarms the cancel; nothing else moves.
+      if (g.state() === "held" || g.state() === "away") return g.move(e.clientX, e.clientY);
       const was = micAxis.current.axis();
       const m = micAxis.current.move(e.clientX, e.clientY);
-      if (!m) return;
-      if (m.axis === "x") {
-        if (!was) begin(micPress.current.x, micPress.current.y);
-        handle.onPointerMove(e);
-        return;
-      }
-      if (open) {
-        if (!was) logDrag.start();
-        logDrag.move(m.dy);
-        return;
-      }
-      if (!was) setScrubbing(true);
-      const n = scrubBack(micPress.current.back, m.dy, Math.max(0, messages.length - 1));
-      if (!was || n !== back.current) scrubTo(n);
+      if (!m || m.axis !== "x") return;
+      // Sideways before the hold: a drag that moves the box, no clip.
+      g.drag();
+      if (!was) begin(micPress.current.x, micPress.current.y);
+      handle.onPointerMove(e);
     },
     onPointerUp: () => {
       const axis = micAxis.current.up();
-      if (!axis) return;
-      micDragged.current.dragEnded();
+      if (axis) micDragged.current.dragEnded();
       if (axis === "x") handle.onPointerUp();
-      else if (open) logDrag.end();
-      else {
-        setScrubbing(false);
-        setFloatEpoch((e) => e + 1); // the dwell starts over from the release
-      }
+      ptt.current!.up();
     },
     onPointerCancel: () => {
       const axis = micAxis.current.up();
       if (axis === "x") handle.onPointerCancel();
-      if (axis === "y") {
-        setScrubbing(false);
-        logDrag.end();
-      }
+      ptt.current!.cancel();
     },
     onKeyDown: (e: React.KeyboardEvent<HTMLButtonElement>) => {
       if (open ||(e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
@@ -1935,8 +3878,9 @@ export function DebugChat({
       const from = floats.length ? back.current : -1;
       const n = Math.max(0, Math.min(Math.max(0, messages.length - 1), from + (e.key === "ArrowUp" ? 1 : -1)));
       scrubTo(n);
+      scrubMoved();
     },
-    wasDrag: () => micDragged.current.wasDrag(),
+    wasDrag: () => micDragged.current.wasDrag() || pttWasHold.current,
   };
   const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
   const conns = plural(
@@ -1948,6 +3892,8 @@ export function DebugChat({
     setSpeak(v);
     write(SPEAK_KEY, v ? "1" : "0");
     notePrefWrite(); // synced with the account by the app (docs/prefs-sync.md)
+    // His mute wins: it also ends "the mic was used here" (sticky read-aloud, voice.ts).
+    if (!v) voice().unvoice?.();
     if (!v && !voice().state().mic) voice().stop();
   };
 
@@ -1993,6 +3939,8 @@ export function DebugChat({
       : "oklch(0.62 0.02 70)";
   /** Your lines after the agent last spoke wait for it while it is offline. */
   const lastAgent = messages.findLastIndex((m) => m.from === "agent");
+  /** The last of his lines still waiting (waiting-mark.ts): only it carries the label. */
+  const lastPending = lastPendingIndex(messages);
   const status = notice
     ? "chat unavailable"
     : offline
@@ -2006,9 +3954,10 @@ export function DebugChat({
   /**
    * The bar's controls, left of the input: drag any of them (or the bar's
    * edge) to move the box. The liagent mark: a tap minimizes or restores
-   * (after 280 ms), a double tap opens the menu. It is its own drag handle,
+   * (after 280 ms), a double click/tap toggles full screen. Right-click or a
+   * touch hold opens the menu. It is its own drag handle,
    * so its click still lands on it. The state tree is in the + menu (its
-   * "View" group; AttachMenu.tsx). The mic is the bar's last control (micEl).
+   * "View" group; AttachMenu.tsx). The mic follows them (micEl).
    */
   const controls = (
     <>
@@ -2016,32 +3965,72 @@ export function DebugChat({
         type="button"
         data-drag-handle
         data-testid="debug-chat-pill-min"
-        aria-label={open ? "Minimize chat" : `Restore chat${unread ? `, ${unread} new` : ""}`}
-        aria-description={MARK_HINT}
-        title={MARK_HINT}
+        // The grip (owner, 2026-11-07 20:34 JST: it did not look draggable):
+        // six dots, grab / grabbing. Tap folds; double tap toggles full screen.
+        aria-label={withNew(t.dragGrip, !open ? unread : 0)}
+        title={t.dragGrip}
         aria-expanded={open}
         {...handle}
+        ref={gripEl}
         onPointerDown={(e) => {
+          if (!gripGesture.current?.down({ pointerType:e.pointerType,button:e.button,x:e.clientX,y:e.clientY,id:e.pointerId })) return;
           unlockSpeech();
+          // Capture begins immediately; only touch/pen hold-to-menu waits.
           handle.onPointerDown(e);
         }}
-        onClick={() => !wasDrag() && gripTaps.current?.tap()}
-        style={{ ...handle.style, ...BAR_CONTROL }}
-        className="tap-40 relative flex w-10 shrink-0 items-center justify-center rounded-full"
+        onPointerMove={(e) => {
+          gripGesture.current?.move({x:e.clientX,y:e.clientY,id:e.pointerId});
+          handle.onPointerMove(e);
+        }}
+        onPointerUp={() => { gripGesture.current?.up(); handle.onPointerUp(); }}
+        onPointerCancel={() => { gripGesture.current?.cancel(); handle.onPointerCancel(); }}
+        onClick={() => gripGesture.current?.click(wasDrag())}
+        onDoubleClick={(e) => e.preventDefault()}
+        onContextMenu={(e) => { e.preventDefault(); gripGesture.current?.context(); }}
+        style={{
+          ...handle.style,
+          ...BAR_CONTROL,
+          // Grab, grabbing while held (in full screen a drag up leaves it).
+          cursor: holding ? "grabbing" : "grab",
+        }}
+        data-lk-tap
+        className="tap-40 relative flex shrink-0 items-center justify-center rounded-full"
       >
-        <LiagentMark size={18} />
+        <GripDots />
         <span
           aria-hidden
           className="absolute end-1.5 top-1 size-1.5 rounded-full"
           style={{ background: dot }}
         />
       </button>
+      {!open && (
+        // The pill's Li: a tap opens the chat again (the mark beside it now
+        // tucks). Part of the pill, not a button of its own: it drags as the
+        // pill does. Screen readers restore from the menu. It takes the +'s
+        // slot, as wide, so the mic after it keeps its place.
+        <span
+          aria-hidden
+          data-testid="debug-chat-restore"
+          data-chat-restore
+          title={ui.restoreChat}
+          {...handle}
+          onClick={() => !wasDrag() && foldBy({ type: "restore" })}
+          style={{ ...handle.style, ...BAR_CONTROL, cursor: "pointer" }}
+          data-lk-tap
+          className="tap-40 flex shrink-0 items-center justify-center"
+        >
+          <LiagentMark size={18} />
+        </span>
+      )}
     </>
   );
   /**
-   * The mic, after the input: at the bar's far right when expanded, and next
-   * to the connections when minimized (the input's slot is 0 wide then). It is
-   * always this one node, so its live state and gestures survive the switch.
+   * The mic, in the cluster with the mark and the + (owner, 2026-11-07:
+   * "我们把麦克风跟另外几个按钮排到一起吧……这样折叠的时候，它位置就不会变"):
+   * [mark | + | mic | input] open, [mark | Li | mic] folded, the Li in the +'s
+   * slot, so the mic keeps its place on the screen as the chat folds, and in
+   * full screen (the bar keeps the panel's span there). It is always this one
+   * node, so its live state and gestures survive the switch.
    */
   const micEl = (
     <>
@@ -2050,11 +4039,20 @@ export function DebugChat({
         // while minimized.
         <DebugMic
           onText={dictated}
+          onBreak={voiceBreak}
           onPending={(n, text) => {
             micPending.current = n;
             setInterim(text);
+            // Kept for a reload mid-sentence (keptInterim above); "" clears it.
+            if ((uiStore.getState().interim?.text ?? "") !== text)
+              uiStore.setState({
+                interim: text.trim() ? { text, page: performance.timeOrigin } : null,
+              });
             // The speech after a held line came to nothing: hold it again.
-            if (!n && !text) joiner.current?.idle();
+            if (!n && !text) {
+              joiner.current?.idle();
+              passage.current?.idle();
+            }
             arm(); // stops a debounce under way, or restarts it once all is in
           }}
           onActive={(on) => {
@@ -2066,9 +4064,11 @@ export function DebugChat({
           }}
           // Only while the hub says this window records (clips.ts); the key is the sink URL only.
           clipSink={friend ? undefined : activeSink(clipsHub)}
-          localStt={friend ? undefined : localSttFrom(read(LOCAL_STT_KEY))}
+          localStt={micRoute}
           label={pages.find((p) => p.id === selfPage)?.label ?? location.pathname}
           gesture={micGesture}
+          // Its note goes over the task strip, not on it.
+          noteLift={etaH}
         />
       )}
     </>
@@ -2168,31 +4168,33 @@ export function DebugChat({
         onScroll={onTreeScroll}
         {...withClass(
           // Expanded: the log's surface at its open height (the log's box).
-          logSurface({ expanded: !floating || typing || micActive, fade: treeFade }),
+          logSurface({
+            expanded: !floating || typingNow || micActive,
+            fade: treeFade,
+            touch: !floating && engaged,
+          }),
           // Expanded: the log's box at its open height (30vh), whatever it holds.
           `min-w-0 flex-1 ${!floating ? "h-[30vh]" : ""}`,
         )}
       >
+        {etaBar && (
+          <EtaList tasks={etaList} now={etaNow} strings={t} onExpand={() => setGanttOpen(true)} />
+        )}
         {treeContent}
       </div>
     </div>
   );
-  const floatsEl = floats.length > 0 && (
-        // Minimized: the lines that arrived (or a scrub brought back), newest
-        // at the bottom, each fading on its own. Hover or touch holds them.
-        <ol
-          data-testid="debug-chat-floats"
-          aria-live="polite"
-          className={`flex flex-col gap-0.5 ${ALIGN_ITEMS[place.side]}`}
-        >
-          {floats.map((f) => {
-            // The latest copy of the line: an edit changes it in place.
-            const m = messages.find((x) => x.id === f.id) ?? f;
-            const p = polish(m);
-            return (
+  /** One floating line; `above` is the line before it (its dwell waits for that one's). */
+  const floatLine = (f: ChatMessage, above: string | undefined) => {
+    // The latest copy of the line: an edit changes it in place.
+    const m = messages.find((x) => x.id === f.id) ?? f;
+    const p = polish(m);
+    return (
             <FloatLine
+              details={details.forMessage}
               key={m.id}
               m={m}
+              arrivedAt={newLines.current!.arrivedAt(m.id)}
               // The same identity as in the log: the avatar, never the name in its place.
               who={lineAvatar(m, {
                 friend,
@@ -2201,33 +4203,56 @@ export function DebugChat({
                 avatarFor,
                 agentName: t.name,
                 you: t.you,
+                ...laneOpts,
               })}
-              text={p.text}
+              text={m.attachments?.length || m.context ? <>
+                {m.context && <QuoteBlock t={t} ctx={m.context} />}
+                {m.attachments?.length ? <SentFiles refs={m.attachments} files={files} /> : null}
+                {m.context?.selection === p.text && !m.attachments?.length ? null : lineText(m, p.text)}
+              </> : lineText(m, p.text)}
               mark={
-                m.speaker?.decision === "me" ? (
-                  <>
-                    {p.mark}
-                    <VoiceMark label={t.vpVerified} />
-                  </>
-                ) : (
-                  p.mark
-                )
+                <>
+                  {p.mark}
+                  {voiceMark(m, lineAvatar(m, { friend, viewer, agentName: t.name, you: t.you, ...laneOpts }).name)}
+                  {addressedOf.has(m.id) && (
+                    <AddressedMarks
+                      lanes={addressedOf.get(m.id)!}
+                      label={ux.addressed}
+                      pulse={flashOn.has(`line:${m.id}`)}
+                    />
+                  )}
+                </>
               }
+              flash={laneFlash(m)}
               epoch={floatEpoch}
+              aboveLeft={() => (above ? (floatLives.current.get(above)?.remaining() ?? 0) : 0)}
+              onLife={(l) => (l ? floatLives.current.set(m.id, l) : floatLives.current.delete(m.id))}
               paused={floatHover || scrubbing}
               onHover={setFloatHover}
               onGone={() => dropFloat(m.id)}
             />
-            );
-          })}
-        </ol>
+    );
+  };
+  const floatsEl = floats.length > 0 && (
+    // Minimized: the lines that arrived (or a scrub brought back), newest
+    // at the bottom, each fading on its own. Hover or touch holds them.
+    <ol
+      data-testid="debug-chat-floats"
+      // The mic scrub moving: the lines pulse (shimmer.ts).
+      {...(scrubMoving ? { [SCRUB_ATTR]: true } : {})}
+      aria-live="polite"
+      className={`flex flex-col gap-0.5 ${ALIGN_ITEMS[place.side]}`}
+    >
+      {floats.map((f, i) => floatLine(f, floats[i - 1]?.id))}
+    </ol>
   );
   /**
    * Minimized: the floating lines, the frontier and the tree hang over the
-   * bar in one box, on the bar's side of the screen (anchor.ts), clamped
-   * inside the viewport.
+   * pill in one box, from the pill's side (fold.ts floatSide, anchor.ts),
+   * clamped inside the viewport. Tucked, only the newest line peeks (tuckEl).
    */
-  const floatBoxEl = !open && (floats.length > 0 || !!shownFrontier || tree) && (
+  const floatBoxEl =
+    fold === "pill" && (floats.length > 0 || liveRows.length > 0 || pendingFiles.length > 0 || !!attached || !!shownFrontier || tree) && (
     <div
       ref={setFloatBox}
       data-testid="debug-chat-float-box"
@@ -2237,6 +4262,16 @@ export function DebugChat({
     >
       {tree && treePanel(true)}
       {floatsEl}
+      {(liveRows.length > 0 || pendingFiles.length > 0 || !!attached) && (
+        // Minimized: what he is saying floats as his newest line too.
+        <ol
+          data-testid="debug-chat-live-floats"
+          className={`m-0 flex list-none flex-col gap-0.5 p-0 ${ALIGN_ITEMS[place.side]}`}
+        >
+          {liveRows.map((r) => liveLine(r, "float"))}
+          {pendingLine("float")}
+        </ol>
+      )}
       {shownFrontier && (
         <FrontierLines frontier={shownFrontier} renderAvatar={renderAvatar} align={place.side} />
       )}
@@ -2245,18 +4280,20 @@ export function DebugChat({
   /** The voiceprint panel's page side: the Mac over the local STT socket, and the mic session. */
   const voiceprintDeps = () =>
     panelDeps({
-      url: localSttFrom(read(LOCAL_STT_KEY)) ?? "",
+      url: sttRoute.urls ?? "",
       device: voiceDevice(),
       capture: (on, onFinal, id) => pageMic().enrolCapture(on, onFinal, id),
+      // The voiceprint test: scored finals to the panel only (no draft, cloud or clip sink).
+      testCapture: (on, onFinal) => pageMic().enrolCapture(on, onFinal, "", true),
       log: (ev) => voice().log(ev),
     });
-  /** The menu (a double tap on the mark), open or minimized. */
+  /** The existing menu; grip gestures anchor it to the grip in viewport coordinates. */
   const menuEl = menu && (
     <div
       role="menu"
       data-testid="debug-menu"
-      style={{ background: INPUT_BG }}
-      className="pointer-events-auto absolute bottom-full start-0 mb-1 flex max-h-[60vh] min-w-48 flex-col overflow-y-auto rounded-lg border border-current/25 py-1 text-xs backdrop-blur"
+      style={{ background: INPUT_BG, ...(gripMenuAt ? {position:"fixed",...gripMenuAt,minWidth:0,bottom:"auto",right:"auto",marginBottom:0,zIndex:"calc(var(--lk-z-chat,80) + 2)"} : {}) }}
+      className="pointer-events-auto absolute bottom-full start-0 mb-1 flex max-h-[60vh] min-w-48 flex-col overflow-y-auto overscroll-contain touch-pan-y rounded-lg border border-current/25 py-1 text-xs backdrop-blur"
     >
       <span data-testid="debug-menu-status" className="px-3 py-1 text-gray-500" aria-live="polite">
         {status}
@@ -2275,32 +4312,65 @@ export function DebugChat({
         aria-disabled={vs.mic}
         title={
           vs.mic
-            ? "The mic is on: replies are always read aloud (your setting is back when it stops)"
-            : "Replies are read aloud while you're typing here (the input has focus)"
+            ? ux.speakMicTitle
+            : speak && vs.touch
+              ? ux.speakTouchTitle
+              : speak && vs.voiced
+                ? ux.speakVoicedTitle
+                : ux.speakTypingTitle
         }
         onClick={() => !vs.mic && toggleSpeak()}
         className={`flex items-center gap-2 px-3 py-1.5 text-start ${vs.mic ? "opacity-70" : ""}`}
       >
         <Icon name="speakerHigh" weight={speak || vs.mic ? "fill" : "regular"} />
-        {vs.mic ? "Replies read aloud (mic on)" : speak ? "Replies read aloud" : "Replies silent"}
+        {vs.mic
+          ? ux.speakMicOn
+          : speak && vs.touch
+            ? strings?.readAloud
+              ? t.readAloud
+              : ui.readAloud
+            : speak && vs.voiced
+              ? ux.speakMicUsed
+              : speak
+                ? strings?.readAloudTyping
+                  ? t.readAloudTyping
+                  : ui.readAloudTyping
+                : ux.speakSilent}
       </button>
-      {/* Echo cancellation, an A/B (aec.ts lk:voice-aec): an open mic reopens with it at once. */}
+      {/* The voice cues (cues.ts): each its own switch, synced with the account. */}
       <button
         type="button"
         role="menuitemcheckbox"
-        data-testid="debug-menu-aec"
-        aria-checked={aec}
-        title={ui.aecHint}
+        data-testid="debug-menu-cue-send"
+        aria-checked={cueSend}
         onClick={() => {
-          setAecState(!aec);
-          void applyAec(!aec);
+          setCueSend(!cueSend);
+          setCue(CUE_SEND_KEY, !cueSend);
+          notePrefWrite();
         }}
         className="flex items-center gap-2 px-3 py-1.5 text-start"
       >
         <span aria-hidden className="w-[1em] text-center">
-          {aec ? "◉" : "○"}
+          {cueSend ? "◉" : "○"}
         </span>
-        {ui.aec}
+        {strings?.cueSend ? t.cueSend : ui.cueSend}
+      </button>
+      <button
+        type="button"
+        role="menuitemcheckbox"
+        data-testid="debug-menu-cue-speech"
+        aria-checked={cueSpeech}
+        onClick={() => {
+          setCueSpeech(!cueSpeech);
+          setCue(CUE_SPEECH_KEY, !cueSpeech);
+          notePrefWrite();
+        }}
+        className="flex items-center gap-2 px-3 py-1.5 text-start"
+      >
+        <span aria-hidden className="w-[1em] text-center">
+          {cueSpeech ? "◉" : "○"}
+        </span>
+        {strings?.cueSpeech ? t.cueSpeech : ui.cueSpeech}
       </button>
       {/* Compact mode (compact-view.ts): this device only (lk:pref:chat-view). */}
       <button
@@ -2316,14 +4386,29 @@ export function DebugChat({
         </span>
         {strings?.compactIdle ? t.compactIdle : ui.compactIdle}
       </button>
+      {/* Full screen without a drag (the keyboard's and a screen reader's way
+          in; a drop on the bottom edge is the other, full-screen.ts). */}
+      {fullAllowed && !tucked && (
+        <FullScreenMenuItem
+          on={full}
+          cue={fullCue}
+          label={t.fullScreen}
+          onWord={ux.menuSwitchOn}
+          offWord={ux.menuSwitchOff}
+          onToggle={() => {
+            setMenu(false);
+            setFull(!full, true);
+          }}
+        />
+      )}
       {/* Reading speed, per device: from the next sentence on. */}
       <div
         role="radiogroup"
-        aria-label="Reading speed"
+        aria-label={ux.readingSpeed}
         data-testid="debug-menu-rate"
         className="flex items-center gap-1 px-3 py-1"
       >
-        <span className="me-1 text-gray-500">Speed</span>
+        <span className="me-1 text-gray-500">{ux.speed}</span>
         {SPEECH_RATES.map((r) => (
           <button
             key={r}
@@ -2341,6 +4426,45 @@ export function DebugChat({
           </button>
         ))}
       </div>
+      {/* The wake word (MicButton setWakeWord, lk:agent-wake): off = the mic never goes passive. */}
+      <button
+        type="button"
+        role="menuitemcheckbox"
+        data-testid="debug-menu-wake"
+        aria-checked={wakeWord}
+        title={ui.wakeWordHint}
+        onClick={() => {
+          setWakeWord(!wakeWord);
+          setWakeWordState(!wakeWord);
+        }}
+        className="flex items-center gap-2 px-3 py-1.5 text-start"
+      >
+        <span aria-hidden className="w-[1em] text-center">
+          {wakeWord ? "◉" : "○"}
+        </span>
+        {ui.wakeWord}
+      </button>
+      {/* Echo cancellation (aec.ts lk:voice-aec): a real setting, in the main menu, not the Dev group
+          (owner, 2026-11-14: he could not find it). An open mic reopens with it at once. */}
+      <button
+        type="button"
+        role="menuitemcheckbox"
+        data-testid="debug-menu-aec"
+        aria-checked={aec}
+        title={ui.aecHint}
+        onClick={() => {
+          setAecState(!aec);
+          void applyAec(!aec);
+        }}
+        className="flex items-center gap-2 px-3 py-1.5 text-start"
+      >
+        <span aria-hidden className="w-[1em] text-center">
+          {aec ? "◉" : "○"}
+        </span>
+        {ui.aec}
+      </button>
+      {/* Dev (DevMenuGroup.tsx): internal diagnostics, on the owner's pages only, collapsed. */}
+      <DevMenuGroup owner={owner} label={t.devGroup}>
       {/* The last voice line's path to its reply (latency.ts), when there is one or the mic is on. */}
       {(lastLatency || vs.mic) && (
         <div data-testid="debug-menu-latency" className="px-3 py-1 text-gray-500">
@@ -2392,6 +4516,7 @@ export function DebugChat({
           </div>
         </div>
       )}
+      </DevMenuGroup>
       {vs.queued > 0 && (
         <button
           type="button"
@@ -2404,7 +4529,8 @@ export function DebugChat({
           className="flex items-center gap-2 px-3 py-1.5 text-start"
         >
           <span aria-hidden className="inline-block size-2.5 rounded-sm bg-current" />
-          Stop reading{vs.queued > 1 ? ` (${vs.queued} sentences left)` : ""}
+          {ux.stopReading}
+          {vs.queued > 1 ? ` (${ux.sentencesLeft.replace("{n}", String(vs.queued))})` : ""}
         </button>
       )}
       {treeSource && (
@@ -2424,7 +4550,7 @@ export function DebugChat({
         </button>
       )}
       {/* The voiceprint (voiceprint.ts): owner pages with a local STT; enrolling and deleting are taps in its panel. */}
-      {!friend && localSttFrom(read(LOCAL_STT_KEY)) && (
+      {sttRoute.urls && (
         <button
           type="button"
           role="menuitem"
@@ -2482,18 +4608,23 @@ export function DebugChat({
         data-testid="debug-menu-minimize"
         onClick={() => {
           setMenu(false);
-          toggle(false);
+          foldBy({ type: open ? "minimize" : "restore" });
         }}
         className="flex items-center gap-2 px-3 py-1.5 text-start"
       >
-        <span className="w-[1em] text-center">–</span>
-        Minimize
+        <span className="w-[1em] text-center">{open ? "–" : "+"}</span>
+        {open ? ux.minimize : ui.restoreChat}
       </button>
       {/* Every open page of this chat; ending this one asks twice. */}
       {pages.map((pg) => {
         const self = pg.id === selfPage;
         const key = `page:${pg.id}`;
-        const { path, device } = pageParts(pg.label);
+        const parts = pageParts(pg.label);
+        const path = parts.path;
+        // A developer sees the full path and the device; anyone else the page's
+        // first segment only (owner, 2026-11-11 01:31 JST).
+        const device = owner ? parts.device : "";
+        const shown = owner ? path : shortPage(path);
         return (
           <div
             key={pg.id || pg.label}
@@ -2505,14 +4636,14 @@ export function DebugChat({
             <button
               type="button"
               data-testid="debug-menu-page-open"
-              title={pg.label}
+              title={owner ? pg.label : undefined}
               onClick={() => {
                 setMenu(false);
                 if (!self) onOpenPage?.(path);
               }}
               className="flex min-w-0 flex-1 items-baseline gap-1.5 text-start"
             >
-              <span className="truncate text-gray-700 dark:text-gray-200">{path}</span>
+              <span className="truncate text-gray-700 dark:text-gray-200">{shown}</span>
               <span className="shrink-0 fs-10">
                 {[device, self ? "this page" : ""].filter(Boolean).join(" · ")}
               </span>
@@ -2535,8 +4666,9 @@ export function DebugChat({
           </div>
         );
       })}
+      {/* Pairings (eval sessions): a developer's menu only. */}
       {sessions
-        .filter((x) => x.scope !== "chat")
+        .filter((x) => owner && x.scope !== "chat")
         .map((x) => (
           <div
             key={x.pair}
@@ -2545,7 +4677,7 @@ export function DebugChat({
             className="flex items-center gap-2 px-3 py-1 text-gray-500"
           >
             <span className="min-w-0 flex-1 truncate">
-              {friend ? "preview" : "eval"}: {x.label} · {x.code}
+              {friend ? "preview" : "eval"}: {x.label} · {x.persistent ? evalTrustStrings().remember : x.code}
               {reachNote(x)}
             </span>
             {addable(x) && (
@@ -2570,7 +4702,7 @@ export function DebugChat({
         ))}
       {/* Ending the chat grant ends the chat itself: apart, in red, two taps. */}
       {sessions
-        .filter((x) => x.scope === "chat" && addable(x))
+        .filter((x) => owner && x.scope === "chat" && addable(x))
         .map((x) => (
           <button
             key={`add-${x.pair}`}
@@ -2595,14 +4727,43 @@ export function DebugChat({
   const [readP, readDispatch] = useReducer(readStep, undefined, () =>
     initialRead(uiStore.getState().spoken),
   );
+  /**
+   * The speaking sentence's sweep (read-sweep.ts): when it started, how long
+   * it should take (voice.ts onTiming; an older session copy has none: the
+   * static highlight), held while the reading waits.
+   */
+  const [sweep, sweepDispatch] = useReducer(sweepStep, undefined, initialSweep);
   useEffect(() => {
-    const v = voice() as ReturnType<typeof voice> & { onStart?: (f: () => void) => () => void };
+    const v = voice() as ReturnType<typeof voice> & {
+      onStart?: (f: () => void) => () => void;
+      onTiming?: (f: (t: ReadTiming) => void) => () => void;
+      onDrop?: (f: (ids: string[]) => void) => () => void;
+      onInterject?: (f: (j: { id: string; n: number; at: number }) => void) => () => void;
+    };
     readDispatch({ type: "queued", n: v.state().queued });
-    const off1 = v.subscribe((s) => readDispatch({ type: "queued", n: s.queued }));
-    const off2 = v.onStart?.(() => readDispatch({ type: "start" }));
+    const off1 = v.subscribe((s) => {
+      readDispatch({ type: "queued", n: s.queued });
+      sweepDispatch({ type: s.paused ? "pause" : "resume", at: Date.now() });
+    });
+    const off2 = v.onStart?.(() => {
+      readDispatch({ type: "start" });
+      sweepDispatch({ type: "start", at: Date.now() });
+    });
+    const off5 = v.onTiming?.((t) => sweepDispatch({ type: "timing", at: Date.now(), ...t }));
+    // say --supersede / --interject (voice.ts): lines cut, or put in ahead of the rest.
+    const off3 = v.onDrop?.((ids) => {
+      for (const id of ids) readDispatch({ type: "drop", id });
+    });
+    const off4 = v.onInterject?.((j) => {
+      claimed.current.add(j.id);
+      readDispatch({ type: "insert", ...j });
+    });
     return () => {
       off1();
       off2?.();
+      off3?.();
+      off4?.();
+      off5?.();
     };
   }, []);
   /** Agent lines there before this widget came up: history, never claimed. */
@@ -2613,8 +4774,11 @@ export function DebugChat({
     let left = readP.unmatched;
     if (!left) return;
     for (const m of messages) {
-      if (m.from !== "agent" || historyIds.current!.has(m.id) || claimed.current.has(m.id)) continue;
-      const n = sentenceCount(m.text);
+      // His own line read back in his cloned voice (polish-readback.ts) is in the queue too.
+      const back = m.from === "owner" ? readbackOf(m.id) : undefined;
+      if (claimed.current.has(m.id)) continue;
+      if (!back && (m.from !== "agent" || historyIds.current!.has(m.id))) continue;
+      const n = sentenceCount(back ?? spokenOf(m, { embedded }));
       if (!n || n > left) continue;
       claimed.current.add(m.id);
       readDispatch({ type: "enqueue", id: m.id, n });
@@ -2638,7 +4802,13 @@ export function DebugChat({
     for (const e of readP.queue) if (!queuedAt.current.has(e.id)) queuedAt.current.set(e.id, Date.now());
     // The page going away stops the voice (the queue empties): keep what was
     // left from before, so the next page can read on.
-    if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+    // (A computer reads on in the background: its queue is kept as it goes.)
+    if (
+      typeof document !== "undefined" &&
+      document.visibilityState !== "visible" &&
+      hideStops(isDesktop())
+    )
+      return;
     // Nothing read on this page yet: what an earlier page kept stays (for the
     // chip, or for a copy of this widget mounted next, e.g. after a hot swap).
     if (!readP.queue.length && !queueSeen.current) return;
@@ -2650,7 +4820,21 @@ export function DebugChat({
   );
   const resumeItems = resumeLeft
     .map((r) => ({ r, m: messages.find((x) => x.id === r.id && x.from === "agent") }))
-    .filter((x): x is { r: ReadingLeft; m: ChatMessage } => !!x.m);
+    // A withdrawn ask card is never read on (speak-rules.ts).
+    .filter((x): x is { r: ReadingLeft; m: ChatMessage } => !!x.m && !isWithdrawn(x.m));
+  // An ask withdrawn while it is being read (or waits in the queue): its
+  // sentences are dropped, the other lines read on (an older session without
+  // `drop` stops the reading instead).
+  useEffect(() => {
+    for (const m of messages) {
+      if (!isWithdrawn(m) || !readP.queue.some((e) => e.id === m.id)) continue;
+      const v = voice() as ReturnType<typeof voice> & { drop?: (id: string) => boolean };
+      if (!v.drop) return v.stop();
+      readDispatch({ type: "drop", id: m.id });
+      // Not in the session's queue after all (untagged): stop rather than read it.
+      if (!v.drop(m.id)) return v.stop();
+    }
+  }, [messages, readP.queue]);
   /** Hand the unread rest of those replies back to the voice, as one queued reply each. */
   const resumeNow = () => {
     const v = voice();
@@ -2665,11 +4849,13 @@ export function DebugChat({
       el.focus({ preventScroll: true });
     }
     for (const { r, m } of resumeItems) {
-      const ranges = sentenceRanges(m.text);
+      const said = spokenOf(m, { embedded });
+      const ranges = sentenceRanges(said);
       const start = ranges[r.from]?.start;
       if (start === undefined) continue;
       claimed.current.add(m.id);
-      if (v.reply(m.text.slice(start)))
+      // The line as meta: its sentences carry its id (a withdrawn ask is dropped by it).
+      if (v.reply(said.slice(start), m))
         readDispatch({ type: "enqueue", id: m.id, n: ranges.length - r.from, from: r.from });
     }
     if (focusHack && el) {
@@ -2691,27 +4877,88 @@ export function DebugChat({
         ?.hasBeenActive === true;
     if (voice().state().mic || activated) resumeNow();
   }, [resumeItems.length]);
-  /** An agent line in its sentences, each coloured by how far the reading got. */
+  /**
+   * A line's text in full: markdown by its tier (rich-text.ts), and a line
+   * read aloud (an agent's, or his own read back: showsReading) in its
+   * sentences, each coloured by how far the reading got.
+   */
   const readText = (m: ChatMessage, text: ReactNode) => {
-    if (m.from !== "agent" || typeof text !== "string") return text;
-    return sentenceRanges(text).map((r, idx) => {
-      const st = sentenceState(readP, m.id, idx);
-      return (
-        <span
-          key={r.start}
-          data-read={st}
-          style={st === "spoken" ? SPOKEN_STYLE : st === "speaking" ? SPEAKING_STYLE : undefined}
-        >
-          {text.slice(r.start, r.end)}
-        </span>
-      );
-    });
+    if (typeof text !== "string") return text;
+    const rich = richOf(text, lineTier(m, { embedded }));
+    // An agent line, or his own read back in his cloned voice: in its sentences.
+    if (!showsReading(m, readbackOf)) return <RichBody rich={rich} onOpenPage={onOpenPage} />;
+    return (
+      <RichBody
+        rich={rich}
+        onOpenPage={onOpenPage}
+        read={{
+          ranges: sentenceRanges(rich.spoken),
+          wrap: (idx, key, children) => {
+            const st = sentenceState(readP, m.id, idx);
+            // Speaking, its length known: swept left to right over it (read-sweep.ts).
+            const swept = st === "speaking" ? sweepStyle(sweep) : null;
+            if (swept)
+              return (
+                <span
+                  key={`${key}:${sweep.v}`}
+                  data-read={st}
+                  {...{ [SWEEP_ATTR]: "" }}
+                  style={swept}
+                >
+                  {children}
+                </span>
+              );
+            return (
+              <span
+                key={key}
+                data-read={st}
+                style={
+                  st === "spoken" ? SPOKEN_STYLE : st === "speaking" ? SPEAKING_STYLE : undefined
+                }
+              >
+                {children}
+              </span>
+            );
+          },
+        }}
+      />
+    );
   };
+  /**
+   * A line in the one-line views: its words with their links, no blocks. A
+   * function declaration, hoisted: the folded pill's floating lines (floatLine,
+   * above) render with it before this point, and as a `const` that threw
+   * "Cannot access 'lineText' before initialization" and took the chat down
+   * as soon as a line floated (debug-chat-fold-qa, debug-chat-bar-qa).
+   */
+  function appCards(m: ChatMessage, text: string) {
+    return miniApps && !embedded ? <MiniAppCards text={text} apps={m.apps}
+      origin={typeof window === "undefined" ? undefined : window.location.origin}
+      scope={draftScope} portalRoot={portalRoot} sizing={miniApps.sizing} renderHost={miniApps.renderHost}
+      labels={{open:ux.linkOpen,close:ux.linkClose,fullscreen:t.fullScreen,exitFullscreen:t.fullScreenExit,
+        resize:ux.miniAppResize,loading:ux.miniAppLoading,unavailable:ux.miniAppUnavailable}} /> : null;
+  }
+  function lineText(m: ChatMessage, text: ReactNode) {
+    return typeof text === "string" ? (
+      <RichLine rich={richOf(text, lineTier(m, { embedded }))} onOpenPage={onOpenPage} />
+    ) : (
+      text
+    );
+  }
   /** Who said each line, and where a run of one sender's lines starts (avatar-rules.ts). */
   const whos = messages.map((m) =>
-    lineAvatar(m, { friend, viewer, agentAvatar, avatarFor, agentName: t.name, you: t.you }),
+    lineAvatar(m, {
+      friend,
+      viewer,
+      agentAvatar,
+      avatarFor,
+      agentName: t.name,
+      you: t.you,
+      ...laneOpts,
+    }),
   );
-  const starts = runStarts(
+  const starts = passageStarts(
+    messages,
     messages.map((m, i) => ({
       seed: `${whos[i]!.seed}|${whos[i]!.mine ? "me" : ""}`,
       node: lineNode(m)?.node,
@@ -2725,9 +4972,16 @@ export function DebugChat({
    * the whole chat back.
    */
   const compactRow = (m: ChatMessage, line: boolean) => {
-    const who = lineAvatar(m, { friend, viewer, agentAvatar, avatarFor, agentName: t.name, you: t.you });
+    const who = lineAvatar(m, {
+      friend,
+      viewer,
+      agentAvatar,
+      avatarFor,
+      agentName: t.name,
+      you: t.you,
+      ...laneOpts,
+    });
     const p = polish(m);
-    const showAll = strings?.compactShowAll ? t.compactShowAll : ui.compactShowAll;
     const asLine = line && !m.ask;
     return (
       <div
@@ -2735,45 +4989,48 @@ export function DebugChat({
         data-testid={asLine ? "debug-chat-compact-line" : "debug-chat-compact-ask"}
         data-msg={m.id}
         data-from={m.from}
-        {...(asLine
-          ? {
-              role: "button",
-              tabIndex: 0,
-              title: showAll,
-              "aria-controls": "debug-chat-column",
-              "aria-expanded": false,
-              onClick: (e: React.MouseEvent) => {
-                // Its polish mark is its own button (shows the raw STT text).
-                if ((e.target as HTMLElement).closest("button")) return;
-                peek();
-              },
-              onKeyDown: (e: React.KeyboardEvent) => {
-                if (e.key !== "Enter" && e.key !== " ") return;
-                e.preventDefault();
-                peek();
-              },
-            }
-          : {})}
+        {...details.forMessage(m, who.name)}
         // A 40px tap target over the page; the text keeps the box's halo.
         className={`pointer-events-auto flex min-h-10 items-start gap-1.5 py-1 leading-snug ${asLine ? "cursor-pointer" : ""}`}
       >
-        <Avatar
-          src={who.src}
-          name={who.name}
-          initialFrom={who.initialFrom}
-          seed={who.seed}
-          size={AVATAR_PX}
-          hidden
-        />
-        <p
-          className={`m-0 min-w-0 flex-1 break-words pt-px ${asLine ? "line-clamp-2" : "whitespace-pre-wrap"}`}
+        <span
+          className={`relative inline-flex shrink-0 rounded-full ${who.unsure ? "opacity-60" : ""}`}
+          data-unsure={who.unsure ? "1" : undefined}
+          {...laneFlash(m)}
+        >
+          <Avatar
+            src={who.src}
+            name={who.name}
+            initialFrom={who.initialFrom}
+            seed={who.seed}
+            size={AVATAR_PX}
+            hidden
+          />
+          {who.unsure && (
+            <span
+              aria-hidden
+              className="absolute -right-1 -bottom-1 rounded-full bg-[oklch(0.5_0.18_25)] px-1 text-[9px] leading-3 text-[oklch(0.99_0_0)]"
+            >
+              ?
+            </span>
+          )}
+        </span>
+        <div
+          className={`m-0 min-w-0 flex-1 break-words pt-px ${LINE_SELECTABLE} ${asLine && !m.attachments?.length ? "line-clamp-3" : "whitespace-pre-wrap"}`}
+          {...shimmerOf(m)}
         >
           <span className="sr-only">{who.name}: </span>
-          {m.ask
+          <LineTag m={m} name={who.name} partnerName={partnerName} inline />
+          {voiceMark(m, who.name)}
+          {m.context && m.from !== "agent" && <QuoteBlock t={t} ctx={m.context} />}
+          {m.attachments?.length && m.from !== "agent" ? <SentFiles refs={m.attachments} files={files} /> : null}
+          {m.context?.selection === p.text && !m.attachments?.length ? null : m.ask
             ? m.ask.questions.length === 1
-              ? m.ask.questions[0]!.question
+              ? lineText(m, m.ask.questions[0]!.question)
               : ""
-            : readText(m, p.text)}
+            : asLine
+              ? lineText(m, p.text)
+              : readText(m, p.text)}
           {m.ask && (
             <AskCard
               ask={m.ask}
@@ -2783,8 +5040,14 @@ export function DebugChat({
             />
           )}
           {p.mark}
-          {asLine && <span className="sr-only"> · {showAll}</span>}
-        </p>
+          {addressedOf.has(m.id) && (
+            <AddressedMarks
+              lanes={addressedOf.get(m.id)!}
+              label={ux.addressed}
+              pulse={flashOn.has(`line:${m.id}`)}
+            />
+          )}
+        </div>
       </div>
     );
   };
@@ -2797,18 +5060,123 @@ export function DebugChat({
         className="pointer-events-none flex flex-col px-0 pt-1"
       >
         {asks.map((m) => compactRow(m, false))}
-        {last ? compactRow(last, true) : <p className="m-0 py-1 text-gray-500">{t.hint}</p>}
+        {last
+          ? compactRow(last, true)
+          : !liveRows.length && !pendingFiles.length && !attached && <p className="m-0 py-1 text-gray-500">{t.hint}</p>}
+        {liveRows.map((r) => liveLine(r, "compact"))}
+        {pendingLine("compact")}
       </div>
     );
   })();
+  /**
+   * Tucked (fold.ts): one big handle on the edge, and the newest line that
+   * arrived since peeking beside it for its dwell, a dot while any is
+   * unread. Its touch area starts TOUCH_INSET in from the edge, clear of
+   * Android's Back swipe: a tap, or a press-and-drag starting on it, brings
+   * the pill back (the drag carrying it along). Out of the box's transform.
+   */
+  const tuckEl = tucked && handleAt !== null && (() => {
+    const size = HANDLE_SIZE[HANDLE_SHAPE];
+    const touch = handleTouch(HANDLE_SHAPE);
+    const fromEdge = (px: number) => `calc(env(safe-area-inset-${edge}) + ${px}px)`;
+    const r = size.r;
+    const radius =
+      HANDLE_SHAPE === "square" ? r : edge === "right" ? `${r} 0 0 ${r}` : `0 ${r} ${r} 0`;
+    const peek = floats.at(-1);
+    return (
+      <>
+        <button
+          type="button"
+          data-testid="debug-chat-handle"
+          data-chat-restore
+          data-shape={HANDLE_SHAPE}
+          data-edge={edge}
+          aria-label={withNew(ui.untuckChat, unread)}
+          title={ui.untuckChat}
+          onPointerDown={pressHandle}
+          onClick={() => {
+            if (handleDragged.current) return void (handleDragged.current = false);
+            foldBy({ type: "handle" });
+          }}
+          // Right-click: bring the chat back with its menu open (settings from the handle).
+          onContextMenu={(e) => {
+            e.preventDefault();
+            foldBy({ type: "handle" });
+            setMenu(true);
+          }}
+          style={{
+            top: handleAt,
+            [edge]: fromEdge(touch.inset),
+            width: touch.width,
+            height: size.h,
+            touchAction: "none",
+          }}
+          className="pointer-events-auto fixed z-[var(--lk-z-chat,80)] cursor-pointer text-gray-600 dark:text-gray-300"
+        >
+          {/* The shape, out to the edge; only the touch area above takes the press. */}
+          <span
+            aria-hidden
+            data-testid="debug-chat-handle-shape"
+            style={{
+              [edge]: size.gap - touch.inset,
+              width: size.w,
+              height: size.h,
+              borderRadius: radius,
+              background: INPUT_BG,
+              ...(HANDLE_SHAPE === "half" ? { [edge === "right" ? "borderRight" : "borderLeft"]: "none" } : {}),
+            }}
+            className="pointer-events-none absolute top-0 flex items-center justify-center border border-current/25 backdrop-blur-md backdrop-saturate-150"
+          >
+            <LiagentMark size={26} />
+            {unread > 0 && (
+              <span
+                data-testid="debug-chat-handle-dot"
+                className="absolute top-2.5 size-3.5 rounded-full"
+                style={{ background: "oklch(0.6 0.2 22)", [edge === "right" ? "left" : "right"]: 6 }}
+              />
+            )}
+          </span>
+        </button>
+        {peek && (
+          // Text on the page with its halo, as the floating lines are: no box.
+          <ol
+            data-testid="debug-chat-peek"
+            aria-live="polite"
+            onClick={() => foldBy({ type: "handle" })}
+            style={{
+              top: handleAt + size.h / 2,
+              [edge]: fromEdge(size.gap + size.w + 8),
+              textAlign: edge,
+            }}
+            className="pointer-events-none fixed z-[var(--lk-z-chat,80)] flex w-max max-w-[min(20rem,calc(100vw-6rem))] -translate-y-1/2 cursor-pointer flex-col lk-halo lk-fs-chat text-xs text-gray-800 dark:text-gray-100"
+          >
+            {floatLine(peek, undefined)}
+          </ol>
+        )}
+      </>
+    );
+  })();
+  /** The + menu or its file picker is up: in use, as the focused input is. */
+  const plusMenu = attachMenu || picking;
   const typingGlassShown = showTypingGlass({
-    typing,
+    typing: typingNow,
+    plusMenu,
     open,
-    fullLog: fullLog !== "off",
+    // Full screen: the glass is the whole chat area, which is the screen.
+    fullLog: fullLog !== "off" || full,
   });
+  /** The progress bar (EtaBar) shows over the input. */
+  const etaShown = !tree && etaBar && etaList.length > 0;
+  /** The connection chip: a developer's page, the chat open, not over the tree. */
+  const linkShown = !tree && !notice && owner && !!link;
+  /**
+   * The bar and the progress bar as one glass strip (owner, 2026-11-10); not
+   * while the typing glass is the frame, nor full screen (the screen is the glass).
+   */
+  const strip = open && etaShown && !full && !typingGlassShown;
   const typingGlassLookNow = (() => {
     const has = (prop: string, v: string) => typeof CSS !== "undefined" && CSS.supports(prop, v);
-    return typingGlassLook({
+    const look = typingGlassLook({
       blur:
         has("backdrop-filter", "blur(1px)") || has("-webkit-backdrop-filter", "blur(1px)"),
       reduce:
@@ -2816,26 +5184,104 @@ export function DebugChat({
         matchMedia("(prefers-reduced-transparency: reduce)").matches,
       lightDark: has("color", "light-dark(#000, #fff)"),
     });
+    if (fullLog === "off" && !full) return look;
+    // The full-screen log (and full screen): the same glass, with the sheet's stronger tint and
+    // blur (log-surface.ts SHEET_SCRIM, contrast-checked for a tall list).
+    const sheet = sheetLook();
+    // Full screen: the chat is all there is to read, so the scrim is near-opaque
+    // (legible even where the blur is not drawn), still frosted over the page.
+    if (full && !sheet.solid)
+      return {
+        ...look,
+        background: has("color", "light-dark(#000, #fff)")
+          ? sheetScrim(true)
+          : "color-mix(in oklch, var(--background) 92%, transparent)",
+        filter: SHEET_FILTER,
+      };
+    return { ...look, background: sheet.background, filter: sheet.solid ? "none" : SHEET_FILTER };
   })();
   return (
+    <>
+    {details.popup}
     <section
       ref={root}
       data-debug-chat
       // Minimized keeps its old test id: the bar alone, plus floating lines.
       data-testid={open ? "debug-chat" : "debug-chat-minimized"}
       data-minimized={!open || undefined}
+      data-cached={cached || undefined}
+      data-fold={fold}
+      data-edge={edge}
+      // Tucked: slid past its edge, out of reach (the handle stands in for it).
+      inert={tucked}
+      aria-hidden={tucked || undefined}
       aria-label={t.chatWith}
+      // Full screen (full-screen.ts): the open chat fills the app.
+      data-fullscreen={full || undefined}
       onPointerDown={unlockSpeech}
       onKeyDown={unlockSpeech}
+      // Files dropped anywhere on the chat are attached (files.ts).
+      onDragOver={(e) => {
+        if (!filesRef.current || !open || notice || !dragHasFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+      }}
+      onDrop={(e) => {
+        setDragging(false);
+        if (!filesRef.current || !open || notice) return;
+        const got = filesFrom(e.dataTransfer);
+        if (!got.length) return;
+        e.preventDefault();
+        pending.add(got);
+      }}
+      onTransitionEnd={(e) => {
+        if (e.target === e.currentTarget && e.propertyName === "transform") endSlide();
+      }}
       // A live mic counts as focus: the box goes opaque as it does while typing.
-      style={offset}
-      className={`fixed right-[calc(0.5rem+env(safe-area-inset-right))] bottom-[calc(0.5rem+env(safe-area-inset-bottom)+var(--lk-bottom-reserve,0px))] z-40 flex w-[min(20rem,calc(100vw-1rem))] flex-col rounded-xl transition-opacity ${micActive ? "opacity-100" : "opacity-60 focus-within:opacity-100 active:opacity-100"} pointer-events-none lk-halo lk-fs-chat text-xs text-gray-800 dark:text-gray-100`}
+      style={{
+        transform: tucked
+          ? `${offset.transform} translateX(${mirrorRow ? "-" : ""}100vw)`
+          : offset.transform,
+        // Only the slide into or out of the edge animates: a drag follows the finger.
+        transition: sliding && !holding ? "opacity 150ms, transform 220ms ease-out" : undefined,
+        // Full screen: the visible area, edge to edge (the panel's place is kept).
+        ...(full ? (sidebar ? FULL_SIDEBAR_STYLE : FULL_SCREEN_STYLE) : {}),
+      }}
+      className={`fixed right-[calc(0.5rem+env(safe-area-inset-right))] bottom-[calc(0.5rem+env(safe-area-inset-bottom)+var(--lk-bottom-reserve,0px))] z-[var(--lk-z-chat,80)] flex w-[min(20rem,calc(100vw-1rem))] flex-col rounded-xl transition-opacity ${panelOpaque({ typing: typingNow, plusMenu, micActive, fullLog: fullLog !== "off" || full }) ? "opacity-100" : "opacity-60 focus-within:opacity-100 active:opacity-100"} ${full ? "pointer-events-auto" : "pointer-events-none"} lk-halo lk-fs-chat text-xs text-gray-800 dark:text-gray-100`}
     >
+      {asSidebar && (
+        <DockResize
+          box={() => root.current}
+          label={t.dockResize}
+          preview={(width) => {
+            dockPreview.current = width;
+            liftRef.current();
+          }}
+          commit={(width) => {
+            dockSaved.current = width;
+            chatDock().setState({ width });
+            liftRef.current();
+          }}
+        />
+      )}
       {/* The recording badge, top of the screen, out of the box's transform. */}
       {!friend &&
         !embedded &&
         typeof document !== "undefined" &&
         createPortal(<ClipsBadge strings={t} />, portalRoot ?? document.body)}
+      {/* The full-screen Gantt, out of the box's transform. */}
+      {etaBar &&
+        ganttOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <GanttFull
+            tasks={etaList}
+            now={etaNow}
+            strings={t}
+            onClose={() => setGanttOpen(false)}
+          />,
+          portalRoot ?? document.body,
+        )}
       {/* The typing glass (typing-glass.ts): while the input has the focus,
           the box's own area frosts; the page around it stays sharp. Behind
           the box's content (-z-10 in its stacking context), a little past its
@@ -2845,34 +5291,58 @@ export function DebugChat({
         aria-hidden
         data-testid="debug-chat-typing-glass"
         data-shown={typingGlassShown || undefined}
+        data-full={fullLog === "off" ? undefined : fullLog}
         style={{
           background: typingGlassLookNow.background,
           backdropFilter: typingGlassLookNow.filter,
           WebkitBackdropFilter: typingGlassLookNow.filter,
           boxShadow: typingGlassLookNow.edge,
+          // The full-screen log in its own box (out of the flow): the glass
+          // follows it, the log's box and its few px of edge, never the screen.
+          ...(fullLog !== "off" && fullRef.current.box ? glassAroundLog(fullRef.current.box) : {}),
+          // Full screen: the chat area is the screen, so the glass is too.
+          ...(full ? { inset: 0, borderRadius: 0, boxShadow: "none" } : {}),
           ...typingGlassMotion(typingGlassShown, reducedMotion()),
         }}
         className="pointer-events-none absolute -inset-1.5 -z-10 rounded-[1.5rem]"
       />
-      {fullLog !== "off" &&
-        typeof document !== "undefined" &&
-        createPortal(
-          // The full-screen log's glass sheet: over the page, under the chat.
-          // Out of the box, whose transform would trap a fixed child. It
-          // overhangs the viewport by 3rem, so the blur does not thin out
-          // toward the screen edges (it samples past its own box).
-          <div
+      {/* The way out of full screen (owner, 2026-11-09 18:25 JST: no button to
+          enter it, a drag to the bottom edge does; "an exit button is still
+          needed"): ✕ alone (2026-11-11: "字不用打出来"), its words as the
+          label and tooltip, at the top corner under the notch, in the flow so
+          the log starts under it. Escape, Back, the menu and a drag up
+          leave too. Entering without a drag: the menu's Full screen row. */}
+      {open && full && (
+        <div className="pointer-events-none flex shrink-0 items-center justify-between">
+          {/* The site's logo, top left (owner, 2026-11-14: "全屏的时候…左上角显示 logo"). */}
+          <img
+            src="/icon.svg?v=5"
+            alt=""
             aria-hidden
-            data-testid="debug-chat-log-sheet"
-            style={{
-              background: sheetLook().background,
-              backdropFilter: SHEET_FILTER,
-              WebkitBackdropFilter: SHEET_FILTER,
-            }}
-            className={`pointer-events-none fixed -inset-12 z-[39] transition-opacity duration-200 ease-out starting:opacity-0 motion-reduce:transition-none ${fullLog === "leaving" ? "opacity-0" : "opacity-100"}`}
-          />,
-          portalRoot ?? document.body,
-        )}
+            width={28}
+            height={28}
+            data-testid="debug-chat-fullscreen-logo"
+            className="ms-1 size-7 select-none opacity-90"
+          />
+          <button
+            type="button"
+            data-testid="debug-chat-fullscreen-exit"
+            title={t.fullScreenExit}
+            aria-label={t.fullScreenExit}
+            // Keeps the input's focus, so the keyboard and the draft's caret stay
+            // (WebKit moves the focus on the tap's mousedown, not its pointerdown).
+            onPointerDown={(e) => e.preventDefault()}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setFull(false)}
+            style={{ background: INPUT_BG, minHeight: 40, minWidth: 40 }}
+            className="tap-40 pointer-events-auto inline-flex items-center justify-center rounded-full border border-current/25 text-gray-700 backdrop-blur-md dark:text-gray-200"
+          >
+            <span aria-hidden className="text-base leading-none">
+              ✕
+            </span>
+          </button>
+        </div>
+      )}
       {/* Expanded, one or the other in the log's slot: the state tree, or the log. */}
       {open && tree && treePanel(false)}
       {/* The log: the messages, the newest at the bottom. Hidden minimized, and while the tree has its place. */}
@@ -2881,16 +5351,28 @@ export function DebugChat({
         id="debug-chat-column"
         data-testid="debug-chat-column"
         onScroll={onLogScroll}
-        onWheel={() => {
+        onWheel={(e) => {
+          if (!e.ctrlKey && e.deltaY < 0) tail.away();
           userScrollAt.current = Date.now();
           hold(COMPACT_SCROLL_MS);
         }}
-        onTouchMove={() => {
+        onTouchStart={(e) => { touchScrollY.current = e.touches[0]?.clientY ?? null; }}
+        onTouchMove={(e) => {
+          const y = e.touches[0]?.clientY;
+          if (y !== undefined && touchScrollY.current !== null && y > touchScrollY.current) tail.away();
+          touchScrollY.current = y ?? null;
           userScrollAt.current = Date.now();
           hold(COMPACT_SCROLL_MS);
         }}
         // A tap on a line (its polish mark, an ask card) is use too.
-        onPointerDown={() => hold(COMPACT_SCROLL_MS)}
+        onPointerDown={(e) => {
+          if (e.pointerType === "mouse" && e.target === e.currentTarget) tail.away();
+          hold(COMPACT_SCROLL_MS);
+        }}
+        onKeyDownCapture={(e) => {
+          if (["ArrowUp", "PageUp", "Home"].includes(e.key) || (e.key === " " && e.shiftKey)) tail.away();
+        }}
+        onLoadCapture={() => { tail.pin(); }}
         data-fade={fade || undefined}
         data-expanded={typing || undefined}
         hidden={!open || tree || compact}
@@ -2902,58 +5384,87 @@ export function DebugChat({
             return;
           }
           // Shrunk: land on the newest lines again, now that the height settled.
-          if (!typing && !micActive) log.current?.scrollTo({ top: log.current.scrollHeight });
+          // Not when held open: it grew (a jump to an ask), and he is reading there.
+          if (!typingNow && !micActive) tail.pin();
           onLogScroll();
         }}
         data-full={fullLog === "off" ? undefined : fullLog}
         {...fullSurface(
-          logSurface({ expanded: typing || micActive || (compactPref && expanded), fade }),
+          logSurface({
+            expanded: typingNow || micActive || (compactPref && expanded),
+            fade,
+            touch: engaged || full,
+          }),
+          full,
         )}
       >
       <ol
         data-testid="debug-chat-log"
         className="m-0 list-none space-y-0.5 p-0"
       >
-        {messages.length === 0 && (
+        {messages.length === 0 && !liveRows.length && !pendingFiles.length && !attached && (
           <li className="text-gray-500">{t.hint}</li>
         )}
         {/*
           A game-style log, avatar then text, no bubbles. A run of one
           sender's messages (same sender and node, no long pause: runStarts)
           is ONE paragraph: the avatar once, the messages flowing inline one
-          after another, a faint dot between them. Merged at render time
+          after another. Own speech adjoins without separators; other runs
+          keep the faint dots between messages. Merged at render time
           only: every message stays its own span, with its own id, title
           (time), polish mark, waiting tag, so the hub's history, the polish
           edit (one line id), read-aloud and the anchoring are unchanged.
         */}
-        {runsOf(starts).map((run) => {
+        {runsOf(starts).map((run, r, runs) => {
           const i0 = run[0]!;
           const m0 = messages[i0]!;
           const who = whos[i0]!;
+          const ownPassage = isOwnVoice(m0);
           // The state-tree node the run belongs to: a muted subtitle and a left border by its hue.
           const node = lineNode(m0);
+          // Always keep the same side room: toggling the floating arrow or its
+          // count never changes wrapping/height. It adds no minimum row height.
+          const room = r === runs.length - 1 ? jumpRoom() : null;
           return (
             <li
               key={m0.id}
               data-testid="debug-chat-run"
+              data-own-passage={ownPassage || undefined}
               data-from={m0.from}
               data-node={node?.node}
+              data-jump-room={room ? room.end : undefined}
               className="flex items-start gap-1.5 leading-snug"
-              style={
-                node
-                  ? { borderInlineStart: `2px solid ${node.border}`, paddingInlineStart: 4 }
-                  : undefined
-              }
+              style={{
+                ...(node ? { borderInlineStart: `2px solid ${node.border}`, paddingInlineStart: 4 } : {}),
+                ...(room ? { paddingInlineEnd: room.end } : {}),
+              }}
             >
-              <Avatar
-                src={who.src}
-                name={who.name}
-                initialFrom={who.initialFrom}
-                seed={who.seed}
-                size={AVATAR_PX}
-                hidden
-              />
-              <p className="m-0 min-w-0 flex-1 whitespace-pre-wrap break-words pt-px">
+              {(() => {
+                // The lane just called by name: its most recent avatar pulses (addressed.ts).
+                const flash = run.map((i) => laneFlash(messages[i]!)).find(Boolean);
+                const avatar = (
+                  <Avatar
+                    src={who.src}
+                    name={who.name}
+                    initialFrom={who.initialFrom}
+                    seed={who.seed}
+                    size={AVATAR_PX}
+                    hidden
+                  />
+                );
+                return flash ? (
+                  <span
+                    data-testid="debug-chat-lane-flash"
+                    className="inline-flex shrink-0 rounded-full"
+                    {...flash}
+                  >
+                    {avatar}
+                  </span>
+                ) : (
+                  avatar
+                );
+              })()}
+              <div className="m-0 min-w-0 flex-1 whitespace-pre-wrap break-words pt-px">
                 {node && (
                   <span
                     aria-hidden
@@ -2963,24 +5474,67 @@ export function DebugChat({
                     {node.subtitle}
                   </span>
                 )}
+                {/* A lane's name, "name：", once per run, then the text; lines with no lane have none. */}
+                <LineTag m={m0} name={who.name} agentName={t.name} partnerName={partnerName} />
                 {/* Screen readers hear the name once per run, from the sr-only span. */}
                 <span className="sr-only">
                   {who.name}
                   {node ? ` (${node.subtitle})` : ""}:{" "}
                 </span>
+                {ownPassage && (() => {
+                  const firstVoice = run.map((i) => messages[i]!).find(hasVoiceDetails);
+                  return firstVoice ? voiceMark(firstVoice, who.name) : null;
+                })()}
                 {run.map((i, k) => {
                   const m = messages[i]!;
+                  const text = polish(m).text;
+                  const previousText = k > 0 ? polish(messages[run[k - 1]!]!).text : "";
+                  // Keep each message untouched; only add the joiner's natural gap between spans.
+                  const passageSpace = ownPassage && k > 0 &&
+                    typeof text === "string" && typeof previousText === "string" && !/^\s/.test(text) &&
+                    joinText(previousText, text) !== previousText + text.trim() ? " " : "";
+                  const otherVoiceLine = isOtherVoice(m);
+                  const foldedOther = isLineFolded(m, expandedOthers, m.id, foldOthers);
+                  if (foldedOther) {
+                    return (
+                      <span key={m.id}>
+                        {k > 0 && !ownPassage && (
+                          <span aria-hidden className="mx-1 opacity-40">
+                            ·
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          data-testid="debug-chat-line-folded-other"
+                          data-msg={m.id}
+                          onClick={() => toggleExpandOther(m.id)}
+                          className="inline-flex items-center gap-1 cursor-pointer py-0.5 px-1.5 rounded text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300 bg-[oklch(0.5_0_0/0.05)] hover:bg-[oklch(0.5_0_0/0.1)] transition-colors"
+                          title={t.vpOtherVoiceFolded}
+                        >
+                          <span className="font-medium">{t.vpOtherVoiceFolded}</span>
+                        </button>
+                      </span>
+                    );
+                  }
                   return (
                     <span key={m.id}>
-                      {k > 0 && (
+                      {passageSpace}
+                      {k > 0 && !ownPassage && (
                         <span aria-hidden className="mx-1 opacity-40">
                           ·
                         </span>
                       )}
                       {/* The time only on hover (long press on a phone). */}
                       <span
+                        {...details.forMessage(m, who.name)}
                         data-testid="debug-chat-line"
                         data-msg={m.id}
+                        data-read-seq={validReadSeq(m.seq) ? m.seq : undefined}
+                        data-other-voice={otherVoiceLine ? "other" : undefined}
+                        {...(otherVoiceLine ? { onClick: () => {
+                          if (String(window.getSelection?.() ?? "")) return;
+                          toggleExpandOther(m.id);
+                        } } : {})}
                         data-from={m.from}
                         data-node={node?.node}
                         data-run-start={k === 0 || undefined}
@@ -2989,13 +5543,21 @@ export function DebugChat({
                         title={
                           node ? `${when(m.at)} · ${who.name} · ${node.subtitle}` : when(m.at)
                         }
+                        // Selectable; it takes the pointer while the log is engaged (log-engage.ts).
+                        className={LINE_SELECTABLE}
+                        // Just arrived: a soft sweep over its reading time (shimmer.ts).
+                        {...shimmerOf(m)}
                       >
                         {m.context && m.from !== "agent" && <QuoteBlock t={t} ctx={m.context} />}
+                        {m.attachments?.length && m.from !== "agent" ? (
+                          <SentFiles refs={m.attachments} files={files} />
+                        ) : null}
                         {m.ask
                           ? m.ask.questions.length === 1
-                            ? m.ask.questions[0]!.question
+                            ? lineText(m, m.ask.questions[0]!.question)
                             : ""
-                          : readText(m, polish(m).text)}
+                          : (m.context?.selection === text && !m.attachments?.length) ? null : readText(m, text)}
+                        {appCards(m, m.text)}
                         {m.ask && (
                           <AskCard
                             ask={m.ask}
@@ -3005,7 +5567,14 @@ export function DebugChat({
                           />
                         )}
                         {polish(m).mark}
-                        {m.speaker?.decision === "me" && <VoiceMark label={t.vpVerified} />}
+                        {addressedOf.has(m.id) && (
+                          <AddressedMarks
+                            lanes={addressedOf.get(m.id)!}
+                            label={ux.addressed}
+                            pulse={flashOn.has(`line:${m.id}`)}
+                          />
+                        )}
+                        {!ownPassage && voiceMark(m, who.name)}
                         {m.from === "agent" && unheardIds.has(m.id) && (
                           <span
                             data-testid="debug-chat-unheard"
@@ -3014,23 +5583,49 @@ export function DebugChat({
                             {t.notReadHidden}
                           </span>
                         )}
-                        {!agentOnline && m.from !== "agent" && i > lastAgent && (
-                          <span
-                            data-testid="debug-chat-queued"
-                            className="ms-1 fs-10 text-gray-500"
-                            title={t.waitingTitle}
-                          >
-                            {t.waiting}
-                          </span>
-                        )}
+                        {(() => {
+                          // Waiting for the partner: the label on the last pending line only;
+                          // the earlier ones a mark in the same ink, named for screen readers.
+                          const w = waitingMark({ i, from: m.from, agentOnline, lastAgent, lastPending });
+                          if (!w) return null;
+                          return w === "label" ? (
+                            <span
+                              data-testid="debug-chat-queued"
+                              className="ms-1 fs-10"
+                              style={{ color: WAITING_INK }}
+                              title={t.waitingTitle}
+                            >
+                              {t.waiting}
+                            </span>
+                          ) : (
+                            <span
+                              data-testid="debug-chat-queued-mark"
+                              role="img"
+                              aria-label={t.waiting.replace(/^[·\s]+/, "")}
+                              title={`${t.waiting.replace(/^[·\s]+/, "")} — ${t.waitingTitle}`}
+                              className="ms-1 inline-block size-1.5 rounded-full align-middle"
+                              style={{ background: WAITING_INK }}
+                            />
+                          );
+                        })()}
                       </span>
+                      {m.id === latestOwn?.id && readBy.length > 0 && (
+                        <span data-testid="debug-chat-read-receipts" role="group" className="mt-0.5 flex min-w-0 max-w-full flex-wrap gap-0.5 overflow-hidden" aria-label={ux.readReceipts}>
+                          {readBy.map((p) => (
+                            <Avatar key={p.key} src={tokenPicture(p)} name={p.name} seed={p.key} size={12} />
+                          ))}
+                        </span>
+                      )}
                     </span>
                   );
                 })}
-              </p>
+              </div>
             </li>
           );
         })}
+        {/* What he is saying now, as his newest line (live-speech.ts): not sent yet. */}
+        {liveRows.map((r) => liveLine(r, "log"))}
+        {pendingLine("log")}
       </ol>
       </div>
       {compact && compactEl}
@@ -3042,7 +5637,33 @@ export function DebugChat({
           style={{ color: "oklch(0.6 0.17 45)" }}
         >
           {warning}
+          {warningHref && (
+            <>
+              {" "}
+              <a
+                href={warningHref.href}
+                data-testid="debug-chat-warning-link"
+                className="underline"
+                style={{ color: "inherit" }}
+              >
+                {warningHref.label}
+              </a>
+            </>
+          )}
         </div>
+      )}
+      {vs.blocked && (
+        // The browser refused to read a reply aloud (no tap since the page loaded): one tap reads on.
+        <button
+          type="button"
+          data-testid="debug-chat-voice-blocked"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={unblockVoice}
+          style={{ background: INPUT_BG }}
+          className="pointer-events-auto self-start mb-1 rounded-full border border-current/25 px-2.5 py-1 fs-11 backdrop-blur"
+        >
+          🔊 {ui.resumeBlocked}
+        </button>
       )}
       {resumeLeft.length > 0 && resumeItems.length > 0 && (
         // After a reload cut a reply off and the browser wants a tap before it speaks.
@@ -3072,15 +5693,79 @@ export function DebugChat({
           </button>
         </div>
       )}
-      {open && attached && !notice && (
-        <AttachChip
-          t={t}
-          ctx={attached}
-          onRemove={() => {
-            uiStore.setState({ attached: null });
-            pageSel.clear();
+      {open && dragging && !notice && (
+        // Over the whole box, taking pointer events: the drop lands here (onDrop above).
+        <div
+          data-testid="debug-chat-drop"
+          className="pointer-events-auto absolute inset-0 z-30 flex min-h-24 items-center justify-center rounded-xl border-2 border-dashed px-2 text-center fs-13 backdrop-blur-sm"
+          style={{ borderColor: "oklch(0.6 0.132 22.3)", background: "oklch(0.6 0.132 22.3 / 0.16)" }}
+        >
+          {t.attachDrop}
+        </div>
+      )}
+      {open && !notice && publicStt === "ask" && (
+        <SttServersCard
+          onAgree={() => {
+            writeConsent("on");
+            setPublicStt("on");
           }}
+          onLater={() => setPublicStt("no")}
         />
+      )}
+      {(etaShown || linkShown) && (
+        // Right over the bar. flow-root: the bar's own margin counts in the
+        // height the buttons above step over. In the strip it has no margin
+        // and no track: the strip's glass is behind it. The connection chip
+        // (a developer's page) sits at its left.
+        <div
+          ref={setEtaBox}
+          data-testid="debug-chat-eta-slot"
+          data-strip={strip || undefined}
+          // The inset is STRIP_INSET_PX on the top and the sides (stripTopRadius).
+          className="flow-root"
+          style={strip ? { padding: `${STRIP_INSET_PX}px ${STRIP_INSET_PX}px 0` } : undefined}
+        >
+          {linkShown && link ? (
+            <div className="flex items-stretch gap-1">
+              {/* No link chip here any more (owner, 2026-11-14): the + carries the
+                  remote-code mark and the attached dot (AttachMenu). */}
+              {presence && (
+                <PresenceStack
+                  glass={strip}
+                  list={presence.list}
+                  shown={presence.shown}
+                  t={ui}
+                  mainName={t.name}
+                  onChange={presence.onChange}
+                  onRemove={presence.onRemove}
+                />
+              )}
+              {etaShown && (
+                <div className="min-w-0 flex-1">
+                  <EtaBar
+                    tasks={etaList}
+                    now={etaNow}
+                    strings={t}
+                    glass={strip}
+                    onOpen={() => setGanttOpen(true)}
+                    compact={!open || compact}
+                    news={etaNews}
+                  />
+                </div>
+              )}
+            </div>
+          ) : (
+            <EtaBar
+              tasks={etaList}
+              now={etaNow}
+              strings={t}
+              glass={strip}
+              onOpen={() => setGanttOpen(true)}
+              compact={!open || compact}
+              news={etaNews}
+            />
+          )}
+        </div>
       )}
       {/* The log above is click-through: taps reach the page under it. Only the
       bar takes pointer events. Its width animates as two grid columns, the
@@ -3097,18 +5782,56 @@ export function DebugChat({
           fitInput();
           placeRef.current();
         }}
-        style={{ gridTemplateColumns: open ? "1fr 0fr" : "0fr 1fr" }}
+        // On the left edge the row runs right to left (fold.ts): the mark on
+        // the inner side, folding right. The text inside stays left to right.
+        // Full screen: the bar spans the screen (or the sidebar), the cluster
+        // at its left and the input taking the rest (full-screen.ts fullBarSpan).
+        style={{
+          gridTemplateColumns: open ? "1fr 0fr" : "0fr 1fr",
+          direction: mirrorRow && !full ? "rtl" : undefined,
+          ...(full ? fullBarSpan(sidebar) : {}),
+        }}
       >
+        {strip && (
+          // The strip's one glass (owner, 2026-11-10): behind the progress
+          // bar and the bar alike, so the two read as one surface. Its own
+          // layer, not a wrapper: a backdrop-filter on an ancestor would
+          // become the box of the fixed menus and the floating lines in here.
+          <div
+            aria-hidden
+            data-testid="debug-chat-strip"
+            data-top-radius={stripTopRadius(etaH)}
+            className="pointer-events-none absolute inset-x-0 bottom-0 -z-10 border border-current/25"
+            style={{
+              ...barGeometry(),
+              ...STRIP_GLASS,
+              top: -etaH,
+              // The top corners concentric with the progress pill's end caps
+              // (bar-geometry.ts stripTopRadius); the bottom ones the bar's own.
+              borderTopLeftRadius: stripTopRadius(etaH),
+              borderTopRightRadius: stripTopRadius(etaH),
+              transition: reducedMotion() ? undefined : "border-radius 180ms ease-out, top 180ms ease-out",
+            }}
+          />
+        )}
+        <div style={LTR}>
         {open && (shownTarget !== ROOT_NODE || completions.length > 0) && (
           // The target node (a chip: × back to the main thread) and "@/…" completions.
-          <div className="pointer-events-none absolute start-20 bottom-full mb-1 flex max-w-[calc(100%-6rem)] flex-col items-start gap-1">
+          // Over the input, which starts after the cluster [mark | + | mic].
+          <div
+            style={{ insetInlineStart: INPUT_START, maxWidth: `calc(100% - ${INPUT_START} - 1rem)` }}
+            className="pointer-events-none absolute bottom-full mb-1 flex flex-col items-start gap-1"
+          >
             {completions.length > 0 && (
               <ul
                 role="listbox"
                 aria-label="Nodes to address"
                 data-testid="debug-chat-nodes"
-                style={{ background: INPUT_BG }}
-                className="pointer-events-auto max-w-full list-none overflow-hidden rounded-lg border border-current/25 py-0.5 fs-11 backdrop-blur"
+                // Inside the typing glass, plain rows on the glass (no box of
+                // its own: one frame); a box only where no glass is behind it, and in
+                // full screen, where the list would sit straight on the log's lines.
+                style={typingGlassShown && !full ? undefined : { background: INPUT_BG }}
+                className={`pointer-events-auto max-w-full list-none overflow-hidden py-0.5 fs-11 ${typingGlassShown && !full ? "" : "rounded-lg border border-current/25 backdrop-blur"}`}
               >
                 {completions.map((n) => (
                   <li key={n} role="option" aria-selected={false}>
@@ -3155,6 +5878,7 @@ export function DebugChat({
         )}
         {open && attachMenu && (
           <AttachMenu
+            anchorRef={attachButtonRef}
             t={t}
             attach={attach && !notice}
             sel={pageSel.sel}
@@ -3169,23 +5893,86 @@ export function DebugChat({
               const { at: _at, ...ctx } = s;
               uiStore.setState({ attached: ctx });
             }}
+            upload={!!filesRef.current}
+            onPickFiles={pickFiles}
+            onInbox={filesRef.current?.list && !notice ? () => setInboxOpen(true) : undefined}
+            onHistory={notice ? undefined : onHistory}
             onClose={closeAttachMenu}
           />
         )}
+        {open && inboxOpen && filesRef.current?.list && (
+          <InboxPanel t={t} files={filesRef.current} onClose={() => setInboxOpen(false)} />
+        )}
+        {filesRef.current && (
+          <input
+            ref={picker}
+            type="file"
+            multiple
+            hidden
+            data-testid="debug-chat-file-input"
+            onChange={(e) => {
+              setPicking(false);
+              pending.add(Array.from(e.currentTarget.files ?? []));
+              e.currentTarget.value = "";
+            }}
+          />
+        )}
+        {askJumpShown && (
+          // Left of the scroll-down button's place, whether or not it shows: a
+          // jump brings that button up, and a second tap here must not land on it.
+          <div
+            className="pointer-events-none absolute inset-x-0 bottom-full flex justify-end"
+            style={{ paddingInlineEnd: JUMP_END_PX, marginBottom: JUMP_GAP_PX + etaH }}
+          >
+            <button
+              type="button"
+              data-testid="debug-chat-ask-jump"
+              data-count={asksUp.length}
+              // Keeps the input's focus, so the keyboard and the log stay.
+              onPointerDown={(e) => e.preventDefault()}
+              aria-label={askJumpText}
+              title={askJumpText}
+              onClick={jumpToAsk}
+              style={{
+                color: "var(--foreground)",
+                border: "1px solid var(--glass-line)",
+                height: JUMP_H_PX,
+                width: jumpWidth(asksUp.length),
+                padding: "0 10px",
+                gap: 4,
+                fontSize: 13,
+                fontWeight: 600,
+                lineHeight: 1,
+                boxShadow: "0 1px 4px oklch(0 0 0 / 0.3)",
+              }}
+              className="lk-glass tap-40 pointer-events-auto inline-flex items-center justify-center whitespace-nowrap rounded-full"
+            >
+              {asksUp.length > 1 && <span aria-hidden>{asksUp.length}</span>}
+              <span aria-hidden style={{ display: "inline-flex", fontSize: 16 }}>
+                <Icon name="arrowUp" />
+              </span>
+            </button>
+          </div>
+        )}
         {open && scrolledUp && (
           // The row stays click-through; only the button takes taps.
-          <div className="pointer-events-none absolute inset-x-0 bottom-full mb-1 flex justify-end">
+          <div
+            className="pointer-events-none absolute inset-x-0 bottom-full flex justify-end"
+            style={{ marginBottom: 4 + etaH }}
+          >
             <button
               type="button"
               data-testid="debug-chat-bottom"
               // Keeps the input's focus, so the log stays open.
               onPointerDown={(e) => e.preventDefault()}
               aria-label={
-                below ? `Scroll to the newest message, ${below} new` : "Scroll to the newest message"
+                withNew(ux.scrollNewest, below)
               }
-              onClick={() =>
-                log.current?.scrollTo({ top: log.current.scrollHeight, behavior: "smooth" })
-              }
+              onClick={() => {
+                tail.pin(true);
+                setScrolledUp(false);
+                setBelow(0);
+              }}
               style={{ background: INPUT_BG }}
               className="pointer-events-auto relative inline-flex size-6 items-center justify-center rounded-full border border-current/25 text-sm leading-none text-gray-600 dark:text-gray-300"
             >
@@ -3200,8 +5987,9 @@ export function DebugChat({
             </button>
           </div>
         )}
-        {/* One container: [minimize | connections | input | mic]; minimized, the
-        input's slot closes to 0 and leaves [minimize | connections | mic]. No title bar:
+        </div>
+        {/* One container: [mark | + | mic | input]; minimized, the input's slot
+        closes to 0 and leaves [mark | Li | mic], the mic where it was. No title bar:
         the mark drags the box, minimizes it and opens the menu (status,
         read-aloud, pages, sessions); its dot is the connection. No End chat
         here: the chat hibernates and wakes by itself. */}
@@ -3213,7 +6001,8 @@ export function DebugChat({
           title={status}
           // The bar's own edge drags too; its buttons and the input handle themselves.
           onPointerDown={(e) => {
-            if ((e.target as HTMLElement).closest("button, textarea, p")) return;
+            if ((e.target as HTMLElement).closest("button, textarea, p, [data-chat-restore]"))
+              return;
             handle.onPointerDown(e);
           }}
           onPointerMove={(e) => e.target === e.currentTarget && handle.onPointerMove(e)}
@@ -3222,15 +6011,23 @@ export function DebugChat({
           style={{
             // Radius, padding and the line box as variables: the mic is concentric
             // with the corner by construction (bar-geometry.ts).
-            ...barGeometry(open),
+            ...barGeometry(),
+            // A press target, not text: a long press here never selects (the input does).
+            ...NO_SELECT,
             background: INPUT_BG,
             // Aside while the log spans the screen; it keeps the pointer (captured).
             opacity: barAside ? 0 : undefined,
             // Its own blur off too: invisible, it would only cost a
             // second backdrop pass over the sheet.
             ...(barAside ? { backdropFilter: "none", WebkitBackdropFilter: "none" } : {}),
-            transition: reducedMotion() ? undefined : FADE,
+            // While the typing glass is up it is the frame: the bar's own box
+            // goes inside it (border transparent, width kept; no tint, no blur).
+            // Full screen keeps the bar's own box: the glass there is the whole screen.
+            // In the strip the strip's glass is its surface (the same glass).
+            ...barInGlass((typingGlassShown && !full) || strip),
+            transition: reducedMotion() ? undefined : `${FADE}, ${BAR_IN_GLASS_TRANSITION}`,
           }}
+          data-in-glass={(typingGlassShown && !full) || undefined}
           className={`pointer-events-auto relative flex items-end border border-current/25 text-gray-600 backdrop-blur-md backdrop-saturate-150 dark:text-gray-300`}
         >
           {armed > 0 && (
@@ -3240,24 +6037,36 @@ export function DebugChat({
               className="lk-drain absolute inset-x-3 top-0 h-0.5 bg-blue-600/60"
             />
           )}
+          {/* The controls' 44 px touch areas (bar-geometry.ts TAP_44_CSS). */}
+          <style>{TAP_44_CSS}</style>
+          {/* New lines and the mic scrub's cue (shimmer.ts). */}
+          <style>{SHIMMER_CSS}</style>
+          {/* A lane called by name: its avatar's pulse (addressed.ts). */}
+          <style>{ADDRESSED_CSS}</style>
+          {/* The sentence read aloud, swept over its reading time (read-sweep.ts). */}
+          <style>{READ_SWEEP_CSS}</style>
           {controls}
           {/* + : add to Lianki, attach to the line, view the state tree
           (AttachMenu.tsx). Open only; without `attach` (or with a notice) it
           holds only the View group. */}
           {open && (
             <AttachButton
+              buttonRef={attachButtonRef}
               t={t}
               open={attachMenu}
               announce={attach && !notice}
-              sessions={evalSessions.length}
-              ran={evalRan}
+              attached={!!attached}
+              selectable={!!pageSel.sel}
               onToggle={() => setAttachMenu((v) => !v)}
             />
           )}
+          {/* The mic, after the + (open) or the pill's Li (folded): one place on screen. */}
+          {micEl}
           {/* The input: gone while minimized (inert, so it can't take focus or
           be read), fading out as its slot closes. */}
           <div
             data-testid="debug-chat-input-slot"
+            style={{ ...LTR_TEXT, ...TEXT_SELECT }}
             inert={!open}
             aria-hidden={!open || undefined}
             className={`relative flex w-0 min-w-0 flex-1 transition-opacity duration-[180ms] ease-out motion-reduce:transition-none ${open ? "opacity-100" : "max-h-8 overflow-hidden opacity-0"}`}
@@ -3283,9 +6092,9 @@ export function DebugChat({
               </p>
             ) : (
               <>
-                {interim && (
-                  // A mirror of the draft, invisible, then the interim text dimmed:
-                  // it shows where the transcript will land.
+                {!speech.bubble && (interim || micActive) && (
+                  // A mirror of the draft, invisible, then the interim text dimmed and the
+                  // caret that follows the voice (MicCaret): where the transcript will land.
                   <div
                     ref={mirror}
                     aria-hidden
@@ -3294,6 +6103,7 @@ export function DebugChat({
                     <span className="invisible">{draft}</span>
                     <span data-testid="debug-chat-mic-pending" className="text-gray-400">
                       {joinText(draft, interim).slice(draft.length)}
+                      {micActive && <MicCaret />}
                     </span>
                   </div>
                 )}
@@ -3306,12 +6116,13 @@ export function DebugChat({
                   data-drag-hint={holding || undefined}
                   rows={1}
                   // 16px: iOS zooms the whole page into any input under 16px.
-                  value={draft}
+                  // Spoken words are the log's live line (live-speech.ts): the box stays free for typing.
+                  value={speech.input}
                   maxLength={MAX_CHAT}
                   placeholder={
                     holding
                       ? DRAG_HINT
-                      : interim
+                      : interim || micActive
                         ? ""
                         : target !== ROOT_NODE
                           ? `Message ${pathLabel(target)}…`
@@ -3322,10 +6133,32 @@ export function DebugChat({
                   onScroll={(e) => {
                     if (mirror.current) mirror.current.scrollTop = e.currentTarget.scrollTop;
                   }}
+                  // A pasted image or file goes up as an attachment (files.ts); text pastes as usual.
+                  onPaste={(e) => {
+                    const got = filesRef.current ? filesFrom(e.clipboardData) : [];
+                    // Text pasted after the spoken words: they come into the input first.
+                    if (!got.length) return void takeSpoken();
+                    e.preventDefault();
+                    pending.add(got);
+                  }}
                   aria-label={t.message.replace(/…$/, "")}
                   onChange={(e) => {
-                    draftRef.current = e.target.value;
-                    setDraft(e.target.value);
+                    pttFailedDraft.current = false;
+                    if (pttLiveRef.current?.state === "unsent" && !pttSubmission.current?.ready()) pttSubmission.current?.cancel();
+                    let v = e.target.value;
+                    // Typed while the spoken draft was the live line and no key told us
+                    // (a keyboard that reports none): it goes after the spoken words.
+                    if (
+                      !inInputRef.current &&
+                      spokenPending(draftRef.current, pureDictation.current)
+                    ) {
+                      v = joinText(draftRef.current, v);
+                      caretToEnd.current = true;
+                      inInputRef.current = true;
+                      setInInput(true);
+                    }
+                    draftRef.current = v;
+                    setDraft(v);
                     setOffline(false);
                     // Typing pauses the reading; a send (or, mic on, a blur) reads on.
                     voice().interrupt("typing");
@@ -3350,6 +6183,7 @@ export function DebugChat({
                     else voice().stop();
                   }}
                   onCompositionStart={() => {
+                    takeSpoken();
                     composing.current = true;
                     clearTimeout(timer.current);
                     setArmed(0);
@@ -3370,6 +6204,12 @@ export function DebugChat({
                     submit();
                   }}
                   onKeyDown={(e) => {
+                    // Typing starts: the spoken words come into the input, then the key lands.
+                    if (
+                      !e.nativeEvent.isComposing &&
+                      takesSpoken(e.key, { ctrl: e.ctrlKey, meta: e.metaKey })
+                    )
+                      takeSpoken();
                     shiftEnter.current = e.key === "Enter" && e.shiftKey;
                     // "@/wo" + Tab (or Enter): the first completion becomes the target.
                     if ((e.key === "Tab" || e.key === "Enter") && !e.shiftKey && completions[0]) {
@@ -3389,9 +6229,9 @@ export function DebugChat({
                   // A drag on a long draft scrolls its text, never the page or the box.
                   {...inputDrag}
                   // Empty, a vertical drag scrolls the log (full screen), not the page.
-                  className={`block h-[2.125rem] max-h-32 min-h-[2.125rem] min-w-0 flex-1 resize-none self-end overflow-y-auto overscroll-contain ${draft ? "touch-pan-y" : "touch-none"} border border-transparent bg-transparent px-2 py-1 text-base outline-none placeholder:text-gray-400 ${inputPad}`}
+                  className={`block h-[2.125rem] max-h-32 min-h-[2.125rem] min-w-0 flex-1 resize-none self-end overflow-y-auto overscroll-contain ${speech.input ? "touch-pan-y" : "touch-none"} border border-transparent bg-transparent px-2 py-1 text-base outline-none placeholder:text-gray-400 ${inputPad}`}
                 />
-                {holding && draft && (
+                {holding && speech.input && (
                   // The draft hides the placeholder: the hint sits over it instead.
                   <span
                     data-testid="debug-chat-drag-hint"
@@ -3406,8 +6246,8 @@ export function DebugChat({
                   <span
                     role="status"
                     data-testid="debug-chat-busy"
-                    aria-label={`${busy.label || t.name} is working`}
-                    title={`${busy.label || t.name} is working`}
+                    aria-label={ux.working.replace("{name}", busy.label || t.name)}
+                    title={ux.working.replace("{name}", busy.label || t.name)}
                     className="pointer-events-none absolute end-1.5 top-1/2 -translate-y-1/2"
                   >
                     <svg viewBox="0 0 16 16" className="size-3.5 animate-spin" aria-hidden>
@@ -3432,27 +6272,58 @@ export function DebugChat({
               </>
             )}
           </div>
-          {micEl}
           {!open && unread > 0 && (
             <span
               data-testid="debug-chat-pill-unread"
               className="pointer-events-none absolute -end-1.5 -top-1.5 rounded-full px-1 fs-10 leading-4 text-white"
-              style={{ background: "oklch(0.55 0.2 260)" }}
+              style={{ background: "oklch(0.55 0.21 22.3)" }}
             >
               {unread}
             </span>
           )}
         </div>
         <span aria-hidden />
+        <div style={LTR}>
         {floatBoxEl}
-        {menuEl}
+        {menuEl && gripMenuAt ? createPortal(menuEl, portalRoot ?? document.body) : menuEl}
         {panel === "voiceprint" && (
           <div className="pointer-events-auto absolute inset-x-0 bottom-full mb-1">
             <VoiceprintPanel t={t} deps={voiceprintDeps} onClose={() => setPanel("none")} />
           </div>
         )}
+        </div>
       </div>
     </section>
+    {tuckEl}
+    {fullAllowed && (
+      // The full-screen preview (full-screen.ts FULL_HINT_STYLE): outside the
+      // section, whose transform would make it the box of a fixed child.
+      <div
+        aria-hidden
+        data-testid="debug-chat-full-hint"
+        data-on={fullHint || undefined}
+        style={FULL_HINT_STYLE(fullHint, reducedMotion())}
+      />
+    )}
+    </>
+  );
+}
+
+/** The bar's drag grip: a vertical six-dot grip (two columns of three), its own SVG. */
+function GripDots() {
+  return (
+    <svg
+      data-testid="debug-chat-grip"
+      viewBox="0 0 18 18"
+      width={18}
+      height={18}
+      aria-hidden
+      fill="currentColor"
+    >
+      {[3.5, 9, 14.5].flatMap((y) =>
+        [6.5, 11.5].map((x) => <circle key={`${x},${y}`} cx={x} cy={y} r={1.6} />),
+      )}
+    </svg>
   );
 }
 
@@ -3462,35 +6333,54 @@ export function DebugChat({
  * `epoch` restarts it; `paused` holds it, back at full opacity if fading.
  */
 function FloatLine({
+  details,
   m,
   who,
   text,
   mark,
   epoch,
+  aboveLeft,
+  onLife,
   paused,
   onHover,
   onGone,
+  arrivedAt,
+  flash,
 }: {
+  details: ReturnType<typeof useMessageDetails>["forMessage"];
+  /** Its lane was just called by name (addressed.ts): its avatar pulses. */
+  flash?: ReturnType<typeof flashProps>;
   m: ChatMessage;
+  /** When it arrived live (shimmer.ts createNewLines): it shimmers while read. */
+  arrivedAt?: number;
   /** Who said it (avatar-rules.ts lineAvatar), drawn as in the log. */
   who: ReturnType<typeof lineAvatar>;
   /** What the line shows (a polished line's text, or its raw STT text), and its mark. */
   text: ReactNode;
   mark: ReactNode;
   epoch: number;
+  /** The dwell left of the line above (ms): this one waits at least that long. */
+  aboveLeft: () => number;
+  /** Its life, for the line below (null when it ends). */
+  onLife: (l: { remaining: () => number } | null) => void;
   paused: boolean;
   onHover: (on: boolean) => void;
   onGone: () => void;
 }) {
   const [phase, setPhase] = useState<FloatPhase>("dwell");
+  // Fixed at mount: the sweep picks up where it is, and no re-render shifts it.
+  const [shim] = useState(() =>
+    arrivedAt === undefined ? null : newShimmer(m.text, arrivedAt, Date.now()),
+  );
   const life = useRef<ReturnType<typeof createFloatLife> | null>(null);
-  const live = useRef({ paused, onGone });
-  live.current = { paused, onGone };
+  const live = useRef({ paused, onGone, aboveLeft, onLife });
+  live.current = { paused, onGone, aboveLeft, onLife };
   // A new epoch (a scrub step or its release) starts the line over: full dwell, then the fade.
   useEffect(() => {
     setPhase("dwell");
     const l = createFloatLife({
-      ms: dwellMs(m.text),
+      // Its reading time, but never gone before the line above (float-lines.ts).
+      ms: fifoDwellMs(m.text, live.current.aboveLeft()),
       // The app's "Turn off animations" (lib/motion-pref.ts) sets data-motion="off".
       reducedMotion:
         document.documentElement.dataset.motion === "off" ||
@@ -3499,7 +6389,11 @@ function FloatLine({
       onPhase: (p) => (p === "gone" ? live.current.onGone() : setPhase(p)),
     });
     life.current = l;
-    return () => l.cancel();
+    live.current.onLife(l);
+    return () => {
+      l.cancel();
+      live.current.onLife(null);
+    };
   }, [epoch, m.id, m.text]);
   useEffect(() => {
     if (paused) life.current?.pause();
@@ -3508,6 +6402,8 @@ function FloatLine({
   const fading = phase === "fade";
   return (
     <li
+      {...details(m, who.name)}
+      data-msg={m.id}
       data-testid="debug-chat-float"
       data-from={m.from}
       data-fading={fading || undefined}
@@ -3515,12 +6411,13 @@ function FloatLine({
       onPointerLeave={() => onHover(false)}
       onPointerCancel={() => onHover(false)}
       // Text only, with a strong halo: no background, no box (they float over the page).
-      style={{ textShadow: LINE_HALO, transitionDuration: `${FADE_MS}ms` }}
+      style={{ textShadow: LINE_HALO, transitionDuration: `${FADE_MS}ms`, ...shim?.style }}
+      {...(shim ? { [NEW_ATTR]: true } : {})}
       // The fade runs FADE_MS (ease-out, opacity only); held (touched), the line
       // snaps back to full at once. Reduced motion: no fade, it just goes.
-      className={`${fading ? "opacity-0 transition-opacity ease-out" : "opacity-100 transition-none"} pointer-events-auto line-clamp-3 max-w-full whitespace-pre-wrap break-words py-0.5 leading-snug motion-reduce:transition-none`}
+      className={`${fading ? "opacity-0 transition-opacity ease-out" : "opacity-100 transition-none"} pointer-events-auto ${m.attachments?.length ? "" : "line-clamp-3"} max-w-full whitespace-pre-wrap break-words py-0.5 leading-snug motion-reduce:transition-none`}
     >
-      <span className="me-1 inline-block align-[-0.25em]">
+      <span className="me-1 inline-block rounded-full align-[-0.25em]" {...flash}>
         <Avatar
           src={who.src}
           name={who.name}
@@ -3531,6 +6428,7 @@ function FloatLine({
         />
       </span>
       <span className="sr-only">{who.name}: </span>
+      <LineTag m={m} name={who.name} partnerName={EMBED_NAME[embedLang()]} inline />
       {text}
       {mark}
     </li>

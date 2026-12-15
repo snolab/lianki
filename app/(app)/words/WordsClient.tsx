@@ -1,17 +1,24 @@
 "use client";
 
+import { isEntrySource } from "@/lib/words/entry-list";
 import { motionOff, setMotionOff, useMotionOff } from "@/lib/motion-pref";
+import { pageLeaving } from "@/lib/page-leaving";
 import { useTextScale } from "@/lib/use-text-size";
 import { useBackToClose } from "@/lib/use-back-to-close";
+import { SettingsSheet } from "./SettingsSheet";
+import { Shatter } from "./Shatter";
+import { ListPreview, PreviewButton } from "./ListPreview";
 import { TextSizeControls } from "@/app/components/TextSizeControls";
-import { advanceTop, shouldAdvance } from "@/lib/words/advance";
-import { GLIDE_WATCH_MS, homeStep, onDetent } from "@/lib/words/native-slip";
+import { advanceTop, keyGradeMove, shouldAdvance } from "@/lib/words/advance";
 import {
   afterGrade,
   emptyRequeue,
   isRetired,
+  nextDueIn,
+  offscreenSlot,
   takeDue,
   undoPick,
+  viewport,
   withdraw,
   type Requeue,
 } from "@/lib/words/requeue";
@@ -19,7 +26,10 @@ import { progressPercent } from "@/lib/words/progress";
 import { ProgressRingSvg } from "@/app/components/progress-ring";
 import { voiceQuality } from "@lianki/debug-chat/wire";
 import { pageAudio } from "@lianki/debug-chat/page-audio";
+import { AUDIO_PRIO, audioOwner, audioOwnerId } from "@lianki/debug-chat/audio-claim";
 import { AEC_EVENT, aecOn, applyAec } from "@lianki/debug-chat/aec";
+import { keepAwakeOn, outputBed, setKeepAwake } from "@lianki/debug-chat/output-bed";
+import { silentWav } from "@/lib/read/speaker";
 import {
   createContext,
   startTransition,
@@ -31,9 +41,12 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { Icon, type IconName } from "@/app/components/icons";
+import { useImportPanel } from "./ImportPanel";
 import { useIntlayer, useLocale } from "next-intlayer";
+import WordsOnboarding from "./WordsOnboarding";
 import {
   closestCenter,
   DndContext,
@@ -59,6 +72,24 @@ import {
   withoutNode,
 } from "@/lib/words/tree";
 import { shownName } from "@/lib/words/lang-groups";
+import { orderByPreferred } from "@/lib/lang-order";
+import { usePreferredLangs } from "@/lib/use-preferred-langs";
+import { planArrange } from "@/lib/words/arrange";
+import {
+  buildAddTree,
+  loadAddOpen,
+  saveAddOpen,
+  toggleOpenKey,
+  coverageBands,
+  defaultOpen,
+  freqListsOf,
+  leavesOf,
+  tickState,
+  tickedInOrder,
+  toggleTick,
+  type AddNode,
+} from "@/lib/words/add-tree";
+import { EXTERNAL_SEARCHES, searchLinks, type ExternalSearch } from "@/lib/words/external-search";
 import {
   SCENARIOS,
   isPhraseMeta,
@@ -68,14 +99,58 @@ import {
   type Register,
   type Scenario,
 } from "@/lib/words/phrases";
-import { createDeferredDelete, UNDO_MS, type FlushReason } from "@/lib/words/deferred-delete";
+import { createDeferredDelete, undoMs, type FlushReason } from "@/lib/words/deferred-delete";
 import type { WordCard, WordList } from "@/lib/repos/wordsD1";
 import { spokenText } from "@/lib/words/spoken";
 import type { VoiceAccess } from "@/lib/words/voice-access";
 import { type VoiceActions, type VoiceOutcome, handleUtterance } from "@/lib/words/voice-dispatch";
 import { VoiceBadge, useVoiceMode, voiceOutcomeLabel } from "./VoiceMode";
 import { MEANING_VOICE, prefetchOrder, sayParts, type SayPart } from "@/lib/words/say-parts";
-import { createSequencer } from "@/lib/words/sequence";
+import { backParts, ROW_LINE_LH, rowMetrics } from "@/lib/words/row-layout";
+import { backAvail, backLines } from "@/lib/words/row-pinch";
+import { ExampleSlip } from "./example-slip";
+import { ROW_H_VAR, useRowPinch } from "@/lib/words/use-row-pinch";
+import { withPickedExample, type Example } from "@/lib/words/example-pick";
+import {
+  SongClipButton,
+  useClipPlayer,
+  YtClipProvider,
+} from "@/app/components/yt-clip/clip-context";
+import {
+  famLang,
+  famMark,
+  missingWords,
+  recordHeads,
+  recordHits,
+  type FamHit,
+  type FamMap,
+  type HeadMap,
+} from "@/lib/words/example-marks";
+import {
+  examplePieces,
+  markSpoken,
+  pieceRuns,
+  targetSpans,
+  type Piece,
+} from "@/lib/words/example-target";
+import {
+  followAudio,
+  followSpeech,
+  ownedBy,
+  spokenIn,
+  spokenWord,
+  type Span as SpokenSpan,
+} from "@/lib/words/spoken-word";
+import {
+  FOLLOW_ATTR,
+  registerFollower,
+  spokenFollower,
+  spokenMoved,
+  type Follower,
+} from "@/lib/words/spoken-scroll";
+import { aimAt, scrollToAim } from "@/lib/words/centre-in";
+import { SOUND_LOOP_KEY, createSequencer, rowReading } from "@/lib/words/sequence";
+import { ownSpeech } from "@/lib/words/own-speech";
 import { AudioCache } from "@/lib/words/audio-cache";
 import { AUDIO_CACHE_NAME, AudioDisk } from "@/lib/words/audio-disk";
 import { rowPriority } from "@/lib/words/audio-priority";
@@ -86,8 +161,24 @@ import {
   type CtxLike as PoolCtx,
 } from "@/lib/words/clip-pool";
 import { debugOn, devLog } from "@/lib/debug-client";
+import {
+  ApiError,
+  type ErrorReason,
+  OfflineError,
+  reasonOf,
+  reasonText,
+} from "@/lib/words/error-reason";
 import { useInputModality } from "@/lib/use-input-modality";
 import { EmptyTray } from "./EmptyTray";
+import type { Patch, RowFill } from "@/lib/read/review-row-fill";
+import {
+  TrayBack,
+  focusStillFree,
+  inTypingField,
+  listDone,
+  reviewEnded,
+  studyFinished,
+} from "./study-done-back";
 import { useDebugToggle } from "@/app/components/useDebugToggle";
 import {
   COLUMN_QUANTILE,
@@ -102,14 +193,6 @@ import {
 import { MIN_JERK_EASING, moveSeconds } from "@/lib/words/motion";
 import { CORD_BOW, cordPath } from "@/lib/words/cords";
 import {
-  type SwipeLevel,
-  lockAxis,
-  releaseLevel,
-  releaseRating,
-  releaseVelocity,
-  restRating,
-  swipeLevel,
-  revealShownSide,
   sideGrade,
   sideRating,
   SWIPE_COAST_MS,
@@ -118,9 +201,12 @@ import {
   SWIPE_LEVEL,
   SWIPE_SNAP,
   SWIPE_SPRING,
-  SWIPE_VELOCITY_MS,
+  keyRating,
+  rowTap,
 } from "@/lib/words/swipe";
 import { setSwipeVariant, swipeAbTag, swipeVariant, type SwipeVariant } from "@/lib/words/swipe-ab";
+import { NATIVE_PARAMS, showReveal, useNativeSlip } from "@/lib/words/native-slip-gesture";
+import { onPageLeave } from "@/lib/page-leave";
 import {
   SWIPE_CORE_IFACE,
   SwipeFeelProvider,
@@ -132,17 +218,15 @@ import {
   useSwipeFeel,
   useSwipeGesture,
 } from "@/lib/words/swipe-core";
-import type { SwipePhase } from "@/lib/words/swipe-machine";
 import { notePrefWrite, PREF_APPLIED_EVENT, useUi } from "@lianki/ui-state";
 import {
-  anchorTop,
+  centredTop,
+  setFocusKey,
   migrateCollapsed,
   setAnchor,
   toggleCollapsed,
-  topIndex,
   wordsUiStore,
 } from "./ui-store";
-import { releaseTrajectory } from "@/lib/words/swipe-physics";
 import { island } from "@/lib/islands/Island";
 import { SwipeCard } from "@/lib/words/islands/SwipeCard";
 import { SwipeCue } from "@/lib/words/islands/SwipeCue";
@@ -157,6 +241,7 @@ const SwipeGradesIsland = island("words.swipeGrades", SwipeGrades);
 const SwipeFeelIsland = island("words.swipeFeel", SwipeFeelSource);
 const SwipeTunerIsland = island("words.swipeTuner", SwipeTuner);
 import { downloadCatalog, loadCatalog } from "@/lib/words/catalog-cache";
+import { WORDS_ADD_HASH } from "@/lib/home-features";
 import { newScan, takeNewIndices, type NewScan } from "@/lib/words/take-new";
 import { dueFetchLimit, MAX_DUE_FETCH, nextBatch, orderDue } from "@/lib/words/review-first";
 import { countGradedNew, unseenLeft } from "@/lib/words/unseen";
@@ -170,8 +255,16 @@ import {
   undoTarget,
   withPendingRenames,
 } from "@/lib/words/pending";
-import { playGradeTone, sharedAudioContext, unlockGradeTones, type GradeTone } from "./gradeSound";
+import {
+  playGradeTone,
+  sharedAudioContext,
+  suspendSharedAudio,
+  unlockGradeTones,
+  type GradeTone,
+} from "./gradeSound";
 import { formatInterval, parseCard, previewInterval, reviewWord } from "@/lib/words/schedule";
+import { noteBadgeSeen } from "@/lib/app-badge";
+import { SealStamp } from "@/app/components/SealSwitch";
 
 /**
  * Sub-second word-list review.
@@ -224,8 +317,6 @@ function readJson<T>(key: string): T[] {
     return [];
   }
 }
-/** Variant B's tuning, for its telemetry rows: the browser's scroll snapping. */
-const NATIVE_PARAMS = "scroll-snap";
 /** An undo this soon after a swipe graded counts against that swipe. */
 const UNDO_AFTER_SWIPE_MS = 5000;
 let lastSwipeGrade = { at: 0, a: 44 };
@@ -345,6 +436,8 @@ function flushSwipes(beacon = false) {
 }
 /** A word whose next due falls inside this window comes back in this session. */
 const SESSION_WINDOW_MS = 20 * 60_000;
+/** "Near the screen" for a review list's rows: this share of the list's height beyond it. */
+const NEAR_VIEW = 25;
 
 type Rating = 1 | 2 | 3 | 4;
 type CatalogMeta = {
@@ -370,11 +463,16 @@ type CatalogMeta = {
   exam?: string;
   /** A phrase deck's scenario. */
   scenario?: Scenario;
+  /**
+   * A frequency list's text coverage: the share of running text its top rank
+   * covers, estimated by lemma (scripts/words/build-word-lists.ts). The add tree's bands.
+   */
+  coverage?: number;
 };
 /** The URL of a catalog's entries. */
 const catalogPath = (base: string, c: CatalogMeta) => c.path ?? `${base}/${c.file}`;
 /** An Anki deck imported at /words/import: its words live in D1, not a catalog file. */
-const isImported = (l: { source: string | null }) => !!l.source?.startsWith("anki:");
+const isImported = (l: { source: string | null }) => isEntrySource(l.source);
 /** Imported lists, described as catalogs so the rest of the page needs no special case. */
 const importedCatalog = (lists: WordList[]): CatalogMeta[] =>
   lists.filter(isImported).map((l) => ({
@@ -384,7 +482,8 @@ const importedCatalog = (lists: WordList[]): CatalogMeta[] =>
     level: "",
     count: l.size,
     file: "",
-    source: "Anki",
+    // A book's own list (the reader's in-place review): the book is its source.
+    source: l.source!.startsWith("book:") ? l.name : "Anki",
     license: "",
     path: `/api/words/lists/${l.id}/entries`,
   }));
@@ -395,12 +494,18 @@ type Entry = {
   /** An example sentence in the target language, and its English. */
   ex?: string;
   exTr?: string;
+  /** The example sung in a YouTube song: JSON {v, t0, t1} (lib/yt-songs/card-clip.ts). */
+  clip?: string;
+  /** More example sentences, if the deck has them: one is shown per showing (lib/words/example-pick.ts). */
+  exs?: Example[];
   /** Phrase decks: a usage note (English), casual / polite, and the moment it is said in. */
   note?: string;
   register?: Register;
   scene?: string;
 };
 type Item = Entry & {
+  /** A review list's new word with no meaning yet (lib/read/review-row-fill.ts). */
+  backState?: "loading" | "none";
   kind: "due" | "new" | "again";
   newIndex?: number;
   /** The list it belongs to — a "study all" screen mixes lists. */
@@ -412,21 +517,6 @@ type Item = Entry & {
 /** Identity of a card across lists: the same term may be in two of them. */
 const keyOf = (it: { listId: string; term: string }) => `${it.listId}\u0000${it.term}`;
 
-/**
- * 1–4 for the left hand; the right hand mirrors it, so the outer fingers
- * agree: L K J H = Again Hard Good Easy (1 and L are both the outer edge's
- * Again). W/S move, like the arrows.
- */
-const KEY_RATING: Record<string, Rating> = {
-  KeyL: 1,
-  KeyK: 2,
-  KeyJ: 3,
-  KeyH: 4,
-  Digit1: 1,
-  Digit2: 2,
-  Digit3: 3,
-  Digit4: 4,
-};
 /**
  * A graded row's ink (--grade, app/globals.css): the slip itself keeps its
  * colour; only a small seal at its right end and the due time take the grade.
@@ -459,6 +549,112 @@ function useTouch() {
   }, []);
   return touch;
 }
+
+/**
+ * An example sentence with its words marked by the user's familiarity
+ * (lib/words/example-marks.ts): a word with a card gets a solid (weak) or
+ * dashed (learning) line; mastered words and words without a card stay plain.
+ * The card's own word (`forms`: its term and reading) is highlighted
+ * (lib/words/example-target.ts), an inflected form of it too by the
+ * language's lemma file (`heads`), and carries data-ex-target, which Glance
+ * scrolls into the middle of a long example.
+ */
+export function MarkedExample({
+  text,
+  lang,
+  fam,
+  heads,
+  forms = [],
+  owner,
+}: {
+  text: string;
+  lang: string;
+  fam?: FamMap;
+  heads?: HeadMap;
+  forms?: readonly (string | null | undefined)[];
+  /** The card this example is on (keyOf): only that card's reading lights it. */
+  owner?: string;
+}) {
+  const known = fam?.get(famLang(lang));
+  const spans = targetSpans(text, forms, lang, heads?.get(famLang(lang)));
+  const spoken = useSpokenSpan(text, owner);
+  const spokenEl = useSpokenFollow(spoken);
+  if (!known && !spans.length && !spoken) return <>{text}</>;
+  const piece = (p: Piece & { spoken: boolean }, k: number) => {
+    const mark = known && p.word ? famMark(known.get(p.word)) : null;
+    const inner = mark ? (
+      <span key={k} className={`lk-fam-${mark}`} data-fam={mark}>
+        {p.text}
+      </span>
+    ) : (
+      p.text
+    );
+    // The word being read aloud (lib/words/spoken-word.ts): its own style,
+    // beside the card word's highlight.
+    return p.spoken ? (
+      <span key={k} ref={spokenEl} className="lk-ex-spoken" data-ex-spoken>
+        {inner}
+      </span>
+    ) : (
+      inner
+    );
+  };
+  let k = 0;
+  return (
+    <>
+      {pieceRuns(markSpoken(examplePieces(text, lang, spans), spoken)).map((r) =>
+        r.target ? (
+          <mark key={k++} className="lk-ex-target" data-ex-target>
+            {r.pieces.map((p) => piece(p, k++))}
+          </mark>
+        ) : (
+          r.pieces.map((p) => piece(p, k++))
+        ),
+      )}
+    </>
+  );
+}
+
+/**
+ * The word of `text` being read aloud now, if `text` is what is being read
+ * (spokenWord, lib/words/spoken-word.ts). Only the example being read
+ * re-renders as the voice moves on.
+ */
+function useSpokenSpan(text: string, owner?: string): SpokenSpan | null {
+  const key = useSyncExternalStore(
+    spokenWord.subscribe,
+    () => {
+      const s = spokenIn(spokenWord.get(), text, owner);
+      return s ? `${s[0]}:${s[1]}` : "";
+    },
+    () => "",
+  );
+  if (!key) return null;
+  const [a, b] = key.split(":").map(Number);
+  return [a, b];
+}
+
+/**
+ * The cell this example is in follows the lit word (lib/words/spoken-scroll.ts):
+ * told after each move is painted, and when the reading ends here (or this
+ * example goes away). Returns the ref for the lit word's span.
+ */
+function useSpokenFollow(spoken: SpokenSpan | null) {
+  const el = useRef<HTMLSpanElement>(null);
+  const cell = useRef<Follower | null>(null);
+  const key = spoken ? `${spoken[0]}:${spoken[1]}` : "";
+  useLayoutEffect(() => {
+    cell.current = spokenMoved(key ? el.current : null, cell.current);
+  }, [key]);
+  useLayoutEffect(() => () => void cell.current?.end(), []);
+  return el;
+}
+
+/** The browser's animation frames, for the spoken-word followers. */
+const FRAMES = {
+  request: (fn: () => void) => requestAnimationFrame(fn),
+  cancel: (h: unknown) => cancelAnimationFrame(h as number),
+};
 
 /**
  * Run `read` after mount, and again whenever a setting may have changed
@@ -555,7 +751,7 @@ function WhisperModeSetting({
           role="radio"
           aria-checked={mode === m}
           onClick={() => pick(m)}
-          className={`rounded-full px-2 py-0.5 ${mode === m ? "bg-emerald-500/20 font-semibold text-emerald-900 dark:text-emerald-100" : "opacity-70"}`}
+          className={`rounded-full px-2 py-0.5 ${mode === m ? "bg-blue-600/15 font-semibold text-blue-800 dark:bg-blue-400/20 dark:text-blue-100" : "opacity-70"}`}
         >
           {text[k].value}
         </button>
@@ -575,30 +771,18 @@ function TogglePill({
   label: string;
   hint?: string;
 }) {
+  // The label, then the box seal every switch uses (SealSwitch.tsx); the
+  // whole row is the switch, named by its label.
   return (
     <button
       role="switch"
       aria-checked={on}
       title={hint}
       onClick={() => onChange(!on)}
-      className={`inline-flex items-center gap-2 rounded-full pl-1 pr-3 py-1 text-xs transition-colors ${
-        on
-          ? "bg-emerald-500/20 text-emerald-900 dark:text-emerald-100"
-          : "bg-black/5 dark:bg-white/10 opacity-80"
-      }`}
+      className="inline-flex min-h-8 items-center gap-2 rounded-md ps-2 pe-1 text-xs hover:bg-black/5 dark:hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-blue-600 dark:focus-visible:outline-blue-300"
     >
-      <span
-        className={`relative h-4 w-7 rounded-full transition-colors ${
-          on ? "bg-emerald-500" : "bg-black/25 dark:bg-white/30"
-        }`}
-      >
-        <span
-          className={`absolute top-0.5 h-3 w-3 rounded-full bg-white shadow transition-all ${
-            on ? "left-3.5" : "left-0.5"
-          }`}
-        />
-      </span>
       {label}
+      <SealStamp on={on} size="sm" />
     </button>
   );
 }
@@ -718,6 +902,7 @@ const SPEECH_TAG: Record<string, string> = {
   it: "it-IT",
   pt: "pt-BR",
   ru: "ru-RU",
+  fi: "fi-FI",
   en: "en-US",
 };
 
@@ -798,6 +983,11 @@ function clipPool() {
   return sharedClips;
 }
 
+/** The browser voice of /words: cancels only its own utterances, never Li's (own-speech.ts). */
+const wordsSpeech = ownSpeech<SpeechSynthesisUtterance>(() =>
+  typeof speechSynthesis === "undefined" ? null : speechSynthesis,
+);
+
 /**
  * Word audio for this tab, shared by every mount of the page: each clip is
  * fetched once per session (lib/words/audio-cache.ts).
@@ -863,6 +1053,35 @@ function useAecSwitch(): [boolean, (on: boolean) => void] {
   return [on, set];
 }
 
+/**
+ * "Keep speaker awake" (packages/debug-chat output-bed.ts), device-local
+ * (docs/prefs-sync.md). Read after mount: the server has no localStorage.
+ */
+function useKeepAwakeSwitch(): [boolean, (on: boolean) => void] {
+  const [on, setOn] = useState(true);
+  useEffect(() => setOn(keepAwakeOn()), []);
+  const set = useCallback((next: boolean) => {
+    setOn(next);
+    setKeepAwake(next);
+  }, []);
+  return [on, set];
+}
+
+/**
+ * The first clip plays after the pre-roll, past the tap: an element that has
+ * played in the tap may play later without one (iOS). Silent, then paused.
+ */
+function unlockClip() {
+  const silent = silentWav();
+  const c = clipPool().take(silent);
+  void c.el.play().then(
+    () => {
+      if (c.el.src === silent) c.el.pause();
+    },
+    () => {},
+  );
+}
+
 /** `serverVoice`: always use the server's recordings, never the browser's. */
 function useSpeech(serverVoice = false) {
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
@@ -871,6 +1090,16 @@ function useSpeech(serverVoice = false) {
       return localStorage.getItem("lk:words-sound") !== "off";
     } catch {
       return true;
+    }
+  });
+  // Read on a loop (per device, off by default): a row's word, meaning and
+  // example said again and again until it is graded or left. Off: once per
+  // showing (owner, 2026-11-04 19:30 JST).
+  const [repeat, setRepeat] = useState(() => {
+    try {
+      return localStorage.getItem(SOUND_LOOP_KEY) === "on";
+    } catch {
+      return false;
     }
   });
   // Read aloud follows the account (docs/prefs-sync.md).
@@ -898,6 +1127,20 @@ function useSpeech(serverVoice = false) {
    */
   const audible = useRef<(() => void) | null>(null);
   const watchdog = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** Stops following the example being read aloud word by word (spoken-word.ts), and clears its mark. */
+  const follow = useRef<(() => void) | null>(null);
+  const unfollow = useCallback(() => {
+    follow.current?.();
+    follow.current = null;
+  }, []);
+  useEffect(() => {
+    // Listening for taps from now on; on the way out the clips' context stops too.
+    const off = outputBed().onExit(suspendSharedAudio);
+    return () => {
+      off();
+      suspendSharedAudio();
+    };
+  }, []);
   useEffect(() => {
     setAvailable(true);
     if (typeof speechSynthesis === "undefined") return;
@@ -944,49 +1187,61 @@ function useSpeech(serverVoice = false) {
   const cancel = useCallback(() => {
     generation.current++;
     clearTimeout(watchdog.current);
+    unfollow();
     audible.current?.();
     audible.current = null;
-    if (typeof speechSynthesis !== "undefined") speechSynthesis.cancel();
+    // Only our own utterances: a global cancel would cut Li's voice off (own-speech.ts).
+    wordsSpeech.cancel();
     // A clip cut mid-word is jarring when the card changes: fade it out.
     clipPool().fadeOut(audio.current, FADE_S);
     audio.current = null;
-  }, []);
+  }, [unfollow]);
 
   type Done = (played: boolean) => void;
 
-  /** Play the server's recording of `text`. False when it could not (no voice, limit, offline). */
-  const serverSpeak = useCallback(async (text: string, lang: string, done: Done) => {
-    const gen = generation.current;
-    const t0 = performance.now();
-    // Prefetched, most of the time: then it plays at once, still inside the
-    // tap's gesture (no await before play()).
-    const ready = wordAudio().peek(lang, text);
-    const r = ready ?? (await wordAudio().load(lang, text));
-    if (r.kind !== "ok") return false;
-    if (gen !== generation.current) return true;
-    const tFetched = performance.now();
-    const from = r.from;
-    // An idle element from the pool: the previous one may still be fading out.
-    const c = clipPool().take(r.url);
-    audio.current = c;
-    // Debug mode only: how long from "say it" to sound, and where it went —
-    // waiting for the clip, or the element starting to play.
-    c.el.onplaying = () =>
-      devLog({
-        ev: "play",
-        lang,
-        text,
-        prefetched: !!ready,
-        // memory (this session), disk (the device), or network.
-        from,
-        fetchMs: Math.round(tFetched - t0),
-        startMs: Math.round(performance.now() - tFetched),
-      });
-    c.el.onended = () => done(true);
-    c.el.onerror = () => done(false);
-    void c.el.play().catch(() => {});
-    return true;
-  }, []);
+  /**
+   * Play the server's recording of `text`. False when it could not (no voice,
+   * limit, offline). `track`: mark the word being said (an example).
+   */
+  const serverSpeak = useCallback(
+    async (text: string, lang: string, done: Done, track = false, owner?: string) => {
+      const gen = generation.current;
+      const t0 = performance.now();
+      // Prefetched, most of the time: then it plays at once, still inside the
+      // tap's gesture (no await before play()).
+      const ready = wordAudio().peek(lang, text);
+      const r = ready ?? (await wordAudio().load(lang, text));
+      if (r.kind !== "ok") return false;
+      if (gen !== generation.current) return true;
+      const tFetched = performance.now();
+      const from = r.from;
+      // An idle element from the pool: the previous one may still be fading out.
+      const c = clipPool().take(r.url);
+      audio.current = c;
+      if (track) {
+        unfollow();
+        follow.current = followAudio(c.el, text, lang, FRAMES, ownedBy(owner));
+      }
+      // Debug mode only: how long from "say it" to sound, and where it went —
+      // waiting for the clip, or the element starting to play.
+      c.el.onplaying = () =>
+        devLog({
+          ev: "play",
+          lang,
+          text,
+          prefetched: !!ready,
+          // memory (this session), disk (the device), or network.
+          from,
+          fetchMs: Math.round(tFetched - t0),
+          startMs: Math.round(performance.now() - tFetched),
+        });
+      c.el.onended = () => done(true);
+      c.el.onerror = () => done(false);
+      void c.el.play().catch(() => {});
+      return true;
+    },
+    [unfollow],
+  );
 
   /** The browser can say this language itself. */
   const browserCan = useCallback(
@@ -999,7 +1254,14 @@ function useSpeech(serverVoice = false) {
 
   /** `serverTried`: the server already failed this text — don't ask again. */
   const browserSpeak = useCallback(
-    (text: string, lang: string, done: Done, serverTried = false) => {
+    (
+      text: string,
+      lang: string,
+      done: Done,
+      serverTried = false,
+      track = false,
+      owner?: string,
+    ) => {
       const gen = generation.current;
       const viaServer = () => {
         if (serverTried) {
@@ -1007,7 +1269,7 @@ function useSpeech(serverVoice = false) {
           devLog({ ev: "silent", lang, text, reason: "no server clip, no browser voice" });
           return done(false);
         }
-        void serverSpeak(text, lang, done).then(
+        void serverSpeak(text, lang, done, track, owner).then(
           (ok) => !ok && gen === generation.current && done(false),
         );
       };
@@ -1021,6 +1283,28 @@ function useSpeech(serverVoice = false) {
       u.lang = voice.lang;
       devLog({ ev: "browser", lang, text, voice: voice.name, voiceLang: voice.lang });
       u.rate = 0.9;
+      // The word being said: exact from boundary events, else estimated.
+      const words = track
+        ? followSpeech(
+            text,
+            lang,
+            u.rate,
+            {
+              now: () => performance.now(),
+              frames: FRAMES,
+              setTimer: (fn, ms) => setTimeout(fn, ms),
+              clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+            },
+            ownedBy(owner),
+          )
+        : null;
+      if (words) {
+        unfollow();
+        follow.current = () => words.end(false);
+        u.onboundary = (e) => {
+          if (gen === generation.current) words.boundary(e.charIndex, e.name);
+        };
+      }
       // Never started (no engine behind the API) or failed outright: the
       // server speaks this language from now on.
       let started = false;
@@ -1028,24 +1312,27 @@ function useSpeech(serverVoice = false) {
         if (started || gen !== generation.current) return;
         clearTimeout(watchdog.current);
         browserDead.current.add(lang);
-        speechSynthesis.cancel();
+        wordsSpeech.cancel();
         viaServer();
       };
       u.onstart = () => {
         started = true;
         clearTimeout(watchdog.current);
+        if (gen === generation.current) words?.start();
       };
       u.onerror = (e) => {
+        words?.end(false);
         if (e.error !== "interrupted" && e.error !== "canceled") fallBack();
       };
       u.onend = () => {
+        words?.end(started);
         if (started) done(true);
       };
       clearTimeout(watchdog.current);
       watchdog.current = setTimeout(fallBack, 2000);
-      speechSynthesis.speak(u);
+      wordsSpeech.speak(u);
     },
-    [voiceFor, browserCan, serverSpeak],
+    [voiceFor, browserCan, serverSpeak, unfollow],
   );
 
   /** The server voices this part (rather than the browser). */
@@ -1066,18 +1353,23 @@ function useSpeech(serverVoice = false) {
       const done: Done = (played) => {
         end();
         if (audible.current === end) audible.current = null;
+        unfollow();
         finish(played);
       };
+      const track = p.kind === "example";
       // The server voice by default: browser voices can mislead (Japanese read
       // in a Chinese accent). The browser speaks only where the server can't —
       // a language or text it has no voice for, the rate limit, offline.
-      if (!viaServer(p)) return browserSpeak(p.text, p.lang, done);
+      if (!viaServer(p)) return browserSpeak(p.text, p.lang, done, false, track, p.owner);
       const gen = generation.current;
-      void serverSpeak(p.text, p.lang, done).then(
-        (ok) => !ok && gen === generation.current && browserSpeak(p.text, p.lang, done, true),
+      void serverSpeak(p.text, p.lang, done, track, p.owner).then(
+        (ok) =>
+          !ok &&
+          gen === generation.current &&
+          browserSpeak(p.text, p.lang, done, true, track, p.owner),
       );
     },
-    [serverVoice, viaServer, serverSpeak, browserSpeak],
+    [serverVoice, viaServer, serverSpeak, browserSpeak, unfollow],
   );
 
   /**
@@ -1099,6 +1391,13 @@ function useSpeech(serverVoice = false) {
         cancel,
         setTimeout: (fn, ms) => setTimeout(fn, ms),
         clearTimeout: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+        preroll: () => {
+          const ms = outputBed().begin();
+          if (ms > 0) unlockClip();
+          return ms;
+        },
+        // A word read aloud pauses the reader's paragraph, and pauses for Li (audio-claim.ts).
+        owner: (h) => audioOwner({ ...h, id: audioOwnerId("words"), prio: AUDIO_PRIO.card }),
       }),
     [cancel],
   );
@@ -1124,8 +1423,8 @@ function useSpeech(serverVoice = false) {
   const release = sequencer.finish;
 
   /**
-   * Say `parts` in turn (word, meaning, example), pause, repeat — until the
-   * next call; an empty list just stops.
+   * Say `parts` in turn (word, meaning, example) once — or, with "Read on a
+   * loop" on, pause and repeat — until the next call; an empty list just stops.
    */
   const loop = useCallback(
     (parts: SayPart[], force = false) => {
@@ -1133,15 +1432,23 @@ function useSpeech(serverVoice = false) {
       // A tap: everything now. Not when the focus moves (desktop): flicking
       // through rows would fetch every row's clips, and prefetch has them.
       if (force) warm(parts);
-      // A short delay so flicking through rows does not start a word per row.
       sequencer.play(
         parts.filter((p) => p.text),
-        { loop: true, delayMs: 250 },
+        rowReading(repeat),
       );
       return stop;
     },
-    [on, sequencer, stop, warm],
+    [on, repeat, sequencer, stop, warm],
   );
+
+  const toggleRepeat = useCallback(() => {
+    setRepeat((v) => {
+      try {
+        localStorage.setItem(SOUND_LOOP_KEY, v ? "off" : "on");
+      } catch {}
+      return !v;
+    });
+  }, []);
 
   /**
    * Say `parts` once, back to back, now — interrupting whatever was playing,
@@ -1187,8 +1494,20 @@ function useSpeech(serverVoice = false) {
   }, [stop]);
 
   return useMemo(
-    () => ({ available, on, loop, once, hold, release, toggle, prefetch, stock }),
-    [available, on, loop, once, hold, release, toggle, prefetch, stock],
+    () => ({
+      available,
+      on,
+      repeat,
+      loop,
+      once,
+      hold,
+      release,
+      toggle,
+      toggleRepeat,
+      prefetch,
+      stock,
+    }),
+    [available, on, repeat, loop, once, hold, release, toggle, toggleRepeat, prefetch, stock],
   );
 }
 
@@ -1206,72 +1525,199 @@ const GLANCE_HOLD_END = 1.2;
  * through the Web Animations API — so a long word or
  * meaning can be read in full without leaving the list. Elsewhere it ends in
  * an ellipsis, and hovering shows the whole text.
+ *
+ * With `lines` > 1 the text wraps onto that many lines first (the taller
+ * rows, owner 2026-11-03 23:01 JST), ends in an ellipsis there, and on the
+ * active row slides up instead, to its last line and back.
+ *
+ * An example whose card word (data-ex-target, MarkedExample) would be cut
+ * off is scrolled instead, on every row, so the word sits in the middle of
+ * the cell (owner, 2026-11-04 21:44 JST): its line, or its centre on one
+ * line. The cell itself scrolls (scrollTop / scrollLeft), never the page;
+ * smoothly on the active row unless motion is off.
+ *
+ * While its example is read aloud, the cell follows the lit word
+ * (lib/words/spoken-scroll.ts): unclamped, no slide, scrollable by touch, and
+ * back at the card word when the reading ends.
  */
 function Glance({
   active,
   className,
   title,
+  lines = 1,
+  cell,
+  hidden = false,
   children,
 }: {
   active: boolean;
   className: string;
   title?: string;
+  lines?: number;
+  /** A back cell, first or second in the row (measured by the card-height pinch). */
+  cell?: 1 | 2;
+  /** No room for it (a short row): kept, at no height, so it is still measured. */
+  hidden?: boolean;
   children: React.ReactNode;
 }) {
+  const wrap = lines > 1;
   const outer = useRef<HTMLSpanElement>(null);
   const inner = useRef<HTMLSpanElement>(null);
   const [over, setOver] = useState(0);
+  /** How far the cell scrolls to bring its card word to the middle; 0 = not needed. */
+  const [aim, setAim] = useState(0);
+  const aimNow = useRef(0);
+  aimNow.current = aim;
+  /** Its example is being read aloud, and the cell follows the lit word. */
+  const [following, setFollowing] = useState(false);
+  const follower = useRef<Follower | null>(null);
+  useLayoutEffect(() => {
+    const o = outer.current;
+    if (!o) return;
+    let settle: (() => void) | null = null;
+    const unsettle = () => {
+      settle?.();
+      settle = null;
+    };
+    const f = spokenFollower(o, {
+      inner: () => inner.current,
+      wrap,
+      lines,
+      lh: () => lineHeightOf(o),
+      rtl: () => !wrap && getComputedStyle(o).direction === "rtl",
+      smooth: () => !motionOff(),
+      home: () => aimNow.current,
+      following(on) {
+        unsettle();
+        if (on) return setFollowing(true);
+        // Clamped again only once the scroll home has settled, so it glides.
+        const off = () => {
+          unsettle();
+          setFollowing(false);
+        };
+        const there = wrap
+          ? Math.abs(o.scrollTop - aimNow.current) < 1
+          : Math.abs(Math.abs(o.scrollLeft) - aimNow.current) < 1;
+        if (there || motionOff() || !("onscrollend" in window)) return off();
+        o.addEventListener("scrollend", off, { once: true });
+        settle = () => o.removeEventListener("scrollend", off);
+      },
+    });
+    follower.current = f;
+    const unregister = registerFollower(o, f);
+    return () => {
+      unregister();
+      unsettle();
+      follower.current = null;
+    };
+  }, [wrap, lines]);
+  useLayoutEffect(() => {
+    if (following) follower.current?.relayout();
+  }, [following]);
   useLayoutEffect(() => {
     const o = outer.current;
     const i = inner.current;
-    if (!active || !o || !i) return setOver(0);
+    if (!o || !i) return;
     // Measured as laid out on one line, ellipsis aside — and again whenever
     // the cell's width changes (window resize, the term column gliding).
     // The outer box clips, so its scrollWidth is the full text's width (an
     // inline span's own scrollWidth is always 0).
     const measure = () => {
-      const extra = o.scrollWidth - o.clientWidth;
+      const t = i.querySelector<HTMLElement>("[data-ex-target]");
+      const shift = t
+        ? aimAt(o, i, t, wrap, lines, lineHeightOf(o), getComputedStyle(o).direction === "rtl")
+        : 0;
+      setAim(shift);
+      if (!active || shift) return setOver(0);
+      // Wrapped: clamped, the inner box's own overflow; sliding (unclamped),
+      // how far it reaches past the outer box's lines.
+      const extra = wrap
+        ? Math.max(i.scrollHeight - i.clientHeight, i.offsetHeight - o.clientHeight)
+        : o.scrollWidth - o.clientWidth;
       setOver(extra > 2 ? Math.ceil(extra) : 0);
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(o);
     return () => ro.disconnect();
-  }, [active, children, title]);
+  }, [active, children, title, wrap, lines]);
+  useLayoutEffect(() => {
+    const o = outer.current;
+    if (!o || follower.current?.on || !(aim || o.scrollTop || o.scrollLeft)) return;
+    const rtl = !wrap && getComputedStyle(o).direction === "rtl";
+    scrollToAim(o, aim, wrap, rtl, active && !motionOff());
+  }, [aim, active, wrap]);
   useEffect(() => {
     const i = inner.current;
-    if (!over || !i || motionOff()) return;
+    if (!over || following || !i || motionOff()) return;
     const move = moveSeconds(over, GLANCE_ACCEL);
     const total = GLANCE_HOLD_START + move + GLANCE_HOLD_END + move;
     const at = (s: number) => s / total;
-    const end = `translateX(-${over}px)`;
+    const end = wrap ? `translateY(-${over}px)` : `translateX(-${over}px)`;
     const anim = i.animate(
       [
-        { transform: "translateX(0)", offset: 0 },
-        { transform: "translateX(0)", offset: at(GLANCE_HOLD_START), easing: MIN_JERK_EASING },
+        { transform: "none", offset: 0 },
+        { transform: "none", offset: at(GLANCE_HOLD_START), easing: MIN_JERK_EASING },
         { transform: end, offset: at(GLANCE_HOLD_START + move) },
         {
           transform: end,
           offset: at(GLANCE_HOLD_START + move + GLANCE_HOLD_END),
           easing: MIN_JERK_EASING,
         },
-        { transform: "translateX(0)", offset: 1 },
+        { transform: "none", offset: 1 },
       ],
       { duration: total * 1000, iterations: Infinity },
     );
     return () => anim.cancel();
-  }, [over]);
+  }, [over, wrap, following]);
+  const follow = {
+    [FOLLOW_ATTR]: "",
+    ...(cell ? { "data-back-cell": String(cell) } : {}),
+    ...(hidden ? { "aria-hidden": true } : {}),
+  };
+  const clip = `${following ? "overflow-auto lk-ex-follow" : "overflow-hidden"}${hidden ? " slip-cell-hidden" : ""}`;
+  if (wrap)
+    return (
+      <span
+        ref={outer}
+        title={title}
+        className={`${className} ${clip} whitespace-normal [overflow-wrap:anywhere]`}
+        style={{ maxHeight: `${lines * ROW_LINE_LH}em`, lineHeight: ROW_LINE_LH }}
+        {...follow}
+      >
+        <span
+          ref={inner}
+          className={
+            over || aim || following
+              ? "block will-change-transform"
+              : "block overflow-hidden text-ellipsis"
+          }
+          style={
+            over || aim || following
+              ? undefined
+              : { display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: lines }
+          }
+        >
+          {children}
+        </span>
+      </span>
+    );
   return (
     <span
       ref={outer}
       title={title}
-      className={`${className} overflow-hidden whitespace-nowrap ${over ? "" : "text-ellipsis"}`}
+      className={`${className} ${clip} whitespace-nowrap ${over || aim || following ? "" : "text-ellipsis"} ${aim || following ? "lk-ex-aimed" : ""}`}
+      {...follow}
     >
-      <span ref={inner} className={over ? "inline-block will-change-transform" : ""}>
+      <span ref={inner} className={over && !following ? "inline-block will-change-transform" : ""}>
         {children}
       </span>
     </span>
   );
+}
+
+/** A Glance cell's line height, px. */
+function lineHeightOf(o: HTMLElement): number {
+  return parseFloat(getComputedStyle(o).fontSize) * ROW_LINE_LH;
 }
 
 /**
@@ -1282,8 +1728,10 @@ function Glance({
  * slip fades (.lk-back in globals.css): the copy further down is the one
  * to answer now.
  */
-function Countdown({ due, back }: { due: number; back: boolean }) {
+function Countdown({ due, back, crack }: { due: number; back: boolean; crack?: string }) {
   const [now, setNow] = useState(() => Date.now());
+  // Still counting as the row mounted: an end seen here cracks live, once.
+  const [liveAtMount] = useState(() => due > now);
   useEffect(() => {
     const left = due - now;
     if (left <= 0 || left > 3_600_000) return;
@@ -1295,7 +1743,14 @@ function Countdown({ due, back }: { due: number; back: boolean }) {
   const text = useIntlayer("words-page");
   const left = due - now;
   if (left > 0) return <>{formatInterval(left)}</>;
-  return back ? <span className="lk-back">{text.back}</span> : <>{text.now}</>;
+  if (!back) return <>{text.now}</>;
+  return (
+    <>
+      <span className="lk-back">{text.back}</span>
+      {/* Locked now: cracked glass (`words.shatter`), keyed by the card. */}
+      {crack !== undefined && <Shatter seed={crack} live={liveAtMount} />}
+    </>
+  );
 }
 
 /** Due time (ms) of a stored card JSON. */
@@ -1309,9 +1764,6 @@ const dueOf = (card: string) => {
 
 const localDay = () => new Date().toLocaleDateString("en-CA");
 
-/** The request never reached the server: no network. */
-class OfflineError extends Error {}
-
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
@@ -1320,9 +1772,13 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
       headers: { "content-type": "application/json", ...init?.headers },
     });
   } catch {
-    throw new OfflineError("offline");
+    throw new OfflineError();
   }
-  if (!res.ok) throw new Error((await res.json().catch(() => null))?.error ?? res.statusText);
+  if (!res.ok) {
+    // The server's code and status, mapped to plain words where shown (lib/words/error-reason.ts).
+    const code = (await res.json().catch(() => null))?.error;
+    throw new ApiError(res.status, typeof code === "string" ? code : "");
+  }
   return res.json() as Promise<T>;
 }
 
@@ -1470,7 +1926,7 @@ export type DrillConfig = {
   imports?: boolean;
 };
 
-const WORDS: DrillConfig = {
+export const WORDS: DrillConfig = {
   base: "/words",
   title: "Word lists",
   intro: "An endless list: grade each word with 1 / 2 / 3 / 4 — it is saved at once. Z undoes.",
@@ -1502,7 +1958,10 @@ function useListParam(base: string): [string | null, (id: string | null) => void
   useEffect(() => {
     let first = read();
     const kept = ui.getState().listId;
-    if (first === null && kept) {
+    // The Word lists card on /home comes for the "Add a list" tree, not this
+    // tab's list.
+    const forAdding = location.hash === `#${WORDS_ADD_HASH}`;
+    if (first === null && kept && !forAdding) {
       const url = new URL(location.href);
       url.searchParams.set("list", kept);
       history.replaceState(history.state, "", url);
@@ -1523,6 +1982,7 @@ function useListParam(base: string): [string | null, (id: string | null) => void
       const url = new URL(location.href);
       if (next) url.searchParams.set("list", next);
       else url.searchParams.delete("list");
+      url.hash = ""; // done with the tree: coming back must not scroll to it again
       history.pushState(null, "", url);
       ui.setState({ listId: next });
       setId(next);
@@ -1535,14 +1995,36 @@ function useListParam(base: string): [string | null, (id: string | null) => void
 export default function WordsClient({
   config: given,
   voice = "off",
+  ytSongs = false,
+  importOn = false,
+  importAiOn = false,
+  pinch = false,
+  onboarding = false,
+  shatter = false,
+  dev = false,
 }: {
   config?: DrillConfig;
   /** Voice mode (docs/voice-mode.md): the flag's verdict for this user, from the server. */
   voice?: VoiceAccess;
+  /** YouTube songs (`read.youtube-songs`, or the owner): an example with a song clip gets its ▶. */
+  ytSongs?: boolean;
+  /** The Import button at the top (`import.any`: every user while on; the owner on or off). */
+  importOn?: boolean;
+  /** "Words with AI" on stored files (`words.import-ai`); credits are checked when the panel opens. */
+  importAiOn?: boolean;
+  /** The card-height pinch on the list (`words.pinch-card-height`, on by default). */
+  pinch?: boolean;
+  /** `words.onboarding`: the walkthrough and its "?" by the heading (/words only, not /alphabet). */
+  onboarding?: boolean;
+  /** `words.shatter` (lib/words/shatter-gate.ts): a locked "↓ back" slip shows cracked glass. */
+  shatter?: boolean;
+  /** Holds `dev`: debug mode also offers whisper mode and the swipe's feel and tuner. */
+  dev?: boolean;
 }) {
   // /words's own title and intro follow the app's language; other drills
   // (/alphabet) bring theirs.
   const text = useIntlayer("words-page");
+  const whyText = useIntlayer("words-status");
   const [wordsTitle, wordsIntro, wordsAll] = [
     text.title.value,
     text.intro.value,
@@ -1555,7 +2037,7 @@ export default function WordsClient({
   const [allLists, setLists] = useState<WordList[] | null>(null);
   const [catalog, setCatalog] = useState<CatalogMeta[] | null>(null);
   const [listId, setListId] = useListParam(config.base);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ErrorReason | null>(null);
   /** The lists shown came from the offline copy. */
   const [offline, setOffline] = useState(false);
   useOfflineShell();
@@ -1577,7 +2059,7 @@ export default function WordsClient({
       if (cached) {
         setLists(withPendingRenames(cached, await queued()));
         setOffline(true);
-      } else setError((e as Error).message);
+      } else setError(reasonOf(e, "lists"));
     }
   }, []);
 
@@ -1663,7 +2145,9 @@ export default function WordsClient({
   if (error)
     return (
       <div className="p-8 text-red-400">
-        {error === "Login required" ? text.signInToUse : error}
+        {error === "signIn"
+          ? text.signInToUse
+          : fill(text.couldntLoad.value, { error: reasonText(whyText, error) })}
       </div>
     );
   if (!lists || !catalog || !fullCatalog)
@@ -1697,22 +2181,27 @@ export default function WordsClient({
     return (
       <>
         {undoToast}
-        <Study
-          key={listId}
-          config={config}
-          lists={studying}
-          catalog={fullCatalog}
-          voice={voice}
-          title={
-            listId === ALL
-              ? (config.allTitle ?? `All ${config.title.toLowerCase()}`)
-              : (lists.find((l) => l.id === listId)?.name ?? studying[0].name)
-          }
-          onExit={() => {
-            setListId(null);
-            refreshLists();
-          }}
-        />
+        <YtClipProvider on={ytSongs}>
+          <Study
+            key={listId}
+            config={config}
+            lists={studying}
+            catalog={fullCatalog}
+            voice={voice}
+            pinch={pinch}
+            shatter={shatter}
+            dev={dev}
+            title={
+              listId === ALL
+                ? (config.allTitle ?? `All ${config.title.toLowerCase()}`)
+                : (lists.find((l) => l.id === listId)?.name ?? studying[0].name)
+            }
+            onExit={() => {
+              setListId(null);
+              refreshLists();
+            }}
+          />
+        </YtClipProvider>
       </>
     );
 
@@ -1724,11 +2213,10 @@ export default function WordsClient({
         lists={lists}
         catalog={fullCatalog}
         offline={offline}
+        importOn={importOn && !!config.imports}
+        importAiOn={importAiOn}
+        onboarding={onboarding && !given}
         onOpen={setListId}
-        onCreated={async (id) => {
-          await refreshLists();
-          setListId(id);
-        }}
         onRefresh={refreshLists}
         onDelete={(list, isGroup) => deleter.remove({ list, isGroup })}
         onRename={renameList}
@@ -1780,7 +2268,7 @@ function UndoDeleteToast({ doomed, onUndo }: { doomed: DoomedList; onUndo: () =>
       <button
         ref={undo}
         onClick={onUndo}
-        className="min-h-11 min-w-11 shrink-0 rounded-lg px-3 font-medium text-[oklch(0.5_0.15_250)] hover:bg-[oklch(0.5_0_0/0.1)] dark:text-[oklch(0.78_0.12_250)]"
+        className="min-h-11 min-w-11 shrink-0 rounded-lg px-3 font-medium text-[oklch(0.5_0.165_22.3)] hover:bg-[oklch(0.5_0_0/0.1)] dark:text-[oklch(0.78_0.132_22.3)]"
       >
         {text.undoDelete}
       </button>
@@ -1788,7 +2276,7 @@ function UndoDeleteToast({ doomed, onUndo }: { doomed: DoomedList; onUndo: () =>
       <span
         aria-hidden
         className="lk-undo-timer pointer-events-none absolute inset-x-3 bottom-0 h-0.5 origin-left rounded-full bg-[oklch(0.5_0_0/0.35)] rtl:origin-right"
-        style={{ animationDuration: `${UNDO_MS}ms` }}
+        style={{ animationDuration: `${undoMs()}ms` }}
       />
     </div>
   );
@@ -1897,8 +2385,11 @@ function SortableListRow({
   onRename,
   keys,
   displayName,
+  fresh,
 }: {
   list: WordList;
+  /** Just added from the "Add a list" tree: outlined while its toast is up. */
+  fresh?: boolean;
   /** The name as shown: inside a language group, without the language prefix. */
   displayName: string;
   /** A hardware keyboard is in use: show the row's number key. */
@@ -1947,7 +2438,10 @@ function SortableListRow({
       }}
       data-list-row={l.id}
       data-group={isGroup || undefined}
+      data-fresh={fresh || undefined}
       className={`relative flex min-h-14 items-center rounded-lg ps-0.5 pe-1 ${
+        fresh ? "ring-2 ring-[oklch(0.65_0.15_155)] " : ""
+      }${
         isDragging
           ? "z-10 bg-[oklch(0.5_0_0/0.14)] ring-1 ring-[oklch(0.5_0_0/0.35)] shadow-lg"
           : isGroup
@@ -2005,7 +2499,7 @@ function SortableListRow({
             }}
             onBlur={(e) => endEdit(e.currentTarget.value)}
             // 16px text: phones do not zoom into the field.
-            className="w-full min-h-11 rounded-md px-2 text-base font-medium bg-[oklch(1_0_0/0.7)] dark:bg-[oklch(0.2_0_0/0.7)] ring-1 ring-[oklch(0.5_0_0/0.35)] focus:outline-none focus:ring-2 focus:ring-[oklch(0.6_0.15_250)]"
+            className="w-full min-h-11 rounded-md px-2 text-base font-medium bg-[oklch(1_0_0/0.7)] dark:bg-[oklch(0.2_0_0/0.7)] ring-1 ring-[oklch(0.5_0_0/0.35)] focus:outline-none focus:ring-2 focus:ring-[oklch(0.6_0.165_22.3)]"
           />
         </form>
       ) : (
@@ -2014,7 +2508,7 @@ function SortableListRow({
         <button
           type="button"
           data-open-list={l.id}
-          className="flex min-h-14 min-w-0 flex-1 items-center gap-2 self-stretch rounded-md py-2 ps-1 text-start focus-visible:outline-2 focus-visible:outline-[oklch(0.6_0.15_250)]"
+          className="flex min-h-14 min-w-0 flex-1 items-center gap-2 self-stretch rounded-md py-2 ps-1 text-start focus-visible:outline-2 focus-visible:outline-[oklch(0.6_0.165_22.3)]"
           onClick={() => onOpen(l.id)}
           title={
             (isGroup ? `${text.groupRowHint.value}\n` : "") +
@@ -2188,8 +2682,10 @@ function ListPicker({
   lists,
   catalog,
   offline,
+  importOn,
+  importAiOn,
+  onboarding,
   onOpen,
-  onCreated,
   onRefresh,
   onDelete,
   onRename,
@@ -2200,10 +2696,15 @@ function ListPicker({
   catalog: CatalogMeta[];
   /** Showing the offline copy of the lists. */
   offline: boolean;
+  /** Show the Import button and panel at the top (ImportPanel.tsx). */
+  importOn: boolean;
+  /** "Words with AI" on stored files, if the user's credits cover it. */
+  importAiOn: boolean;
+  /** The walkthrough's "?" after the heading (WordsOnboarding.tsx). */
+  onboarding: boolean;
   onOpen: (id: string) => void;
-  onCreated: (id: string) => void;
   /** Reload the lists from the server. */
-  onRefresh: () => void;
+  onRefresh: () => Promise<void>;
   /** Delete a row, with Undo (the toast is the parent's). */
   onDelete: (list: WordList, isGroup: boolean) => void;
   onRename: (id: string, name: string) => void;
@@ -2213,6 +2714,7 @@ function ListPicker({
   const groupSource = groupSourceOf(config);
   const isGroup = (l: WordList) => l.source === groupSource;
   const text = useIntlayer("words-page");
+  const whyText = useIntlayer("words-status");
   const phraseText = useIntlayer("words-phrases");
   const catalogById = useMemo(() => new Map(catalog.map((c) => [c.id, c])), [catalog]);
   const isPhrase = (l: WordList) => isPhraseMeta(catalogById.get(l.source ?? ""));
@@ -2224,7 +2726,7 @@ function ListPicker({
   const [download, setDownload] = useState<{
     done: number;
     total: number;
-    error?: string;
+    error?: ErrorReason;
   } | null>(null);
 
   // Folded groups, per tab (docs/ui-state.md: session `lk:ui:words`).
@@ -2294,9 +2796,7 @@ function ListPicker({
   const [busy, setBusy] = useState(false);
   // Imported decks are already lists; only the built-in catalogs can be added.
   const builtIn = useMemo(() => catalog.filter((c) => !c.path), [catalog]);
-  const langs = useMemo(() => [...new Set(builtIn.map((c) => c.lang))], [builtIn]);
-  const [lang, setLang] = useState<string>("");
-  const added = new Set(lists.map((l) => l.source));
+  const added = new Set(lists.flatMap((l) => (l.source ? [l.source] : [])));
   const studyable = lists.filter((l) => !isGroup(l));
 
   // 1–9 open the matching row, 0 studies everything — no mouse needed.
@@ -2306,7 +2806,8 @@ function ListPicker({
       const t = e.target as HTMLElement;
       if (t.tagName === "INPUT" || t.tagName === "TEXTAREA") return;
       // Keys inside a row's ⋯ menu or the Undo toast are theirs.
-      if (t.closest?.('[role="menu"], [data-undo-delete]')) return;
+      if (t.closest?.('[role="menu"], [role="dialog"], [data-undo-delete], [data-added-toast]'))
+        return;
       const n = Number(e.key);
       if (e.key === "0" && studyable.length > 1) onOpen(ALL);
       else if (n >= 1 && n <= 9 && items[n - 1]) onOpen(items[n - 1].id);
@@ -2315,41 +2816,223 @@ function ListPicker({
     return () => window.removeEventListener("keydown", onKey);
   }, [items, studyable.length, onOpen]);
 
-  const add = async (c: CatalogMeta) => {
+  // "Add a list" as a tree with checkboxes (lib/words/add-tree.ts): tick
+  // lists, languages or whole branches, then add them all in one go. Adding
+  // never starts studying: the learner stays here and opens a list himself.
+  // Languages in the order of Settings → Preferred languages (lib/lang-order.ts),
+  // the rest after them as the catalog has them.
+  const { langs: preferred } = usePreferredLangs();
+  const addTree = useMemo(
+    () =>
+      orderByPreferred(
+        buildAddTree(builtIn, SCENARIOS, EXTERNAL_SEARCHES),
+        (n) => (n.kind === "lang" ? n.lang : null),
+        preferred,
+      ),
+    [builtIn, preferred],
+  );
+  // A link to #add-list arrives before the tree exists, so the browser finds
+  // nothing to scroll to; scroll once the tree is on the page.
+  useEffect(() => {
+    if (location.hash === `#${WORDS_ADD_HASH}`) {
+      document.getElementById(WORDS_ADD_HASH)?.scrollIntoView({ block: "start" });
+    }
+  }, []);
+  const [ticked, setTicked] = useState<Set<string>>(() => new Set());
+  const [openKeys, setOpenKeys] = useState<Set<string>>(
+    () =>
+      loadAddOpen(config.base) ??
+      defaultOpen(
+        addTree,
+        studyable.map((l) => l.lang),
+        typeof navigator === "undefined" ? [] : [...(navigator.languages ?? [])],
+      ),
+  );
+  // Folding a node hides its whole branch; unfolding it shows its branches as
+  // they were (the first time, all of them open). Kept per device.
+  const toggleOpen = (node: AddNode) =>
+    setOpenKeys((s) => {
+      const n = toggleOpenKey(node, s);
+      saveAddOpen(config.base, n);
+      return n;
+    });
+  const [addedNow, setAddedNow] = useState<AddedNow | null>(null);
+  const fresh = useMemo(() => new Set(addedNow?.ids ?? []), [addedNow]);
+  /** A built-in list's name in the toast: a phrase deck by its scenario. */
+  const addName = (c: CatalogMeta) =>
+    isPhraseMeta(c) && c.scenario ? scenarioName(c.scenario) : c.name;
+
+  // A list's (or a band's) preview before adding it (ListPreview.tsx): its
+  // entries load only once it opens. Focus goes back to its eye on close.
+  const [preview, setPreview] = useState<{ title: string; lists: CatalogMeta[] } | null>(null);
+  const previewFrom = useRef<HTMLElement | null>(null);
+  const openPreview = (lists: CatalogMeta[], title: string, from: HTMLElement) => {
+    previewFrom.current = from;
+    setPreview({ title, lists });
+  };
+  const previewSources = useMemo(
+    () =>
+      (preview?.lists ?? []).map((c) => ({
+        id: c.id,
+        count: c.count,
+        path: catalogPath(config.base, c),
+      })),
+    [preview, config.base],
+  );
+  const fetchPreview = useCallback(
+    (path: string) => loadCatalog<{ entries: Entry[] }>(path).then((d) => d.entries),
+    [],
+  );
+
+  // "Arrange by language" (lib/words/arrange.ts): every list he has into
+  // language → kind → lists in learning order, with Undo while it shows.
+  const { locale } = useLocale();
+  const [arrangedNow, setArrangedNow] = useState<{
+    before: { id: string; parentId: string | null }[];
+    made: string[];
+    at: number;
+  } | null>(null);
+  const arrange = async () => {
+    const index = new Map(catalog.map((c, i) => [c.id, i]));
+    const labels = {
+      freq: text.freqLists.value,
+      phrase: phraseText.phrases.value,
+      exam: text.examLists.value,
+    };
+    const plan = planArrange(lists, {
+      isGroup,
+      metaOf: (l) => catalogById.get(l.source ?? ""),
+      catalogIndex: (l) => index.get(l.source ?? "") ?? catalog.length,
+      kindLabels: labels,
+    });
+    const before = flat.map((r) => ({ id: r.id, parentId: r.parentId }));
+    const ids = new Map<string, string>();
     setBusy(true);
     try {
-      const { list } = await api<{ list: WordList }>("/api/words/lists", {
-        method: "POST",
-        body: JSON.stringify({ name: c.name, lang: c.lang, source: c.id }),
-      });
-      // A phrase deck is still added if placing it fails; it shows at the top level.
-      if (isPhraseMeta(c)) await placePhrase(list).catch(() => {});
-      onCreated(list.id);
+      for (const g of plan.make) {
+        const { list } = await api<{ list: WordList }>("/api/words/lists", {
+          method: "POST",
+          body: JSON.stringify({
+            name: g.kind ? labels[g.kind] : langName(g.lang, locale),
+            lang: g.lang,
+            source: groupSource,
+          }),
+        });
+        ids.set(g.key, list.id);
+      }
+      const order = plan.order(ids);
+      await api("/api/words/lists", { method: "PATCH", body: JSON.stringify({ order }) });
+      setArrangedNow({ before, made: [...ids.values()], at: Date.now() });
+    } finally {
+      await onRefresh().catch(() => {});
+      setBusy(false);
+    }
+  };
+  const undoArrange = async (a: NonNullable<typeof arrangedNow>) => {
+    setArrangedNow(null);
+    setBusy(true);
+    try {
+      await api("/api/words/lists", { method: "PATCH", body: JSON.stringify({ order: a.before }) });
+      // The groups it made are empty again now.
+      for (const id of a.made) await api(`/api/words/lists/${id}`, { method: "DELETE" });
+    } finally {
+      await onRefresh().catch(() => {});
+      setBusy(false);
+    }
+  };
+  useEffect(() => {
+    if (!arrangedNow) return;
+    const t = setTimeout(() => setArrangedNow(null), undoMs());
+    return () => clearTimeout(t);
+  }, [arrangedNow]);
+
+  /** Add these built-in lists in one go (Add selected, or a language's Add all). */
+  const addLists = async (all: CatalogMeta[]) => {
+    const picks = all.filter((c) => !added.has(c.id));
+    if (!picks.length) return;
+    setBusy(true);
+    let nodes = lists;
+    const done: AddedNow = { ids: [], names: [], made: [], at: Date.now() };
+    try {
+      for (const c of picks) {
+        const { list } = await api<{ list: WordList }>("/api/words/lists", {
+          method: "POST",
+          body: JSON.stringify({ name: c.name, lang: c.lang, source: c.id }),
+        });
+        done.ids.push(list.id);
+        done.names.push(addName(c));
+        nodes = [...nodes, list];
+        // A phrase deck is still added if placing it fails; it shows at the top level.
+        if (isPhraseMeta(c)) {
+          const placed = await placePhrase(list, nodes).catch(() => null);
+          if (placed) {
+            nodes = placed.nodes;
+            if (placed.group) done.made.push(placed.group);
+          }
+        }
+      }
+    } catch (e) {
+      done.error = reasonOf(e, "add");
+    }
+    setTicked((t) => new Set([...t].filter((id) => !picks.some((c) => c.id === id))));
+    await onRefresh().catch(() => {});
+    setBusy(false);
+    setAddedNow(done);
+  };
+
+  const undoAdd = async (a: AddedNow) => {
+    setAddedNow(null);
+    setBusy(true);
+    try {
+      // The lists first, then any Phrases group made for them (empty by then).
+      for (const id of [...a.ids, ...a.made])
+        await api(`/api/words/lists/${id}`, { method: "DELETE" }).catch(() => {});
+      await onRefresh().catch(() => {});
     } finally {
       setBusy(false);
     }
   };
 
+  // The toast runs out on its own; the new rows lose their outline with it.
+  useEffect(() => {
+    if (!addedNow) return;
+    const t = setTimeout(() => setAddedNow(null), undoMs());
+    return () => clearTimeout(t);
+  }, [addedNow]);
+  // Bring the first new row into view (it may sit inside a folded group).
+  useEffect(() => {
+    const id = addedNow?.ids[0];
+    if (!id) return;
+    requestAnimationFrame(() =>
+      document
+        .querySelector(`[data-list-row="${id}"]`)
+        ?.scrollIntoView({ block: "nearest", behavior: motionOff() ? "auto" : "smooth" }),
+    );
+  }, [addedNow]);
+
   /**
    * Put a newly added phrase deck where it belongs: language → Phrases →
    * scenario. The language's Phrases group is made when it has none, inside
    * the language's own group when there is one (lib/words/phrases.ts).
+   * `nodes` is the tree so far, the new list included; the tree after is returned.
    */
-  const placePhrase = async (list: WordList) => {
-    let nodes = [...lists, list];
+  const placePhrase = async (list: WordList, before: WordList[]) => {
+    let nodes = before;
     const label = phraseText.phrases.value;
     const home = phraseHome(flatten(nodes), list.lang, isGroup, isPhrase, label);
     let phrasesGroup = home.phrasesGroup;
+    let group: string | undefined;
     if (!phrasesGroup) {
       const { list: g } = await api<{ list: WordList }>("/api/words/lists", {
         method: "POST",
         body: JSON.stringify({ name: label, lang: list.lang, source: groupSource }),
       });
-      phrasesGroup = g.id;
+      phrasesGroup = group = g.id;
       nodes = applyOrder([...nodes, g], moveUnder(flatten([...nodes, g]), g.id, home.langGroup));
     }
     const order = moveUnder(flatten(nodes), list.id, phrasesGroup);
     await api("/api/words/lists", { method: "PATCH", body: JSON.stringify({ order }) });
+    return { nodes: applyOrder(nodes, order), group };
   };
 
   /** A row's name: phrase decks name their scenario in the UI's language. */
@@ -2370,6 +3053,13 @@ function ListPicker({
     return shownName(row, parent);
   };
 
+  // The Import button and its panel (ImportPanel.tsx): a list made from a
+  // table shows up in the lists at once.
+  const importPanel = useImportPanel({
+    onAdded: () => void onRefresh(),
+    aiOn: importAiOn,
+  });
+
   const addGroup = async () => {
     const name = prompt(text.groupName.value)?.trim();
     if (!name) return;
@@ -2383,8 +3073,15 @@ function ListPicker({
   return (
     <div className="max-w-3xl mx-auto p-4 sm:p-8 space-y-8">
       <div>
-        <h1 className="text-2xl font-semibold">{config.title}</h1>
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-0.5">
+            <h1 className="min-w-0 text-2xl font-semibold">{config.title}</h1>
+            {onboarding && <WordsOnboarding />}
+          </div>
+          {importOn && importPanel.button}
+        </div>
         <p className="opacity-70 text-sm mt-1">{config.intro}</p>
+        {importOn && importPanel.panel}
         <div className="flex flex-wrap items-center gap-3 mt-3 text-sm">
           {offline ? (
             <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-700 dark:text-amber-300">
@@ -2400,7 +3097,7 @@ function ListPicker({
                     setDownload({ done, total }),
                   );
                 } catch (e) {
-                  setDownload({ done: 0, total: 0, error: (e as Error).message });
+                  setDownload({ done: 0, total: 0, error: reasonOf(e, "download") });
                 }
               }}
               className="px-3 py-1.5 rounded bg-black/10 dark:bg-white/10 hover:bg-black/15 dark:hover:bg-white/20 disabled:opacity-50"
@@ -2413,7 +3110,7 @@ function ListPicker({
           {download && !offline && (
             <span className="opacity-70 tabular-nums">
               {download.error
-                ? fill(text.downloadFailed.value, { error: download.error })
+                ? fill(text.downloadFailed.value, { error: reasonText(whyText, download.error) })
                 : download.done < download.total
                   ? fill(text.downloading.value, { done: download.done, total: download.total })
                   : text.savedOnDevice}
@@ -2425,7 +3122,7 @@ function ListPicker({
       {studyable.length > 1 && (
         <button
           onClick={() => onOpen(ALL)}
-          className="w-full flex items-center gap-3 rounded-lg bg-emerald-500/20 dark:bg-emerald-700/40 hover:bg-emerald-500/30 dark:hover:bg-emerald-700/60 px-4 py-3 text-left"
+          className="w-full flex items-center gap-3 rounded-lg bg-gold-300/50 dark:bg-gold-300/20 hover:bg-gold-300/70 dark:hover:bg-gold-300/30 px-4 py-3 text-left"
         >
           {keys && <kbd className="text-xs opacity-50">0</kbd>}
           <span className="flex-1">
@@ -2468,6 +3165,7 @@ function ListPicker({
                   onRename={(name) => onRename(row.id, name)}
                   keys={keys}
                   displayName={rowName(row)}
+                  fresh={fresh.has(row.id)}
                 />
               ))}
             </SortableContext>
@@ -2482,85 +3180,501 @@ function ListPicker({
         >
           {text.newGroup}
         </button>
+        {studyable.length > 1 &&
+          (arrangedNow ? (
+            <span className="flex items-center gap-2 text-sm" data-arranged>
+              <span className="opacity-70">{text.arranged}</span>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => undoArrange(arrangedNow)}
+                data-undo-arrange
+                className="min-h-11 rounded-lg px-3 font-medium text-[oklch(0.5_0.14_155)] hover:bg-[oklch(0.5_0_0/0.1)] disabled:opacity-40 dark:text-[oklch(0.78_0.13_155)]"
+              >
+                {text.undoArrange}
+              </button>
+            </span>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={arrange}
+              data-arrange-lists
+              className="text-sm px-3 py-1.5 rounded bg-[oklch(0.5_0_0/0.12)] hover:bg-[oklch(0.5_0_0/0.2)] disabled:opacity-40"
+            >
+              {text.arrangeLists}
+            </button>
+          ))}
         {config.imports && <ImportLink />}
       </div>
 
-      <div className="space-y-3">
+      <div id={WORDS_ADD_HASH} className="scroll-mt-20 space-y-2" data-add-tree>
         <h2 className="text-sm font-medium opacity-80">{text.addList}</h2>
-        <div className="flex flex-wrap gap-2">
-          {langs.map((l) => (
-            <button
-              key={l}
-              onClick={() => setLang(l)}
-              className={`px-3 py-1 rounded text-sm ${l === lang ? "bg-black/20 dark:bg-white/25" : "bg-black/10 dark:bg-white/10 hover:bg-black/15 dark:hover:bg-white/20"}`}
-            >
-              {l}
-            </button>
+        <div role="tree" aria-multiselectable className="-mx-2">
+          {addTree.map((n) => (
+            <AddTreeNode
+              key={n.key}
+              node={n}
+              depth={0}
+              ticked={ticked}
+              added={added}
+              openKeys={openKeys}
+              busy={busy}
+              onTick={(node) => setTicked((t) => toggleTick(node, t, added))}
+              onToggleOpen={toggleOpen}
+              onAdd={addLists}
+              onPreview={openPreview}
+              scenarioName={scenarioName}
+            />
           ))}
         </div>
-        {lang &&
-          (() => {
-            const ofLang = builtIn.filter((c) => c.lang === lang);
-            const words = ofLang.filter((c) => !isPhraseMeta(c) && !c.exam);
-            // exam lists by exam, in catalog order (CET-4 before CET-6, N5 before N1)
-            const exams = [...new Set(ofLang.filter((c) => c.exam).map((c) => c.exam!))].map(
-              (exam) => ofLang.filter((c) => c.exam === exam),
-            );
-            const phrases = ofLang
-              .filter((c) => isPhraseMeta(c) && c.scenario)
-              .sort((a, b) => SCENARIOS.indexOf(a.scenario!) - SCENARIOS.indexOf(b.scenario!));
-            const row = (c: CatalogMeta, name: string) => (
-              <div key={c.id} className="flex items-center gap-3 text-sm">
-                <span className="flex-1">{name}</span>
-                <span className="opacity-50 tabular-nums">{c.count}</span>
-                <button
-                  disabled={busy || added.has(c.id)}
-                  onClick={() => add(c)}
-                  className="px-3 py-1 rounded bg-black/10 dark:bg-white/10 hover:bg-black/15 dark:hover:bg-white/20 disabled:opacity-40"
-                >
-                  {added.has(c.id) ? text.added : text.add}
-                </button>
-              </div>
-            );
-            return (
-              <div className="space-y-1">
-                {words.map((c) => row(c, c.name))}
-                {words[0] && (
-                  <p className="fs-11 opacity-40 pt-2">
-                    {words[0].source} — {words[0].license}
-                  </p>
-                )}
-                {exams.length > 0 && (
-                  <div className="space-y-1 pt-3" data-add-exams>
-                    <h3 className="text-xs font-medium opacity-70">{text.examLists}</h3>
-                    {exams.map((decks) => (
-                      <div key={decks[0].exam} className="space-y-1 pt-1">
-                        <h4 className="fs-11 font-medium opacity-60">{decks[0].exam}</h4>
-                        {decks.map((c) => row(c, c.name))}
-                      </div>
-                    ))}
-                    {[...new Set(exams.flat().map((c) => `${c.source} — ${c.license}`))].map(
-                      (credit) => (
-                        <p key={credit} className="fs-11 opacity-40 pt-2">
-                          {credit}
-                        </p>
-                      ),
-                    )}
-                  </div>
-                )}
-                {phrases.length > 0 && (
-                  <div className="space-y-1 pt-3" data-add-phrases>
-                    <h3 className="text-xs font-medium opacity-70">{phraseText.phrases}</h3>
-                    {phrases.map((c) => row(c, scenarioName(c.scenario!)))}
-                    <p className="fs-11 opacity-40 pt-2">
-                      {phrases[0].source} — {phrases[0].license}
-                    </p>
-                  </div>
-                )}
-              </div>
-            );
-          })()}
+        <div className="flex flex-wrap items-center gap-3 pt-1">
+          <button
+            disabled={busy || ![...ticked].some((id) => !added.has(id))}
+            onClick={() => addLists(tickedInOrder(addTree, ticked))}
+            data-add-selected
+            className="min-h-11 rounded-lg bg-[oklch(0.55_0.14_155)] px-4 text-sm font-medium text-[oklch(0.99_0_0)] hover:bg-[oklch(0.5_0.14_155)] disabled:opacity-40"
+          >
+            {text.addSelected}
+          </button>
+        </div>
+        {[
+          ...new Set(
+            builtIn
+              .filter((c) => ticked.has(c.id) || openKeys.has(`lang:${c.lang}`))
+              .map((c) => `${c.source} — ${c.license}`),
+          ),
+        ].map((credit) => (
+          <p key={credit} className="fs-11 opacity-40">
+            {credit}
+          </p>
+        ))}
       </div>
+      {preview && (
+        <ListPreview
+          title={preview.title}
+          lang={preview.lists[0]?.lang ?? ""}
+          sources={previewSources}
+          fetchEntries={fetchPreview}
+          allAdded={preview.lists.every((c) => added.has(c.id))}
+          busy={busy}
+          onAdd={() => {
+            const lists = preview.lists;
+            setPreview(null);
+            void addLists(lists);
+          }}
+          onClose={() => setPreview(null)}
+          returnTo={previewFrom}
+        />
+      )}
+      {addedNow && (
+        <AddedToast
+          key={addedNow.at}
+          added={addedNow}
+          onStart={
+            addedNow.ids.length === 1 && !addedNow.error
+              ? () => {
+                  setAddedNow(null);
+                  onOpen(addedNow.ids[0]);
+                }
+              : undefined
+          }
+          onUndo={addedNow.ids.length ? () => undoAdd(addedNow) : undefined}
+        />
+      )}
+    </div>
+  );
+}
+
+/** What one "Add selected" did: the new lists, any group made for them, a failure. */
+type AddedNow = {
+  ids: string[];
+  names: string[];
+  made: string[];
+  error?: ErrorReason;
+  at: number;
+};
+
+/**
+ * One node of the "Add a list" tree: the whole row ticks it (a language or a
+ * branch ticks everything under it), the arrow folds it. Flat: depth is shown
+ * by indentation and type weight, with no box per level.
+ */
+function AddTreeNode({
+  node,
+  depth,
+  ticked,
+  added,
+  openKeys,
+  busy,
+  onTick,
+  onToggleOpen,
+  onAdd,
+  onPreview,
+  scenarioName,
+}: {
+  node: AddNode<CatalogMeta>;
+  depth: number;
+  ticked: ReadonlySet<string>;
+  added: ReadonlySet<string>;
+  openKeys: ReadonlySet<string>;
+  busy: boolean;
+  onTick: (node: AddNode<CatalogMeta>) => void;
+  onToggleOpen: (node: AddNode<CatalogMeta>) => void;
+  /** One tap adds these lists: a language's "Add all", a coverage band. */
+  onAdd: (lists: CatalogMeta[]) => void;
+  /** The eye on a list's row or a band: preview its entries before adding. */
+  onPreview: (lists: CatalogMeta[], title: string, from: HTMLElement) => void;
+  scenarioName: (s: Scenario) => string;
+}) {
+  const text = useIntlayer("words-page");
+  const phraseText = useIntlayer("words-phrases");
+  const { locale } = useLocale();
+  const box = useRef<HTMLInputElement>(null);
+  const state = tickState(node, ticked, added);
+  useEffect(() => {
+    if (box.current) box.current.indeterminate = state.mixed;
+  }, [state.mixed]);
+  if (node.kind === "external")
+    return (
+      <ExternalNode
+        node={node}
+        depth={depth}
+        open={openKeys.has(node.key)}
+        onToggleOpen={() => onToggleOpen(node)}
+      />
+    );
+  // A branch with nothing to add (only exams we cannot ship) has no checkbox.
+  const tickable = leavesOf(node).length > 0;
+  const label =
+    node.kind === "lang"
+      ? langName(node.lang, locale)
+      : node.kind === "family"
+        ? node.family === "freq"
+          ? text.freqLists.value
+          : node.family === "exam"
+            ? text.examLists.value
+            : phraseText.phrases.value
+        : node.kind === "exam"
+          ? node.exam
+          : node.meta.scenario
+            ? scenarioName(node.meta.scenario as Scenario)
+            : // the language is the row above: "Japanese · JLPT N5" → "JLPT N5"
+              node.meta.name.replace(/^[^·]*·\s*/, "");
+  const open = node.kind !== "list" && openKeys.has(node.key);
+  const weight =
+    node.kind === "lang" ? "font-semibold" : node.kind === "list" ? "" : "font-medium opacity-80";
+  return (
+    <div
+      role="treeitem"
+      aria-expanded={node.kind === "list" ? undefined : open}
+      aria-selected={state.checked}
+    >
+      <div
+        className="flex min-h-11 items-center rounded-lg pe-2 hover:bg-[oklch(0.5_0_0/0.07)]"
+        style={{ paddingInlineStart: `calc(${depth} * 1.25rem)` }}
+        data-add-node={node.key}
+      >
+        {node.kind === "list" ? (
+          <span className="w-9 shrink-0" aria-hidden />
+        ) : (
+          <button
+            type="button"
+            onClick={() => onToggleOpen(node)}
+            aria-label={fill((open ? text.collapseGroup : text.expandGroup).value, { name: label })}
+            className="grid h-11 w-9 shrink-0 place-items-center text-sm opacity-60 hover:opacity-100"
+          >
+            <span
+              className={`inline-block transition-transform ${open ? "rotate-90" : "rtl:rotate-180"}`}
+            >
+              ▸
+            </span>
+          </button>
+        )}
+        {/* The whole row is the checkbox's label: tapping anywhere on it ticks it. */}
+        <label
+          className={`flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-3 text-sm ${weight} ${state.disabled ? "cursor-default" : ""}`}
+        >
+          {tickable ? (
+            <input
+              ref={box}
+              type="checkbox"
+              checked={state.checked}
+              disabled={state.disabled || busy}
+              onChange={() => onTick(node)}
+              className="size-4 shrink-0 accent-[oklch(0.55_0.14_155)]"
+            />
+          ) : (
+            <span className="size-4 shrink-0" aria-hidden />
+          )}
+          <span className="min-w-0 flex-1 truncate">{label}</span>
+          {node.kind === "list" &&
+            (added.has(node.meta.id) ? (
+              <span className="fs-11 opacity-50">{text.added}</span>
+            ) : (
+              <span className="fs-11 tabular-nums opacity-40">{node.meta.count}</span>
+            ))}
+        </label>
+        {/* The eye sits outside the label: it previews, the rest of the row ticks. */}
+        {node.kind === "list" && (
+          <PreviewButton
+            name={label}
+            onOpen={(from) =>
+              onPreview([node.meta], `${langName(node.meta.lang, locale)} · ${label}`, from)
+            }
+          />
+        )}
+        {/* Folded, a language is only its row: no Add all, no bands, no children. */}
+        {node.kind === "lang" && open && !state.disabled && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onAdd(leavesOf(node))}
+            data-add-all={node.lang}
+            className="min-h-11 shrink-0 rounded-lg px-3 text-sm font-medium text-[oklch(0.5_0.14_155)] hover:bg-[oklch(0.5_0_0/0.1)] disabled:opacity-40 dark:text-[oklch(0.78_0.13_155)]"
+          >
+            {text.addAll}
+          </button>
+        )}
+      </div>
+      {/* A language's one-tap coverage bands are part of its branch: they fold with it. */}
+      {node.kind === "lang" && open && (
+        <CoverageBands
+          lists={freqListsOf(node)}
+          added={added}
+          busy={busy}
+          depth={depth + 1}
+          onAdd={onAdd}
+          onPreview={onPreview}
+        />
+      )}
+      {open && (
+        <div role="group">
+          {node.children.map((c) => (
+            <AddTreeNode
+              key={c.key}
+              node={c}
+              depth={depth + 1}
+              ticked={ticked}
+              added={added}
+              openKeys={openKeys}
+              busy={busy}
+              onTick={onTick}
+              onToggleOpen={onToggleOpen}
+              onAdd={onAdd}
+              onPreview={onPreview}
+              scenarioName={scenarioName}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * An exam we cannot ship (docs/word-deck-sources.md, "Not shipped"): its name
+ * and a muted "not included"; unfolded, search links only (never a link to a
+ * specific deck or file) and a pointer to the Anki import, so the flow is
+ * search → download → import. No checkbox: there is nothing to add.
+ */
+function ExternalNode({
+  node,
+  depth,
+  open,
+  onToggleOpen,
+}: {
+  node: { key: string; search: ExternalSearch };
+  depth: number;
+  open: boolean;
+  onToggleOpen: () => void;
+}) {
+  const text = useIntlayer("words-page");
+  const label = node.search.level ?? node.search.exam;
+  const links = searchLinks(node.search);
+  const link = "underline decoration-[oklch(0.5_0_0/0.4)] underline-offset-2 hover:opacity-100";
+  return (
+    <div role="treeitem" aria-expanded={open} data-add-external={node.search.id}>
+      <button
+        type="button"
+        onClick={onToggleOpen}
+        aria-label={fill((open ? text.collapseGroup : text.expandGroup).value, { name: label })}
+        className="flex min-h-11 w-full items-center gap-3 rounded-lg pe-2 text-start text-sm hover:bg-[oklch(0.5_0_0/0.07)]"
+        style={{ paddingInlineStart: `calc(${depth} * 1.25rem)` }}
+      >
+        <span className="grid h-11 w-9 shrink-0 place-items-center opacity-60" aria-hidden>
+          <span
+            className={`inline-block transition-transform ${open ? "rotate-90" : "rtl:rotate-180"}`}
+          >
+            ▸
+          </span>
+        </span>
+        <span className="size-4 shrink-0" aria-hidden />
+        <span className="min-w-0 truncate opacity-70">{label}</span>
+        <span className="fs-11 ms-auto shrink-0 opacity-50">{text.notIncluded}</span>
+      </button>
+      {open && (
+        <div
+          role="group"
+          className="space-y-1 pb-2 text-sm"
+          style={{ paddingInlineStart: `calc(${depth} * 1.25rem + 4.75rem)` }}
+        >
+          <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="opacity-60">{text.searchOn}</span>
+            {links.map((l) => (
+              <a
+                key={l.engine}
+                href={l.url}
+                target="_blank"
+                rel="noopener noreferrer nofollow"
+                data-search-engine={l.engine}
+                className={`${link} opacity-80`}
+              >
+                {l.name}
+              </a>
+            ))}
+          </p>
+          <p>
+            <a href="/words/import" className={`${link} opacity-80`}>
+              {text.importFound}
+            </a>
+          </p>
+          <p className="fs-11 opacity-50">{text.externalNote}</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * One-tap bands over a language's most common words, by how much of running
+ * text they cover (lib/words/add-tree.ts coverageBands): "Covers 75% of text ·
+ * top 1–500". A band adds its frequency lists that are not added yet.
+ */
+function CoverageBands({
+  lists,
+  added,
+  busy,
+  depth,
+  onAdd,
+  onPreview,
+}: {
+  lists: CatalogMeta[];
+  added: ReadonlySet<string>;
+  busy: boolean;
+  depth: number;
+  onAdd: (lists: CatalogMeta[]) => void;
+  /** A band's preview: the union of its lists. */
+  onPreview: (lists: CatalogMeta[], title: string, from: HTMLElement) => void;
+}) {
+  const text = useIntlayer("words-page");
+  const previewText = useIntlayer("words-list-preview");
+  const { locale } = useLocale();
+  const bands = coverageBands(lists);
+  if (!bands.length) return null;
+  return (
+    <div
+      className="flex flex-wrap gap-x-1"
+      style={{ paddingInlineStart: `calc(${depth} * 1.25rem + 2.25rem)` }}
+      data-coverage-bands
+    >
+      {bands.map((b) => {
+        const done = b.ids.every((id) => added.has(id));
+        const pct = Math.floor(b.coverage * 100);
+        const of = lists.filter((c) => b.ids.includes(c.id));
+        return (
+          <span key={b.top} className="inline-flex items-center">
+            <button
+              type="button"
+              disabled={busy || done}
+              onClick={() => onAdd(of)}
+              data-band={b.top}
+              className="min-h-11 rounded-lg px-2 text-start text-sm text-[oklch(0.5_0.14_155)] hover:bg-[oklch(0.5_0_0/0.1)] disabled:opacity-40 dark:text-[oklch(0.78_0.13_155)]"
+            >
+              {fill(text.coverageBand.value, { pct })}
+              <span className="ms-1.5 fs-11 tabular-nums opacity-60">
+                {done ? text.added : fill(text.coverageRanks.value, { top: b.top })}
+              </span>
+            </button>
+            <PreviewButton
+              name={fill(text.coverageBand.value, { pct }).replace(/^\+\s*/, "")}
+              onOpen={(from) =>
+                onPreview(
+                  of,
+                  fill(previewText.bandTitle.value, {
+                    lang: langName(of[0]?.lang ?? "", locale),
+                    pct,
+                  }),
+                  from,
+                )
+              }
+            />
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+/** A language's name in the UI's language ("ja" → "Japanese" / "日语"). */
+function langName(code: string, locale: string) {
+  try {
+    return new Intl.DisplayNames([locale], { type: "language" }).of(code) ?? code;
+  } catch {
+    return code;
+  }
+}
+
+/**
+ * "Added: JLPT N5 and JLPT N4", as glass over the bottom of the page: one
+ * layer, with Start studying (one list added) and Undo. It runs out with the
+ * new rows' outline (undoMs(), config words.undoMs).
+ */
+function AddedToast({
+  added,
+  onStart,
+  onUndo,
+}: {
+  added: AddedNow;
+  onStart?: () => void;
+  onUndo?: () => void;
+}) {
+  const text = useIntlayer("words-page");
+  const whyText = useIntlayer("words-status");
+  const { locale } = useLocale();
+  let names = added.names.join(", ");
+  try {
+    names = new Intl.ListFormat([locale], { type: "conjunction" }).format(added.names);
+  } catch {}
+  const said = added.error
+    ? fill(text.addFailed.value, { error: reasonText(whyText, added.error) })
+    : fill(text.addedToast.value, { names });
+  const action =
+    "min-h-11 min-w-11 shrink-0 rounded-lg px-3 font-medium text-[oklch(0.5_0.165_22.3)] hover:bg-[oklch(0.5_0_0/0.1)] dark:text-[oklch(0.78_0.132_22.3)]";
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      data-added-toast
+      className="lk-glass fixed inset-x-4 z-50 mx-auto flex max-w-md items-center gap-1 rounded-xl border border-[var(--glass-line)] py-1 ps-4 pe-1 shadow-lg"
+      style={{ bottom: "calc(env(safe-area-inset-bottom) + 1rem)" }}
+    >
+      <span className="line-clamp-2 min-w-0 flex-1 text-sm">{said}</span>
+      {onStart && (
+        <button onClick={onStart} className={action} data-added-start>
+          {text.startStudying}
+        </button>
+      )}
+      {onUndo && (
+        <button onClick={onUndo} className={action} data-added-undo>
+          {text.undoAdd}
+        </button>
+      )}
+      <span
+        aria-hidden
+        className="lk-undo-timer pointer-events-none absolute inset-x-3 bottom-0 h-0.5 origin-left rounded-full bg-[oklch(0.5_0_0/0.35)] rtl:origin-right"
+        style={{ animationDuration: `${undoMs()}ms` }}
+      />
     </div>
   );
 }
@@ -2619,14 +3733,66 @@ function ImportLink() {
  * misses come back further down within minutes. Grading a word again re-grades
  * it (the server replaces the review while the word is not due yet); Z undoes.
  */
-function Study({
+/**
+ * A review of given words instead of a list's session: the reader's "review
+ * this range's words" (app/(app)/reader/[id]/reader-word-review.tsx). The same
+ * study — rows, swipe, mirror, undo, marks, FSRS cards — with only these
+ * words: no new-word intake, no further due words, the page not locked.
+ */
+export type StudyScope = {
+  items: {
+    listId: string;
+    term: string;
+    reading?: string | null;
+    back: string;
+    ex?: string | null;
+    exTr?: string | null;
+    /** The example's song clip JSON (a YouTube song's line), or none. */
+    clip?: string | null;
+    /** Stored ts-fsrs card JSON; null: a new word (its first grade makes the card). */
+    card?: string | null;
+  }[];
+  /** A row was graded (its review is queued to sync as usual). */
+  onGrade?: (listId: string, term: string, isNew: boolean) => void;
+  /** The exit button's text (instead of "back to lists"). */
+  exitLabel?: string;
+  /** Shown in the toolbar after the title (the reader's 制卡). */
+  toolbar?: React.ReactNode;
+  /** Fills rows as they come near the screen (lib/read/review-row-fill.ts). Stable. */
+  fill?: RowFill;
+  /**
+   * Lines of back text added to every row (lib/words/row-layout.ts rowMetrics):
+   * the row is that many lines of its own text taller, and its first back
+   * line may wrap that many times more. The reader's review: 1.
+   */
+  extraLines?: number;
+  /**
+   * This review's place in the tab's UI state (`lk:ui:words`): the list's
+   * scroll and the card in focus, kept apart from the lists' own sessions so
+   * a refresh lands on the same card (lib/read/review-ref.ts reviewKey).
+   */
+  key?: string;
+};
+
+export function Study({
   config,
   lists,
   catalog,
   title,
   onExit,
   voice,
+  scope,
+  pinch = false,
+  shatter = false,
+  dev = false,
 }: {
+  /** Holds `dev`: debug mode also offers whisper mode and the swipe's feel and tuner. */
+  dev?: boolean;
+  scope?: StudyScope;
+  /** A locked "↓ back" slip shows cracked glass (`words.shatter`, Shatter.tsx). */
+  shatter?: boolean;
+  /** The card-height pinch (`words.pinch-card-height`, lib/words/use-row-pinch.ts). */
+  pinch?: boolean;
   config: DrillConfig;
   /** Whether the voice mode switch is offered (lib/words/voice-access.ts). */
   voice: VoiceAccess;
@@ -2650,16 +3816,21 @@ function Study({
   const [row, setRow] = useState(0);
   const [revealed, setRevealed] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [syncError, setSyncError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<ErrorReason | null>(null);
+  const [syncError, setSyncError] = useState<ErrorReason | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   /** The row whose other actions are open (double tap / right click). */
   const [sheet, setSheet] = useState<number | null>(null);
   const lastTap = useRef({ i: -1, t: 0 });
+  // A modal is open (the slip's sheet, Settings): the study keys rest.
   const sheetOpen = useRef(false);
-  sheetOpen.current = sheet !== null;
   // Back (the browser's, the phone's) folds the sheet instead of leaving /words.
   useBackToClose(sheet !== null, () => setSheet(null));
+  // A song clip playing (yt-clip): grading or moving to another row closes it.
+  const clipPlayer = useClipPlayer();
+  useEffect(() => {
+    clipPlayer?.close();
+  }, [row, grades, clipPlayer]);
   const sync = useSyncStatus();
   /** The queue was built from the offline copy. */
   const [offlineCopy, setOfflineCopy] = useState(false);
@@ -2674,6 +3845,8 @@ function Study({
   /** Every meaning shown, not just the focused / pinned rows. */
   const [showAll, setShowAll] = usePref("lk:words-show-all", false);
   const settings = useUi(ui, (s) => s.settingsOpen);
+  sheetOpen.current = sheet !== null || settings;
+  const settingsBtn = useRef<HTMLButtonElement>(null);
   const setSettings = useCallback(
     (v: boolean | ((o: boolean) => boolean)) =>
       ui.setState((s) => ({ settingsOpen: typeof v === "function" ? v(s.settingsOpen) : v })),
@@ -2757,9 +3930,12 @@ function Study({
   const [serverVoice, setServerVoice] = usePref("lk:words-server-voice", true);
   const speech = useSpeech(serverVoice);
   const { locale } = useLocale();
-  /** What a tap, a hold or the focus reads: word → meaning → example. */
+  /** What a tap, a hold or the focus reads: word → example → meaning (the row's order). */
   const partsOf = useCallback(
-    (it: Item) => sayParts(it, it.lang, !!config.readingOnBack, String(locale)),
+    (it: Item) =>
+      sayParts(it, it.lang, !!config.readingOnBack, String(locale)).map((p) =>
+        p.kind === "example" ? { ...p, owner: keyOf(it) } : p,
+      ),
     [config.readingOnBack, locale],
   );
   /** A word's tags, for the double-tap sheet: its list and the list's level (JLPT, CEFR…). */
@@ -2795,10 +3971,12 @@ function Study({
       m = new Map((catalogs.current.get(listId) ?? []).map((e) => [e.term, e]));
       byTerm.current.set(listId, m);
     }
-    const e = m.get(term);
-    if (!e) return {};
+    const found = m.get(term);
+    if (!found) return {};
+    // Several examples: one at random for this showing, frozen into the item.
+    const e = withPickedExample(found, keyOf({ listId, term }));
     return {
-      ...(e.ex ? { ex: e.ex, exTr: e.exTr } : {}),
+      ...(e.ex ? { ex: e.ex, exTr: e.exTr, ...(e.clip ? { clip: e.clip } : {}) } : {}),
       ...(e.note ? { note: e.note } : {}),
       ...(e.register ? { register: e.register } : {}),
       ...(e.scene ? { scene: e.scene } : {}),
@@ -2877,7 +4055,8 @@ function Study({
         },
       );
       return picked.map((i) => ({
-        ...entries[i],
+        // Several examples: one at random for this showing, frozen into the item.
+        ...withPickedExample(entries[i], keyOf({ listId: list.id, term: entries[i].term })),
         kind: "new",
         newIndex: i,
         listId: list.id,
@@ -2891,6 +4070,8 @@ function Study({
   const takeNew = useCallback(
     async (n: number) => {
       const out: Item[] = [];
+      // A scoped review has only its own words.
+      if (scope) return out;
       for (const l of lists) {
         if (out.length >= n) break;
         out.push(...(await takeNewFrom(l, n - out.length)));
@@ -2926,7 +4107,7 @@ function Study({
 
   /** Due words not in `queued` yet, from the server; [] offline. */
   const fetchDue = async (queued: Item[]): Promise<Item[]> => {
-    if (!navigator.onLine) return [];
+    if (!navigator.onLine || scope) return [];
     const limit = dueFetchLimit(queued.filter((it) => it.kind !== "new").length, DUE_PAGE);
     try {
       const s = await api<{ lists: Record<string, { due: WordCard[] }> }>(
@@ -2944,6 +4125,26 @@ function Study({
     let alive = true;
     // Start from the stored cursors every run (Strict Mode mounts twice in dev).
     scans.current = new Map(lists.map((l) => [l.id, newScan(l.cursor)]));
+    if (scope) {
+      // The given words, in their order: a card as due, a new word as new.
+      const lang = new Map(lists.map((l) => [l.id, l.lang]));
+      setQueue(
+        scope.items.map((x) => ({
+          term: x.term,
+          reading: x.reading ?? undefined,
+          back: x.back,
+          ex: x.ex ?? undefined,
+          exTr: x.exTr ?? undefined,
+          clip: x.clip ?? undefined,
+          kind: x.card ? "due" : "new",
+          listId: x.listId,
+          lang: lang.get(x.listId) ?? "und",
+          card: x.card ?? undefined,
+        })),
+      );
+      setLoading(false);
+      return;
+    }
     (async () => {
       // All lists' due words in one request (one D1 query) — or, with no
       // network, the copy saved on the last visit / "download for offline",
@@ -2986,7 +4187,7 @@ function Study({
       const due = orderedDue(session.lists);
       setQueue([...due, ...spreadPairs(fresh, PAGE, due.length, due)]);
       setLoading(false);
-    })().catch((e) => alive && setLoadError((e as Error).message));
+    })().catch((e) => alive && setLoadError(reasonOf(e, "study")));
     return () => {
       alive = false;
     };
@@ -3017,6 +4218,22 @@ function Study({
     setRow(rowRef.current);
   }, []);
 
+  /** A row to get through: in a scoped review, all of them; else new, or due by now. */
+  const toReview = (x: Item, t: number) =>
+    !!scope || x.kind === "new" || !x.card || dueOf(x.card) <= t;
+  /** What decides the list is done (`listDone`), as of now, not the last render. */
+  const listNow = (except = -1) => {
+    const t = Date.now();
+    return {
+      exhausted: exhaustedNow.current,
+      left: queue.filter(
+        (x, j) => j !== except && !gradesNow.current.has(j) && !retired(j) && toReview(x, t),
+      ).length,
+      // A word fetched to join below (from -1), not a missed word's own copy.
+      waiting: requeue.current.later.filter((w) => w.from < 0).length,
+    };
+  };
+
   /**
    * Grade one word. Works the same online and offline: the new card is
    * computed here (same FSRS params as the server), and the review joins the
@@ -3031,6 +4248,7 @@ function Study({
     // From the card as it was before this row's grade, so a re-grade replaces.
     const { card } = reviewWord(parseCard(it.card), rating, now, paramsOf.get(it.listId)!);
     const cardJson = JSON.stringify(card);
+    const first = !gradesNow.current.has(i);
     gradesNow.current = new Map(gradesNow.current).set(i, { rating, card: cardJson });
     setGrades((g) => new Map(g).set(i, { rating, card: cardJson }));
     gradeLog.current = [...gradeLog.current.filter((x) => x !== i), i];
@@ -3046,6 +4264,21 @@ function Study({
       now.getTime(),
       SESSION_WINDOW_MS,
     );
+    insertDue.current();
+    // The app-icon badge (docs/app-badge.md): a due word's first grade is one fewer due.
+    if (first && it.kind === "due") noteBadgeSeen({ due: -1 });
+    // The last word to review, just graded: focus goes to the way back.
+    if (
+      reviewEnded({
+        first,
+        reviewable: toReview(it, now.getTime()),
+        ...listNow(i),
+      })
+    ) {
+      backFrom.current = document.activeElement;
+      setBackSaid("");
+      setBackCue((n) => n + 1);
+    }
     const op: PendingOp = {
       listId: it.listId,
       op: "review",
@@ -3074,6 +4307,7 @@ function Study({
       if (stale != null && grades.has(i)) await idbDelete("pending", stale).catch(() => {});
       await enqueue(op);
     })();
+    scope?.onGrade?.(it.listId, it.term, !it.card);
   };
 
   /**
@@ -3115,6 +4349,7 @@ function Study({
     })();
   };
   const text = useIntlayer("words-page");
+  const whyText = useIntlayer("words-status");
   const ratingLabel = useRatingLabel();
   const grades4 = {
     again: ratingLabel[1],
@@ -3143,11 +4378,21 @@ function Study({
     return () => clearTimeout(t);
   }, [notice]);
 
-  /** A grade from the keys (or the voice on desktop): the cursor moves on past a first grade. */
+  /**
+   * A grade from the keys (or the voice on desktop), lib/words/advance.ts
+   * `keyGradeMove`: a first grade is the swipe's own (swipeGrade: the list
+   * scrolls one row); a correction grades in place, view still. Either way
+   * the cursor moves on to the next word — without the cursor-follow scroll,
+   * which would fight the advance or move the view on a correction.
+   */
   const keyGrade = (at: number, r: Rating) => {
-    const advance = shouldAdvance(grades, at);
-    grade(at, r);
-    if (advance) moveRow(at + 1);
+    const move = keyGradeMove(gradesNow.current, at, retired(at));
+    if (!move.grade) return;
+    if (move.scroll) swipeGrade(at, r);
+    else grade(at, r);
+    if (!move.next) return;
+    stillCursor.current = Math.max(0, Math.min(queueLen.current - 1, at + 1));
+    moveRow(at + 1);
   };
 
   useEffect(() => {
@@ -3157,7 +4402,13 @@ function Study({
       if (sheetOpen.current) return;
       if (e.altKey || e.ctrlKey || e.metaKey) return;
       const t = e.target as HTMLElement;
-      if (t.tagName === "INPUT" || t.tagName === "TEXTAREA") return;
+      if (inTypingField(t)) return;
+      // The end-of-list way back, focused: Enter / Space press it.
+      if (
+        (e.code === "Enter" || e.code === "Space") &&
+        t.closest?.("[data-testid=study-done-back]")
+      )
+        return;
       // Holding a key repeats movement only, never grading or undo.
       const moves = ["ArrowDown", "ArrowUp", "KeyS", "KeyW", "KeyU", "KeyI"];
       if (e.repeat && !moves.includes(e.code)) return e.preventDefault();
@@ -3180,7 +4431,11 @@ function Study({
       else if (e.key === "?") setHelp((h) => !h);
       else if (e.code === "KeyV") speech.toggle();
       else if (e.code === "KeyE") setShowAll((v) => !v);
-      else if (KEY_RATING[e.code] && !e.shiftKey) keyGrade(row, KEY_RATING[e.code]);
+      else if (e.code === "KeyG") {
+        // Back, once the list is done (the way back has the focus by then).
+        if (loading || loadError || !listDone(listNow())) return;
+        onExit();
+      } else if (keyRating(e)) keyGrade(row, keyRating(e)!);
       else return;
       e.preventDefault();
     };
@@ -3190,13 +4445,68 @@ function Study({
 
   // The list is a box the height of the screen that scrolls inside itself;
   // only the rows in view (plus a margin) are rendered.
-  // Text size (lib/text-size.ts): rows grow with the cards' text, never shrink
-  // under the 44px tap target.
+  // Text size (lib/text-size.ts): rows grow with the cards' text, never shrink.
+  // Rows are 1.5× their swipe unit (owner, 2026-11-03): SWIPE_A, the old row
+  // height, stays the finger distance of one detent (lib/words/row-layout.ts).
   const cardScale = useTextScale("cards");
-  const ROW_H = Math.round((touch ? 44 : 28) * Math.max(1, cardScale));
+  // A scope may ask for more lines in every row (the reader's review: one).
+  const extraLines = scope?.extraLines ?? 0;
+  const { rowH: DEFAULT_ROW_H, a: SWIPE_A } = rowMetrics(touch, cardScale, extraLines);
   const listRef = useRef<HTMLDivElement>(null);
   /** The list element as state, for effects that must start when it mounts. */
   const [listEl, setListEl] = useState<HTMLDivElement | null>(null);
+  // A two-finger vertical pinch sets every row's height (owner, 2026-11-10);
+  // the back cells get the lines the height has room for (lib/words/row-pinch.ts).
+  const pinchK = Math.max(1, cardScale);
+  // Rows, spacers and cords take their height from the list's `--row-h`
+  // (rowHeight below): a pinch moves it per frame with no render.
+  const { rowH: ROW_H, owns: pinchOwns } = useRowPinch({
+    list: listEl,
+    on: pinch,
+    touch,
+    k: pinchK,
+    defaultH: DEFAULT_ROW_H,
+  });
+  const backRoom = backLines(backAvail(ROW_H, pinchK, touch), touch);
+  const bilingualLists = useMemo(
+    () => new Set(lists.filter((l) => l.source?.startsWith("import:bilingual:")).map((l) => l.id)),
+    [lists],
+  );
+  // Store the intrinsic size of each mounted fixed-bilingual example. Built-in
+  // catalog decks and plain word lists keep the pinch-controlled row height
+  // and compact grid so two-finger pinch, word-only and auto-advance stay exact.
+  const isBilingualExample = useCallback(
+    (item: Item) => touch && !!item.ex && bilingualLists.has(item.listId),
+    [touch, bilingualLists],
+  );
+  const [sizes, setSizes] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const measureExample = useCallback((key: string, height: number) => {
+    setSizes((prev) => (prev.get(key) === height ? prev : new Map(prev).set(key, height)));
+  }, []);
+  const offsets = useMemo(() => {
+    const result = [0];
+    for (const item of queue) {
+      const size = isBilingualExample(item) ? (sizes.get(keyOf(item)) ?? 0) : 0;
+      result.push(result[result.length - 1] + Math.max(ROW_H, size));
+    }
+    return result;
+  }, [queue, ROW_H, isBilingualExample, sizes]);
+  const offset = (i: number) =>
+    offsets[i] ?? offsets[offsets.length - 1] + (i - queue.length) * ROW_H;
+  const heightAt = (i: number) => offset(i + 1) - offset(i);
+  const position = (px: number) => {
+    if (px < 0) return px / ROW_H;
+    let lo = 0;
+    let hi = offsets.length - 1;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (offsets[mid] <= px) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo + (px - offsets[lo]) / (lo < queue.length ? heightAt(lo) : ROW_H);
+  };
+  const rowsHeight = (n: number, px = 0, start = 0) =>
+    `calc(${px + offset(start + n) - offset(start) - n * ROW_H}px + ${n} * var(${ROW_H_VAR}, ${ROW_H}px))`;
   const setListRef = useCallback((el: HTMLDivElement | null) => {
     listRef.current = el;
     setListEl(el);
@@ -3241,6 +4551,37 @@ function Study({
    */
   const advancing = useRef<{ row: number; top: number } | null>(null);
   /**
+   * The review just ended (`reviewEnded`, from grade): the end-of-list way
+   * back takes the focus, so Enter / Space press it, and a polite status
+   * says so. `backFrom`: what had the focus at that grade — if it moved on
+   * meanwhile (the chat input, a link), the focus is left where it went.
+   */
+  const [backCue, setBackCue] = useState(0);
+  const backFrom = useRef<Element | null>(null);
+  const [backSaid, setBackSaid] = useState("");
+  useEffect(() => {
+    if (!backCue) return;
+    const el = listRef.current;
+    const btn = el?.querySelector<HTMLButtonElement>("[data-testid=study-done-back]");
+    if (!el || !btn) return;
+    if (!focusStillFree(document.activeElement, backFrom.current, document.body)) return;
+    // The ring shows whatever input graded (TrayBack's :focus look).
+    btn.focus({ preventScroll: true, focusVisible: true } as FocusOptions);
+    const list = el.getBoundingClientRect();
+    const b = btn.getBoundingClientRect();
+    const { top, bottom } = barRef.current;
+    // Not fully clear of the glass: the end of the list, where the tray sits.
+    if (b.bottom > list.bottom - bottom || b.top < list.top + top) {
+      advancing.current = null;
+      el.scrollTo({
+        top: el.scrollHeight - el.clientHeight,
+        behavior: motionOff() ? "auto" : "smooth",
+      });
+    }
+    setBackSaid(text.allReviewedBack.value);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [backCue]);
+  /**
    * After grading row `i` for the first time: scroll the list by exactly one
    * row, so the next word slides up under the thumb. An absolute target, not
    * scrollBy: a relative step lands one row past wherever the list is at
@@ -3253,7 +4594,7 @@ function Study({
     const top = advanceTop({
       row: i,
       scrollTop: el.scrollTop,
-      rowH: ROW_H,
+      rowH: heightAt(i),
       max: el.scrollHeight - el.clientHeight,
       pending: advancing.current,
     });
@@ -3276,7 +4617,7 @@ function Study({
   // biggest scroll cost on an iPhone. The key is every row edge they read.
   const scrollKey = useRef("");
   const syncScroll = (top: number) => {
-    const key = `${Math.floor((top - pad) / ROW_H)}|${Math.floor((top - pad + viewH) / ROW_H)}|${Math.ceil((top - pad + viewH) / ROW_H)}`;
+    const key = `${Math.floor(position(top - pad))}|${Math.floor(position(top - pad + viewH))}|${Math.ceil(position(top - pad + viewH))}`;
     if (key === scrollKey.current) return;
     scrollKey.current = key;
     setScrollTop(top);
@@ -3285,9 +4626,9 @@ function Study({
   useEffect(() => {
     if (listEl) syncScroll(listEl.scrollTop);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [listEl, pad, viewH, ROW_H]);
-  // Open with the first row just under the glass toolbar, not half a screen
-  // down. Re-applied until the person moves the list themselves: whenever the
+  }, [listEl, pad, viewH, offsets]);
+  // Open with the first row in the middle of the screen (owner, 2026-11-07
+  // 17:50 JST). Re-applied until the person moves the list themselves: whenever the
   // list element is (re)mounted (the queue can reload, e.g. from the offline
   // copy and then the server), the measured heights or the over-scroll
   // change (fonts, safe areas and the toolbar settle late on iOS), and on
@@ -3317,8 +4658,9 @@ function Study({
     };
   }, [listEl]);
   // Where the reader was in this tab (ui-store.ts): the same opening, aimed
-  // at that word instead of the first, while it is still in the queue.
-  const studyKey = lists.map((l) => l.id).join(",");
+  // at that word instead of the first, while it is still in the queue. The
+  // first card itself opens in the middle of the screen (centredTop).
+  const studyKey = scope?.key ?? lists.map((l) => l.id).join(",");
   const anchor = useUi(ui, (s) => s.anchors[studyKey] ?? null);
   const anchorAt = useMemo(
     () => (anchor === null ? -1 : queue.findIndex((it) => keyOf(it) === anchor)),
@@ -3328,22 +4670,41 @@ function Study({
     if (!listEl || !listReady || !measured) return;
     if (opened.current.el !== listEl) opened.current = { el: listEl, moved: false };
     if (opened.current.moved) return;
-    listEl.scrollTop = anchorTop(anchorAt, { pad, rowH: ROW_H, barTop: bar.top }) ?? pad - bar.top;
-  }, [listEl, listReady, measured, pad, bar.top, shownAt, anchorAt]);
+    listEl.scrollTop =
+      anchorAt > 0
+        ? Math.max(0, pad + offset(anchorAt) - bar.top)
+        : centredTop({ pad, rowH: heightAt(0), viewH });
+  }, [listEl, listReady, measured, pad, bar.top, shownAt, anchorAt, viewH, offsets]);
   /** Remember the word at the top once the reader has moved the list (not the opening's own scroll). */
   const anchorTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** The anchor write still waiting for the scroll to stop, if any. */
+  const anchorPending = useRef<(() => void) | null>(null);
   const keepAnchor = useCallback(
     (top: number) => {
       if (!opened.current.moved) return;
       clearTimeout(anchorTimer.current);
-      anchorTimer.current = setTimeout(() => {
-        const it = queue[topIndex(top, { pad, rowH: ROW_H, barTop: barRef.current.top })];
+      const write = () => {
+        clearTimeout(anchorTimer.current);
+        anchorPending.current = null;
+        const it = queue[Math.max(0, Math.round(position(top + barRef.current.top - pad)))];
         setAnchor(ui, studyKey, it ? keyOf(it) : null);
-      }, 200);
+      };
+      anchorPending.current = write;
+      anchorTimer.current = setTimeout(write, 200);
     },
-    [queue, pad, ui, studyKey, ROW_H],
+    [queue, pad, ui, studyKey, offsets],
   );
-  useEffect(() => () => clearTimeout(anchorTimer.current), []);
+  // A Back (Android's edge swipe takes one with no warning), an app switch or
+  // leaving the list writes the waiting anchor now, so coming back opens at
+  // the same word (lib/page-leave.ts, docs/design-principles.md).
+  useEffect(() => {
+    const now = () => anchorPending.current?.();
+    const off = onPageLeave(now);
+    return () => {
+      off();
+      now();
+    };
+  }, []);
   // A text size change resizes the rows (lib/text-size.ts): the word at the
   // top stays at the top.
   const rowHWas = useRef(ROW_H);
@@ -3351,22 +4712,26 @@ function Study({
     const was = rowHWas.current;
     rowHWas.current = ROW_H;
     const el = listRef.current;
-    if (was === ROW_H || !el) return;
+    // A pinch keeps the row between its fingers in place itself (use-row-pinch.ts).
+    if (was === ROW_H || !el || pinchOwns(ROW_H)) return;
     el.scrollTop = pad + ((el.scrollTop - pad) / was) * ROW_H;
-  }, [ROW_H, pad]);
+  }, [ROW_H, pad, pinchOwns]);
   // The list fills the window (.lk-words-list); the toolbar and the help strip
   // float over it. Measured whenever any of them changes size (settings open,
-  // hints change, the window turns), never polled.
+  // hints change, the window turns), never polled. Measured against the list's
+  // own box, not the window: a scoped review in a bottom sheet (the reader's,
+  // reader-word-review.tsx) has the list start below the top of the screen.
   useLayoutEffect(() => {
     const fit = () => {
       const top = topRef.current;
       const hint = hintRef.current;
+      const box = listEl?.getBoundingClientRect();
+      const boxTop = box?.top ?? 0;
+      const boxBottom = box?.bottom ?? window.innerHeight;
       const next = {
-        top: Math.round(top?.getBoundingClientRect().bottom ?? 0),
+        top: Math.round(top ? top.getBoundingClientRect().bottom - boxTop : 0),
         toolbar: Math.round(top?.offsetHeight ?? 0),
-        bottom: hint
-          ? Math.max(0, Math.round(window.innerHeight - hint.getBoundingClientRect().top))
-          : 0,
+        bottom: hint ? Math.max(0, Math.round(boxBottom - hint.getBoundingClientRect().top)) : 0,
       };
       setBar((b) =>
         b.top === next.top && b.bottom === next.bottom && b.toolbar === next.toolbar ? b : next,
@@ -3384,14 +4749,16 @@ function Study({
   // The paper scrolls with the list (.lk-paper-layer): the body behind it is
   // plain, so the texture isn't drawn twice.
   useEffect(() => {
-    if (!listEl) return;
+    // A scoped review is an overlay: the page under it keeps its own look.
+    if (!listEl || scope) return;
     const root = document.documentElement;
     root.classList.add("lk-paper-scrolls");
     return () => root.classList.remove("lk-paper-scrolls");
   }, [listEl]);
   // Only the list scrolls: the page under it stays put.
   useEffect(() => {
-    if (!listEl) return;
+    // A scoped review is an overlay: the page under it keeps its place.
+    if (!listEl || scope) return;
     // The page is exactly the window while the list is up (.lk-page-lock):
     // no overflow, no rubber band, and no taller-than-the-window document
     // (min-h-screen plus the body's safe-area padding made it 48px taller on
@@ -3413,6 +4780,8 @@ function Study({
       window.removeEventListener("scroll", top);
     };
   }, [listEl]);
+  /** The row a grade key just moved the cursor to: the cursor-follow below leaves the view alone. */
+  const stillCursor = useRef<number | null>(null);
   // Keep the cursor in view as it moves, a couple of rows from the edges of
   // what the overlays leave uncovered. A row height change alone (text size)
   // is not a move: the effect below keeps the reader's place instead.
@@ -3421,7 +4790,10 @@ function Study({
     const el = listRef.current;
     const resized = cursorRowH.current !== ROW_H;
     cursorRowH.current = ROW_H;
-    if (!el || resized) return;
+    // A grade key moved the cursor (keyGrade): it scrolled as it should already.
+    const still = stillCursor.current === row;
+    stillCursor.current = null;
+    if (!el || resized || still) return;
     const { top: over, bottom: under } = barRef.current;
     const top = pad + row * ROW_H;
     if (top < el.scrollTop + over + ROW_H) el.scrollTop = Math.max(0, top - ROW_H - over);
@@ -3435,38 +4807,126 @@ function Study({
   // focused row is read once.
   const [focusLine, setFocusLine] = useState(0);
 
-  // Due words from `later` join the list just below the screen — nothing on
-  // screen moves, and scrolling on meets them, as Anki interleaves learning
-  // cards. Never mid-gesture or mid-scroll: they wait for the hand to rest.
-  // Every index-keyed piece of state below the insertion point shifts by one.
+  // Due words from `later` join the list off screen — nearest below it, as
+  // Anki interleaves learning cards, so scrolling on meets them — and never
+  // inside the viewport (the owner, 2026-11-05): with the tail on screen they
+  // wait (the slip reads "↓ back") until a scroll, a resize or the list
+  // growing leaves a slot off screen (lib/words/requeue.ts, offscreenSlot).
+  // Never mid-gesture or mid-scroll: they wait for the hand to rest. Events
+  // and one timer to the next due moment — nothing polls. Every index-keyed
+  // piece of state below the insertion point shifts by one.
   const touchingList = useRef(false);
+  const dueTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** Inserted above the viewport: scroll down by this much, so the rows on screen stay put. */
+  const holdBy = useRef(0);
+  const insertDue = useRef(() => {});
+  insertDue.current = () => {
+    clearTimeout(dueTimer.current);
+    const el = listRef.current;
+    const now = Date.now();
+    const wait = nextDueIn(requeue.current, now);
+    if (!el || wait === null) return;
+    const again = (ms: number) => (dueTimer.current = setTimeout(() => insertDue.current(), ms));
+    if (wait > 0) return void again(wait);
+    // The finger lifting tries again (onPointerUpCapture below).
+    if (touchingList.current) return;
+    const rest = performance.now() - lastScrollAt.current;
+    if (rest < 400) return void again(400 - rest);
+    // The list's top spacer (`pad`), from the live height.
+    const top = Math.round(el.clientHeight * OVERSCROLL_FRACTION);
+    const slot = offscreenSlot(
+      (touch ? focusNow.current : rowRef.current) + 1,
+      queueLen.current,
+      (at) => top + offset(at),
+      viewport(el.scrollTop, el.clientHeight),
+    );
+    if (!slot) {
+      // Waiting for a slot; a copy not due yet still needs its timer.
+      const ahead = requeue.current.later.filter((w) => w.due > now);
+      if (ahead.length) again(Math.min(...ahead.map((w) => w.due)) - now);
+      return;
+    }
+    // Updaters stay pure (Strict Mode runs them twice): the insertion point
+    // is fixed here, from the queue length as last rendered.
+    const at = slot.at;
+    const { ready, next, shift } = takeDue(requeue.current, now, at);
+    const n = ready.length;
+    requeue.current = next;
+    if (slot.above)
+      holdBy.current += ready.reduce(
+        (sum, it) =>
+          sum + Math.max(ROW_H, isBilingualExample(it) ? (sizes.get(keyOf(it)) ?? 0) : 0),
+        0,
+      );
+    setQueue((q) => [...q.slice(0, at), ...ready, ...q.slice(at)]);
+    setGrades((g) => new Map([...g].map(([k, v]) => [shift(k), v])));
+    setRevealed((r) => new Set([...r].map(shift)));
+    gradeLog.current = gradeLog.current.map(shift);
+    rowRef.current = shift(rowRef.current);
+    focusNow.current = shift(focusNow.current);
+    queueLen.current += n;
+    setRow((r) => shift(r));
+    setFocusLine((f) => shift(f));
+    setHolding((h) => (h === null ? h : shift(h)));
+    // The timer for the copies still waiting.
+    insertDue.current();
+  };
+  // Inserted above the viewport: the rows on screen moved down by what went
+  // in, and the list follows them before the frame is painted.
+  useLayoutEffect(() => {
+    const el = listRef.current;
+    const by = holdBy.current;
+    holdBy.current = 0;
+    if (!el || !by) return;
+    el.scrollTop += by;
+    const to = advancing.current;
+    if (to) advancing.current = { ...to, top: to.top + by };
+  }, [queue]);
+  // What can leave a slot off screen: the list growing, the rows resizing,
+  // the list resizing, a scroll coming to rest, the finger lifting.
   useEffect(() => {
-    const t = setInterval(() => {
-      const el = listRef.current;
-      const now = Date.now();
-      if (!el || !requeue.current.later.some((x) => x.due <= now)) return;
-      if (touchingList.current || performance.now() - lastScrollAt.current < 400) return;
-      // The list's top spacer (`pad`), from the live height.
-      const top = Math.round(el.clientHeight * OVERSCROLL_FRACTION);
-      const below = Math.floor((el.scrollTop - top + el.clientHeight) / ROW_H) + 1;
-      // Updaters stay pure (Strict Mode runs them twice): the insertion point
-      // is fixed here, from the queue length as last rendered.
-      const at = Math.max(0, Math.min(queueLen.current, below));
-      const { ready, next, shift } = takeDue(requeue.current, now, at);
-      const n = ready.length;
-      requeue.current = next;
-      setQueue((q) => [...q.slice(0, at), ...ready, ...q.slice(at)]);
-      setGrades((g) => new Map([...g].map(([k, v]) => [shift(k), v])));
-      setRevealed((r) => new Set([...r].map(shift)));
-      gradeLog.current = gradeLog.current.map(shift);
-      rowRef.current = shift(rowRef.current);
-      queueLen.current += n;
-      setRow((r) => shift(r));
-      setFocusLine((f) => shift(f));
-      setHolding((h) => (h === null ? h : shift(h)));
-    }, 1000);
-    return () => clearInterval(t);
-  }, [ROW_H]);
+    insertDue.current();
+  }, [queue.length, ROW_H]);
+  useEffect(() => {
+    if (!listEl) return;
+    const ro = new ResizeObserver(() => insertDue.current());
+    ro.observe(listEl);
+    let rest: ReturnType<typeof setTimeout> | undefined;
+    const scrolled = () => {
+      clearTimeout(rest);
+      if (nextDueIn(requeue.current, Date.now()) === 0)
+        rest = setTimeout(() => insertDue.current(), 400);
+    };
+    listEl.addEventListener("scroll", scrolled, { passive: true });
+    return () => {
+      ro.disconnect();
+      clearTimeout(rest);
+      listEl.removeEventListener("scroll", scrolled);
+    };
+  }, [listEl]);
+  useEffect(() => () => clearTimeout(dueTimer.current), []);
+  // A scoped review's card in focus, per tab (ui-store.ts `focus`): a refresh
+  // lands on the same card while it is still in the queue. Saved only once
+  // the stored one has been restored: the save is declared first, so on the
+  // commit that restores it still skips, and the opening's row 0 never
+  // overwrites the stored card.
+  const focusKey = scope?.key;
+  const focusRestored = useRef(false);
+  const focusedAt = touch ? focusLine : row;
+  const focusedTerm = queue[focusedAt] ? keyOf(queue[focusedAt]) : null;
+  useEffect(() => {
+    if (focusKey && focusRestored.current && focusedTerm) setFocusKey(ui, focusKey, focusedTerm);
+  }, [focusKey, focusedTerm, ui]);
+  useEffect(() => {
+    if (!focusKey || focusRestored.current || loading || !queue.length) return;
+    focusRestored.current = true;
+    const k = ui.getState().focus[focusKey];
+    const i = k ? queue.findIndex((it) => keyOf(it) === k) : -1;
+    if (i <= 0) return;
+    setFocusLine(i);
+    moveRow(i);
+  }, [focusKey, loading, queue, ui, moveRow]);
+
   const focusItem = touch ? queue[focusLine] : undefined;
   const focusText = focusItem ? spokenText(focusItem, focusItem.lang, !!config.readingOnBack) : "";
   /** The focus moved by a tap or a swipe that already said the word: don't say it twice. */
@@ -3474,7 +4934,7 @@ function Study({
   useEffect(() => {
     if (!touch || !active || holding !== null || !focusItem) return;
     if (quietFocus.current === focusLine) return void (quietFocus.current = null);
-    // With every meaning shown, the back is read too: word → meaning → example.
+    // With every meaning shown, the back is read too: word → example → meaning.
     speech.once(
       showAll ? partsOf(focusItem) : [{ kind: "word", text: focusText, lang: focusItem.lang }],
       false,
@@ -3509,15 +4969,16 @@ function Study({
   const voiceOn = voice !== "off" && voicePref;
   const vtext = useIntlayer("words-voice-mode");
   const [aec, setAecPill] = useAecSwitch();
+  const [keepAwake, setKeepAwakePill] = useKeepAwakeSwitch();
   /** The card a command acts on: the touch focus, or the desktop cursor. */
   const currentRow = () => (touch ? focusNow.current : rowRef.current);
   /** Touch: bring a focused row into the part of the list the glass leaves uncovered. */
   const showRow = (i: number) => {
     const el = listRef.current;
     if (!el) return;
-    const top = pad + i * ROW_H;
+    const top = pad + offset(i);
     const { top: over, bottom: under } = barRef.current;
-    if (top < el.scrollTop + over || top + ROW_H > el.scrollTop + el.clientHeight - under)
+    if (top < el.scrollTop + over || top + heightAt(i) > el.scrollTop + el.clientHeight - under)
       el.scrollTo({
         top: Math.max(0, top - over - ROW_H * 2),
         behavior: motionOff() ? "auto" : "smooth",
@@ -3574,13 +5035,15 @@ function Study({
   const voiceLabel = (o: VoiceOutcome) => voiceOutcomeLabel(o, vtext, ratingLabel, mirror);
 
   /** How far down the list the user has got: the cursor, or the last row in view. */
-  const reach = Math.max(row, Math.floor((scrollTop - pad + viewH) / ROW_H));
+  const reach = Math.max(row, Math.floor(position(scrollTop - pad + viewH)));
   // Endless: when fewer than AHEAD ungraded words are left below the cursor
   // or below the bottom of the view (touch has no cursor; scrolling doesn't
   // move it), fetch more — every due word not queued yet first (the server is
   // asked each time, so words that fell due since the page opened come too),
   // then new ones. Stops only when every catalog runs out.
-  const [exhausted, setExhausted] = useState(false);
+  const [exhausted, setExhausted] = useState(!!scope);
+  const exhaustedNow = useRef(exhausted);
+  exhaustedNow.current = exhausted;
   const fetching = useRef(false);
   /** Bumped when a recheck lets go of `fetching`, so a skipped endless fetch runs. */
   const [released, setReleased] = useState(0);
@@ -3601,7 +5064,7 @@ function Study({
     })()
       // With nothing on screen, a failure is the page's error (with Retry),
       // not a quiet note under an empty list.
-      .catch((e) => (queue.length ? setSyncError : setLoadError)((e as Error).message))
+      .catch((e) => (queue.length ? setSyncError : setLoadError)(reasonOf(e, "more")))
       .finally(() => {
         fetching.current = false;
       });
@@ -3620,6 +5083,7 @@ function Study({
       .filter((it) => !have.has(keyOf(it)))
       .map((item) => ({ item, due: 0, from: -1 }));
     requeue.current = { ...q, later: [...q.later, ...add] };
+    insertDue.current();
   };
   // Back on the page after a while (a phone keeps the tab open overnight):
   // words that fell due meanwhile join just below the screen, through `requeue.later`,
@@ -3652,25 +5116,56 @@ function Study({
     return () => document.removeEventListener("visibilitychange", onVis);
   }, [loading]);
 
-  // Say the focused row aloud on a loop (word, then example) while the page
-  // is active; paused in a hidden tab or background window.
+  // Say the focused row aloud (word, example, meaning) once — on a loop when
+  // "Read on a loop" is on — while the page is active; paused in a hidden tab
+  // or background window.
   const active = usePageActive();
   const focused = !touch && active ? queue[row] : undefined;
-  // Keyed by content: re-rendering the same row must not restart its loop.
+  // Keyed by content: re-rendering the same row must not restart its reading.
   const focusParts = JSON.stringify(focused ? partsOf(focused) : []);
   useEffect(() => speech.loop(JSON.parse(focusParts) as SayPart[]), [focusParts, speech]);
 
   // Windowed rendering: the list is endless, the DOM is not.
   const OVERSCAN = 20;
-  const from = Math.max(0, Math.floor((scrollTop - pad) / ROW_H) - OVERSCAN);
-  const to = Math.min(queue.length, Math.ceil((scrollTop - pad + viewH) / ROW_H) + OVERSCAN);
+  const from = Math.max(0, Math.floor(position(scrollTop - pad)) - OVERSCAN);
+  const to = Math.min(queue.length, Math.ceil(position(scrollTop - pad + viewH)) + OVERSCAN);
+  // A review list's rows ask for what they lack as they come near the screen:
+  // the observer, not the window above, which renders far more than is seen.
+  const rowFill = scope?.fill;
+  const nearRows = useRef<IntersectionObserver | null>(null);
+  useEffect(() => {
+    if (!rowFill || !listEl) return;
+    const patch: Patch = (listId, term, p) =>
+      setQueue((q) => q.map((x) => (x.listId === listId && x.term === term ? { ...x, ...p } : x)));
+    const io = new IntersectionObserver(
+      (seen) => {
+        for (const e of seen) {
+          const it = queueNow.current[Number((e.target as HTMLElement).dataset.i)];
+          if (!it) continue;
+          if (e.isIntersecting) rowFill.enter(it, patch);
+          else rowFill.leave(it);
+        }
+      },
+      { root: listEl, rootMargin: `${NEAR_VIEW}% 0px` },
+    );
+    nearRows.current = io;
+    return () => {
+      nearRows.current = null;
+      io.disconnect();
+    };
+  }, [rowFill, listEl]);
+  useEffect(() => {
+    const io = nearRows.current;
+    if (!io || !listEl) return;
+    for (const r of listEl.querySelectorAll("[data-i]")) io.observe(r);
+  }, [rowFill, listEl, from, to, queue.length]);
 
   // Audio, in the owner's order: the rows on screen, then their neighbours
   // outward across the rendered window, then a few past it. Each scroll
   // re-orders the wish, so what scrolled away is dropped (lib/words/audio-cache.ts).
   // Today's due words go to the device last, for offline study.
-  const firstSeen = Math.max(0, Math.floor((scrollTop - pad) / ROW_H));
-  const lastSeen = Math.min(queue.length, Math.ceil((scrollTop - pad + viewH) / ROW_H));
+  const firstSeen = Math.max(0, Math.floor(position(scrollTop - pad)));
+  const lastSeen = Math.min(queue.length, Math.ceil(position(scrollTop - pad + viewH)));
   // Desktop with sound off says nothing (a click grades); a tap always speaks.
   const audioOn = touch || speech.on;
   useEffect(() => {
@@ -3693,6 +5188,54 @@ function Study({
   // Sticky over the whole loaded queue: a column appearing and disappearing
   // as example-less stretches scroll by would shift every other column.
   const hasExamples = useMemo(() => queue.some((it) => it.ex || it.note), [queue]);
+
+  // Familiarity marks inside the examples (lib/words/example-marks.ts): the
+  // words of the rendered window not asked yet, in one request per language
+  // once the window has held still for a moment; answers kept for the session.
+  const fam = useRef<FamMap>(new Map());
+  // The headwords of the same words (the lemma file's), for the card's word in its example.
+  const heads = useRef<HeadMap>(new Map());
+  const [, setFamRev] = useState(0);
+  // Nothing is asked once the page starts to leave (lib/page-leaving.ts): WebKit
+  // refuses a fetch started while the next page loads and reports it as a page
+  // error, caught or not. Held while the list is up.
+  useEffect(() => pageLeaving().watch(), []);
+  useEffect(() => {
+    const want = missingWords(queue.slice(from, to), fam.current);
+    if (!want.size) return;
+    const t = setTimeout(() => {
+      const leaving = pageLeaving().signal;
+      // Not asked: the next window asks, should the leave be called off.
+      if (leaving.aborted) return;
+      for (const [lang, all] of want)
+        for (let k = 0; k < all.length; k += 500) {
+          const words = all.slice(k, k + 500);
+          // Asked: never again this session, even if the request fails.
+          recordHits(fam.current, lang, words, {});
+          void fetch("/api/words/familiarity", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ lang, words }),
+            signal: leaving,
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((j: { hits?: Record<string, FamHit>; heads?: unknown } | null) => {
+              const hs = j?.heads && typeof j.heads === "object" ? Object.keys(j.heads) : [];
+              if (hs.length) recordHeads(heads.current, lang, j!.heads);
+              if (!hs.length && (!j?.hits || !Object.keys(j.hits).length)) return;
+              if (j?.hits) recordHits(fam.current, lang, words, j.hits);
+              setFamRev((n) => n + 1);
+            })
+            .catch(() => {
+              // Cut by a leave: not asked after all, should the page stay.
+              if (!leaving.aborted) return;
+              const m = fam.current.get(lang);
+              for (const w of words) if (m?.get(w) === null) m.delete(w);
+            });
+        }
+    }, 250);
+    return () => clearTimeout(t);
+  }, [from, to, queue]);
 
   // Term column width (lib/words/columns.ts): fitted to the terms near the
   // middle of the screen, eased into place through --term-w on the list.
@@ -3723,7 +5266,8 @@ function Study({
     const family = getComputedStyle(document.body).fontFamily;
     const cache = new Map<string, { back: number; ex: number }>();
     return (it: Item) => {
-      const k = keyOf(it);
+      // With what it shows: a review list's row is filled once it is near the screen.
+      const k = `${keyOf(it)}\u0000${it.back.length}\u0000${it.exTr?.length ?? 0}`;
       let w = cache.get(k);
       if (!w && ctx) {
         ctx.font = `400 ${14 * cardScale}px ${family}`;
@@ -3756,10 +5300,10 @@ function Study({
   const termGoal = useRef<number | null>(null);
   const termShown = useRef<number | null>(null);
   const termVelocity = useRef(0);
-  // Desktop with examples: the meaning column's share, the same way.
-  const backGoal = useRef<number | null>(null);
-  const backShown = useRef<number | null>(null);
-  const backVelocity = useRef(0);
+  // Desktop with examples: the example column's share (it comes first), the same way.
+  const exGoal = useRef<number | null>(null);
+  const exShown = useRef<number | null>(null);
+  const exVelocity = useRef(0);
   /** The glide's one rAF loop, kept across renders (see below). */
   const glideRaf = useRef(0);
   const glideLast = useRef<number | null>(null);
@@ -3772,7 +5316,7 @@ function Study({
     for (let i = from; i < to; i++)
       rows.push({
         width: measureTerm(queue[i]),
-        distance: Math.abs(pad + i * ROW_H + ROW_H / 2 - centre),
+        distance: Math.abs(pad + offset(i) + heightAt(i) / 2 - centre),
       });
     termGoal.current = nextGoal(termGoal.current, termTarget(rows, viewH, rem, touch), rem);
     const el = listRef.current;
@@ -3786,18 +5330,18 @@ function Study({
         );
       // The list less padding, marker and status columns, gaps, and the term column.
       const avail = el.clientWidth - (1 + 1.25 + 3.5 + 2) * rem - termGoal.current;
-      backGoal.current = nextGoal(
-        backGoal.current,
-        splitTarget(weighted((c) => c.back) + rem, weighted((c) => c.ex) + rem, avail, rem),
+      exGoal.current = nextGoal(
+        exGoal.current,
+        splitTarget(weighted((c) => c.ex) + rem, weighted((c) => c.back) + rem, avail, rem),
         rem,
       );
     }
-    if (termShown.current === null || (split && backShown.current === null)) {
+    if (termShown.current === null || (split && exShown.current === null)) {
       termShown.current = termGoal.current;
       el.style.setProperty("--term-w", `${termShown.current}px`);
       if (split) {
-        backShown.current = backGoal.current;
-        el.style.setProperty("--back-w", `${backShown.current}px`);
+        exShown.current = exGoal.current;
+        el.style.setProperty("--ex-w", `${exShown.current}px`);
       }
       return;
     }
@@ -3836,9 +5380,9 @@ function Study({
       const a = glide(termGoal.current!, termShown, termVelocity, "--term-w", dt);
       const b =
         !glideSplit.current ||
-        backGoal.current === null ||
-        backShown.current === null ||
-        glide(backGoal.current, backShown, backVelocity, "--back-w", dt);
+        exGoal.current === null ||
+        exShown.current === null ||
+        glide(exGoal.current, exShown, exVelocity, "--ex-w", dt);
       if (a && b) {
         glideRaf.current = 0;
         glideLast.current = null;
@@ -3854,56 +5398,79 @@ function Study({
   // Not the new words in the loaded batch (always ~80 at the start): the
   // words in scope never seen yet (lib/words/unseen.ts).
   const unseen = unseenLeft(scopeAtStart, countGradedNew(queue, grades.keys()));
+  // Nothing left to grade: the done text offers the toolbar's exit too.
+  const finished = studyFinished(exhausted, ahead.length);
+  const exitLabel = scope?.exitLabel ?? text.backToLists.value;
 
-  const status = (it: Item, i: number) => {
+  /** `inRow`: the list's slip, which cracks once locked; not the sheet's copy of the label. */
+  const status = (it: Item, i: number, inRow = false) => {
     const g = grades.get(i);
     if (g) {
       // Saved: when it actually comes back. Not yet saved: the preview.
-      if (g.card) return <Countdown due={dueOf(g.card)} back={requeue.current.requeued.has(i)} />;
+      if (g.card)
+        return (
+          <Countdown
+            // Rows are keyed by index: a copy joining above moves words between
+            // them, and the countdown's "ended on screen" belongs to its word.
+            key={`${keyOf(it)}@${dueOf(g.card)}`}
+            due={dueOf(g.card)}
+            back={requeue.current.requeued.has(i)}
+            crack={inRow && shatter ? keyOf(it) : undefined}
+          />
+        );
       return previewInterval(it.card, g.rating, paramsOf.get(it.listId)!);
     }
     if (it.kind === "new" || !it.card) return text.statusNew.value;
-    return fill(text.ago.value, { t: formatInterval(Date.now() - dueOf(it.card)) });
+    // Not due yet (a word shown ahead of its due): when it is, never "0s ago".
+    const due = dueOf(it.card);
+    if (due > Date.now()) return <Countdown due={due} back={false} />;
+    return fill(text.ago.value, { t: formatInterval(Date.now() - due) });
   };
 
   // The help strip's text, by the input used last (keys or gestures).
-  const hintText =
-    exhausted && ahead.length === 0 ? (
-      <>
-        {text.everyWordLearned} <Icon name="confetti" className="ms-0.5" />
-      </>
-    ) : modality === null ? null : modality === "touch" ? (
-      // The gestures exist only in the touch layout; a touchscreen
-      // laptop's tap is a click (= Again), and has no swipe to explain.
-      // Each side's grades as the mirror (if on) puts them: the text's ← is
-      // filled with the left side's grades, whatever they are.
-      touch && fill(text.helpTouch.value, swipeSides)
-    ) : help ? (
-      fill(text.helpKeys.value, grades4)
-    ) : (
-      fill(text.helpKeysShort.value, grades4)
-    );
+  const hintText = finished ? (
+    <>
+      {text.everyWordLearned} <Icon name="confetti" className="ms-0.5" />
+    </>
+  ) : modality === null ? null : modality === "touch" ? (
+    // The gestures exist only in the touch layout; a touchscreen
+    // laptop's tap is a click (focus), and has no swipe to explain.
+    // Each side's grades as the mirror (if on) puts them: the text's ← is
+    // filled with the left side's grades, whatever they are.
+    touch && fill(text.helpTouch.value, swipeSides)
+  ) : help ? (
+    fill(text.helpKeys.value, grades4)
+  ) : (
+    fill(text.helpKeysShort.value, grades4)
+  );
 
   return (
     // Full width: wide screens get room for longer explanations.
     // In-flow content (loading, errors) starts below the glass toolbar.
     <div className="w-full px-3 pb-4 sm:px-8 sm:pb-6" style={{ paddingTop: bar.toolbar + 16 }}>
+      {/* The review just ended: focus is on the way back (backCue). */}
+      <div role="status" aria-live="polite" className="sr-only" data-review-ended>
+        {backSaid}
+      </div>
       {/* The toolbar: a glass overlay under the header, over the list. */}
       <div
         ref={topRef}
         data-words-top
         className="lk-words-bar lk-glass border-b border-[var(--glass-line)] py-2 text-sm"
-        style={{ top: "calc(3.5rem + env(safe-area-inset-top))" }}
+        // Under the header; a scoped review in a sheet has no notch above it (--lk-sheet-inset-top).
+        style={{ top: "calc(3.5rem + var(--lk-sheet-inset-top, env(safe-area-inset-top)))" }}
       >
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <button
             className="tap-40 opacity-60 hover:opacity-100 whitespace-nowrap"
             onClick={onExit}
           >
-            {text.backToLists}
+            {exitLabel}
           </button>
           <span className="font-medium">{title}</span>
+          {scope?.toolbar}
           <button
+            ref={settingsBtn}
             // Tapped seven times fast for debug: iOS must not turn that into a
             // text selection or a double-tap zoom.
             className={`tap-40 select-none touch-manipulation [-webkit-touch-callout:none] px-2 py-0.5 rounded text-xs ${
@@ -3923,28 +5490,12 @@ function Study({
             <Icon name="gearSix" className="me-1" />
             {text.settings}
           </button>
-          {touch && (
-            <button
-              className="tap-40 px-2 py-0.5 rounded text-xs bg-black/10 dark:bg-white/10"
-              onClick={() => undo()}
-              aria-label={text.undo.value}
-            >
-              <Icon name="arrowCounterClockwise" className="me-1" />
-              {text.undo}
-            </button>
-          )}
           <span className="w-full sm:w-auto sm:ml-auto tabular-nums opacity-70 text-xs sm:text-sm">
             {debug && (
               <>
                 <span className="mr-1 rounded bg-red-700 px-1 text-white" data-debug-badge>
                   {partnerName}
                 </span>
-                {/* Design prototypes, to try on the device itself. */}
-                {["slip"].map((p) => (
-                  <a key={p} href={`/proto/${p}`} data-debug-proto={p} className="mr-1 underline">
-                    proto/{p}
-                  </a>
-                ))}
               </>
             )}
             {fill(text.stats.value, {
@@ -3972,21 +5523,30 @@ function Study({
         </div>
         {syncError && (
           <div className="text-red-500 text-sm mt-1">
-            {fill(text.couldntLoadMore.value, { error: syncError })}
+            {fill(text.couldntLoadMore.value, { error: reasonText(whyText, syncError) })}
           </div>
         )}
         {notice && <div className="text-amber-600 dark:text-amber-300 text-sm mt-1">{notice}</div>}
       </div>
 
       {settings && (
-        <div
-          // Its own glass sheet under the toolbar, not part of it: the
-          // toolbar (and the list's scroll-padding under it) stays one
-          // size, and a long sheet scrolls inside itself.
-          data-words-settings
-          className="lk-words-bar lk-words-sheet lk-glass border-b border-[var(--glass-line)] py-2 text-sm"
-          style={{ top: bar.top, maxHeight: `calc(100dvh - ${bar.top + bar.bottom + 16}px)` }}
-          aria-label={text.studySettings.value}
+        <SettingsSheet
+          title={
+            <>
+              <Icon name="gearSix" className="me-1" />
+              {text.settings}
+            </>
+          }
+          label={text.studySettings.value}
+          closeLabel={text.closeSettings.value}
+          onClose={() => setSettings(false)}
+          // The scrim covers the Settings button: a tap there still counts
+          // toward the seven quick taps that toggle debug.
+          onScrimTap={(x, y) => {
+            const r = settingsBtn.current?.getBoundingClientRect();
+            if (r && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) debugTap();
+          }}
+          returnTo={settingsBtn}
         >
           <div className="flex flex-wrap gap-2">
             <TogglePill
@@ -4005,13 +5565,32 @@ function Study({
             )}
             {speech.on && (
               <TogglePill
+                on={speech.repeat}
+                onChange={() => speech.toggleRepeat()}
+                label={text.readAloudLoop.value}
+                hint={text.readAloudLoopHint.value}
+              />
+            )}
+            {speech.on && (
+              <TogglePill
                 on={serverVoice}
                 onChange={setServerVoice}
                 label={text.serverVoice.value}
                 hint={text.serverVoiceHint.value}
               />
             )}
-            {debug && <WhisperModeSetting text={text} />}
+            {(speech.on || voiceOn) && (
+              <span className="flex w-full flex-col items-start gap-1" data-keep-awake-setting>
+                <TogglePill
+                  on={keepAwake}
+                  onChange={setKeepAwakePill}
+                  label={vtext.keepAwake.value}
+                  hint={vtext.keepAwakeHint.value}
+                />
+                <span className="fs-10 opacity-60">{vtext.keepAwakeHint}</span>
+              </span>
+            )}
+            {debug && dev && <WhisperModeSetting text={text} />}
             {speech.on && serverVoice && (
               <span className="w-full text-xs opacity-60" data-voice-credit>
                 {/* Credits: the voice names stay as their makers write them. */}
@@ -4084,8 +5663,8 @@ function Study({
                       hint={text.newSwipeHint.value}
                     />
                   )}
-                  {/* The swipe's feel (docs/swipe-core.md): debug mode only, this device only. */}
-                  {touch && debug && (
+                  {/* The swipe's feel (docs/swipe-core.md): debug mode and `dev` only, this device only. */}
+                  {touch && debug && dev && (
                     <>
                       <TogglePill
                         on={feelPrefs.preset === "heavy"}
@@ -4141,12 +5720,14 @@ function Study({
               {text.fsHint}
             </div>
           )}
-        </div>
+        </SettingsSheet>
       )}
 
       {loadError ? (
         <div className="space-y-3 py-8 text-center">
-          <div className="text-red-500">{fill(text.couldntLoad.value, { error: loadError })}</div>
+          <div className="text-red-500">
+            {fill(text.couldntLoad.value, { error: reasonText(whyText, loadError) })}
+          </div>
           <button
             className="px-4 py-2 rounded bg-black/10 dark:bg-white/10 hover:bg-black/15 dark:hover:bg-white/20"
             onClick={() => location.reload()}
@@ -4162,6 +5743,9 @@ function Study({
             <>
               {text.everyWordLearned}{" "}
               <Icon name="confetti" className="ms-1 text-blue-600 dark:text-blue-400" />
+              <div className="lk-tray mt-6 flex justify-center">
+                <TrayBack label={exitLabel} onExit={onExit} art />
+              </div>
             </>
           ) : (
             text.loadingMore
@@ -4171,7 +5755,7 @@ function Study({
         <SwipeProviders mirror={mirror}>
           {/* The feel's sources and its tuner: islands (docs/swipe-core.md). */}
           {touch && <SwipeFeelIsland />}
-          {touch && <SwipeTunerIsland />}
+          {touch && dev && <SwipeTunerIsland />}
           <div
             ref={setListRef}
             // The whole window, edge to edge, under the glass overlays
@@ -4184,6 +5768,8 @@ function Study({
               overflowAnchor: "none",
               scrollPaddingTop: bar.top,
               scrollPaddingBottom: bar.bottom,
+              // The card-height pinch is the list's own: never the page's zoom.
+              ...(pinch && touch ? { touchAction: "pan-y" } : {}),
             }}
             onScroll={(e) => {
               syncScroll(e.currentTarget.scrollTop);
@@ -4198,12 +5784,18 @@ function Study({
               // where it is. One still on its way keeps its target.
               if (!scrollingNow()) advancing.current = null;
             }}
-            onPointerUpCapture={() => (touchingList.current = false)}
+            onPointerUpCapture={() => {
+              touchingList.current = false;
+              insertDue.current();
+            }}
             onPointerCancelCapture={() => (touchingList.current = false)}
             // pointerup, not pointerdown: for touch it is the event that grants
             // the user activation full screen needs.
             onPointerUp={touch ? resumeFullscreen : undefined}
             role="list"
+            // Measured and opened (the opening scroll above has run): what a
+            // test waits for after a load, instead of the network going quiet.
+            data-ready={listReady && measured ? "" : undefined}
           >
             {/* The paper, scrolling with the rows: one composited layer the
             height of the whole content (both over-scroll pads included),
@@ -4214,10 +5806,10 @@ function Study({
               aria-hidden
               data-paper-layer
               className="lk-paper-layer"
-              style={{ height: pad * 2 + queue.length * ROW_H }}
+              style={{ height: rowsHeight(queue.length, pad * 2) }}
             />
             {touch && !native && <SwipeUnderlay ref={underlay} />}
-            <div className="relative" style={{ height: pad + from * ROW_H }}>
+            <div className="relative" style={{ height: rowsHeight(from, pad) }}>
               {pad - bar.top > 140 && <EmptyTray style={{ top: bar.top, height: pad - bar.top }} />}
             </div>
             {queue.slice(from, to).map((it, k) => {
@@ -4230,19 +5822,20 @@ function Study({
               const glancing = touch ? holding === i || i === focusLine : i === row;
               // The A/B test's variant B: same props, the browser does the gesture.
               const Row = native ? NativeSlipRow : WordRow;
+              const fullExample = isBilingualExample(it);
               return (
                 <Row
                   key={i}
                   index={i}
                   touch={touch}
                   loose={touch ? i === focusLine : i === row}
-                  onHover={() => moveRow(i)}
                   onMore={() => setSheet(i)}
                   scrolling={scrollingNow}
                   underlay={underlay}
-                  // Desktop click = Again; on touch a tap reveals and reads it.
+                  // A click focuses the row (as the cursor keys do), never grades
+                  // (owner, 2026-11-04 19:35 JST); on touch a tap reveals and reads it.
                   onTap={(now) => {
-                    if (!touch) return grade(i, 1);
+                    if (rowTap(touch) === "focus") return moveRow(i);
                     // A double tap: the slip's other actions, in a sheet. Timed
                     // by the events themselves: a slow render after the first
                     // tap must not stretch the gap.
@@ -4301,136 +5894,269 @@ function Study({
                   // The row reports the side's default grade; the mirror swaps it here, once.
                   onSwipe={(r) => swipeGrade(i, sideRating(r, mirror))}
                   locked={() => retired(i)}
-                  className={`slip group grid items-center gap-2 px-2 leading-none cursor-pointer select-none ${
-                    touch
-                      ? "slip-touch grid-cols-[1rem_var(--term-w,8rem)_1fr_3rem] text-base pr-4"
-                      : hasExamples
-                        ? "grid-cols-[1.25rem_var(--term-w,12rem)_var(--back-w,minmax(10rem,1fr))_minmax(8rem,1fr)_3.5rem] fs-15"
-                        : "grid-cols-[1.25rem_var(--term-w,12rem)_1fr_3.5rem] fs-15"
-                  } ${rating ? RATING_STYLE[rating] : ""}`}
-                  style={{ height: ROW_H }}
+                  className={
+                    fullExample
+                      ? `slip group cursor-pointer select-none [--node-x:-10px] ${rating ? `${RATING_STYLE[rating]} slip-done` : ""}`
+                      : `slip group grid items-center gap-2 px-2 leading-none cursor-pointer select-none ${
+                          touch
+                            ? "slip-touch grid-cols-[1rem_var(--term-w,8rem)_1fr_3rem] text-base pr-4"
+                            : hasExamples
+                              ? "grid-cols-[1.25rem_var(--term-w,12rem)_var(--ex-w,minmax(10rem,1fr))_minmax(8rem,1fr)_3.5rem] fs-15"
+                              : "grid-cols-[1.25rem_var(--term-w,12rem)_1fr_3.5rem] fs-15"
+                        } ${rating ? `${RATING_STYLE[rating]} slip-done` : ""}`
+                  }
+                  style={{ height: rowsHeight(1, 0, i) }}
+                  a={SWIPE_A}
                 >
-                  {/* The grade, stamped like a small seal (盖章) at the slip's left end. */}
-                  <span className="flex justify-center fs-10" data-stamp-cell>
-                    {rating ? (
-                      <i key={rating} className="lk-stamp" aria-label={ratingLabel[rating]} />
-                    ) : !touch && i === row ? (
-                      <span className="opacity-40">▸</span>
-                    ) : null}
-                  </span>
-                  <Glance
-                    active={glancing}
-                    title={it.reading ? `${it.term} ${it.reading}` : it.term}
-                    className={`font-medium ${
-                      it.kind === "new"
-                        ? "text-emerald-600 dark:text-emerald-400"
-                        : it.kind === "again"
-                          ? "text-amber-600 dark:text-amber-300"
-                          : ""
-                    }`}
-                  >
-                    {it.term}
-                    {!config.readingOnBack && it.reading && it.reading !== it.term && (
-                      <span className="ml-2 text-xs font-normal opacity-60">{it.reading}</span>
-                    )}
-                  </Glance>
-                  {(() => {
-                    const meaning = (
-                      <Glance
-                        active={glancing && show}
-                        title={show ? it.back : undefined}
-                        className={`text-sm opacity-80 transition-[filter] duration-75 ${
-                          touch ? "block min-w-0" : ""
-                        } ${show ? "" : "slip-blank"}`}
-                      >
-                        {config.readingOnBack && it.reading && it.reading !== it.term && (
-                          <span className="mr-2 font-medium">{it.reading}</span>
-                        )}
-                        {it.back}
-                      </Glance>
-                    );
-                    if (!touch || (!it.ex && !it.note)) return meaning;
-                    // Phones: one row is the whole card — the front, then everything
-                    // on the back (meaning, then example), as "Show all meanings"
-                    // shows and reads it. Two lines in the row's fixed height (one
-                    // line on a wider screen), so the windowing stays exact.
-                    // Tags (level, list) are only in the double-tap sheet.
-                    return (
-                      <span
-                        className="flex min-w-0 flex-col justify-center gap-1 sm:flex-row sm:items-baseline sm:gap-3"
-                        data-row-back
-                      >
-                        {meaning}
-                        <Glance
-                          active={glancing && show}
-                          title={
-                            show ? (it.ex ? `${it.ex}\n${it.exTr ?? ""}` : it.note) : undefined
-                          }
-                          className={`block min-w-0 text-xs opacity-60 transition-[filter] duration-75 sm:flex-1 ${
-                            show ? "" : "slip-blank"
-                          }`}
-                        >
-                          {it.ex ? (
-                            <>
-                              <span lang={it.lang} data-row-example>
-                                {it.ex}
-                              </span>
-                              {it.exTr && <span className="ml-2 opacity-80">{it.exTr}</span>}
-                            </>
-                          ) : (
-                            <PhraseNote note={it.note} register={it.register} />
-                          )}
-                        </Glance>
-                      </span>
-                    );
-                  })()}
-                  {hasExamples && !touch && (
-                    // The example is part of the answer side: hidden with the meaning.
-                    <Glance
-                      active={glancing && show}
-                      className={`text-sm opacity-70 transition-[filter] duration-75 ${
-                        show ? "" : "slip-blank"
-                      }`}
-                      title={
-                        show && it.ex
-                          ? `${it.ex}\n${it.exTr ?? ""}`
-                          : show && it.note
-                            ? it.note
-                            : undefined
-                      }
-                    >
-                      {it.ex ? (
+                  {fullExample ? (
+                    <ExampleSlip
+                      term={
                         <>
-                          {it.ex}
-                          {it.exTr && <span className="ml-2 text-xs opacity-60">{it.exTr}</span>}
+                          <bdi lang={it.lang}>{it.term}</bdi>
+                          {!config.readingOnBack && it.reading && it.reading !== it.term && (
+                            <bdi className="ml-2">{it.reading}</bdi>
+                          )}
                         </>
-                      ) : (
-                        <span className="text-xs">
-                          <PhraseNote note={it.note} register={it.register} />
-                        </span>
-                      )}
-                    </Glance>
+                      }
+                      meaning={
+                        <>
+                          {config.readingOnBack && it.reading && it.reading !== it.term && (
+                            <bdi className="mr-2">{it.reading}</bdi>
+                          )}
+                          {it.back ||
+                            (it.backState === "loading"
+                              ? "…"
+                              : it.backState === "none"
+                                ? text.meaningNotFound
+                                : null)}
+                        </>
+                      }
+                      example={
+                        <>
+                          {show && <SongClipButton clip={it.clip} text={it.ex!} />}
+                          <bdi lang={it.lang}>
+                            <MarkedExample
+                              text={it.ex!}
+                              lang={it.lang}
+                              fam={fam.current}
+                              heads={heads.current}
+                              forms={[it.term, it.reading]}
+                              owner={keyOf(it)}
+                            />
+                          </bdi>
+                        </>
+                      }
+                      translation={it.exTr}
+                      stamp={rating && <i className="lk-stamp" aria-label={ratingLabel[rating]} />}
+                      status={status(it, i, true)}
+                      show={show}
+                      itemKey={keyOf(it)}
+                      onMeasure={measureExample}
+                    />
+                  ) : (
+                    <>
+                      {/* The grade, stamped like a small seal (盖章) at the slip's left end. */}
+                      <span className="flex justify-center fs-10" data-stamp-cell>
+                        {rating ? (
+                          <i key={rating} className="lk-stamp" aria-label={ratingLabel[rating]} />
+                        ) : !touch && i === row ? (
+                          <span className="opacity-40">▸</span>
+                        ) : null}
+                      </span>
+                      <Glance
+                        active={glancing}
+                        title={it.reading ? `${it.term} ${it.reading}` : it.term}
+                        className={`slip-term font-medium ${
+                          it.kind === "new"
+                            ? "text-blue-600 dark:text-blue-300"
+                            : it.kind === "again"
+                              ? "text-amber-600 dark:text-amber-300"
+                              : ""
+                        }`}
+                      >
+                        {/* bdi: a right-to-left word (Hebrew) keeps its own direction and punctuation */}
+                        <bdi lang={it.lang}>{it.term}</bdi>
+                        {!config.readingOnBack && it.reading && it.reading !== it.term && (
+                          <bdi className="ml-2 text-xs font-normal opacity-60">{it.reading}</bdi>
+                        )}
+                      </Glance>
+                      {(() => {
+                        // The back in the row's order (lib/words/row-layout.ts): the
+                        // example, then the meaning; with no example the meaning
+                        // takes its place. Each part is styled by its place, not by
+                        // what it is: the first is the stronger.
+                        const parts = backParts(it);
+                        const cell = (k: (typeof parts)[number], at: number) => {
+                          const first = at === 0;
+                          const tone = touch
+                            ? first
+                              ? "text-sm opacity-80"
+                              : "text-xs opacity-60"
+                            : first
+                              ? "text-sm opacity-80"
+                              : "text-sm opacity-70";
+                          // Desktop: a card without an example spans both columns.
+                          const span =
+                            !touch && hasExamples && parts.length === 1 ? "col-span-2" : "";
+                          const look = `slip-back ${tone} ${span} transition-[filter] duration-75 ${
+                            touch ? "block min-w-0" : ""
+                          } ${show ? "" : "slip-blank"}`;
+                          // The taller rows' room (owner, 2026-11-03): on a phone the
+                          // first line (the example) may wrap once, the second stays
+                          // one line; on desktop each column may take two lines.
+                          // A scope's extra lines go to the first line on a phone, to
+                          // each column on desktop (side by side: one line taller).
+                          // The row's height decides (lib/words/row-pinch.ts backLines): at
+                          // the default, as above; pinched, more or fewer, down to the word alone.
+                          const room = first ? backRoom.first : backRoom.second;
+                          const lines = Math.max(1, room);
+                          const cellNo = first ? 1 : 2;
+                          const hide = room <= 0;
+                          if (k === "meaning")
+                            return (
+                              <Glance
+                                key={k}
+                                active={glancing && show}
+                                title={show ? it.back : undefined}
+                                className={look}
+                                lines={lines}
+                                cell={cellNo}
+                                hidden={hide}
+                              >
+                                {config.readingOnBack && it.reading && it.reading !== it.term && (
+                                  <bdi className="mr-2 font-medium">{it.reading}</bdi>
+                                )}
+                                {it.back ||
+                                  (it.backState === "loading" ? (
+                                    <span className="opacity-50" data-row-meaning="loading">
+                                      …
+                                    </span>
+                                  ) : it.backState === "none" ? (
+                                    <span className="opacity-60" data-row-meaning="none">
+                                      {text.meaningNotFound}
+                                    </span>
+                                  ) : null)}
+                              </Glance>
+                            );
+                          // A review list's translation has its own line, under the
+                          // sentence: inline, a long sentence would cut it off (owner,
+                          // 2026-11-07 16:39). Same row height; each line slides or
+                          // aims at its word as a one-line cell does.
+                          if (scope && it.ex && it.exTr)
+                            return (
+                              <span key={k} className={`${span} flex min-w-0 flex-col`}>
+                                <Glance
+                                  active={glancing && show}
+                                  title={show ? it.ex : undefined}
+                                  className={look}
+                                  lines={Math.max(1, room - 1)}
+                                  cell={cellNo}
+                                  hidden={hide}
+                                >
+                                  {show && <SongClipButton clip={it.clip} text={it.ex} />}
+                                  <bdi lang={it.lang} data-row-example>
+                                    <MarkedExample
+                                      text={it.ex}
+                                      lang={it.lang}
+                                      fam={fam.current}
+                                      heads={heads.current}
+                                      forms={[it.term, it.reading]}
+                                      owner={keyOf(it)}
+                                    />
+                                  </bdi>
+                                </Glance>
+                                <Glance
+                                  active={glancing && show}
+                                  title={show ? it.exTr : undefined}
+                                  className={`slip-back text-xs opacity-60 transition-[filter] duration-75 ${show ? "" : "slip-blank"}`}
+                                  cell={cellNo}
+                                  hidden={room <= 1}
+                                >
+                                  <span data-row-ex-tr>{it.exTr}</span>
+                                </Glance>
+                              </span>
+                            );
+                          return (
+                            <Glance
+                              key={k}
+                              active={glancing && show}
+                              title={
+                                show ? (it.ex ? `${it.ex}\n${it.exTr ?? ""}` : it.note) : undefined
+                              }
+                              className={look}
+                              lines={lines}
+                              cell={cellNo}
+                              hidden={hide}
+                            >
+                              {it.ex ? (
+                                <>
+                                  {show && <SongClipButton clip={it.clip} text={it.ex} />}
+                                  <bdi lang={it.lang} data-row-example>
+                                    <MarkedExample
+                                      text={it.ex}
+                                      lang={it.lang}
+                                      fam={fam.current}
+                                      heads={heads.current}
+                                      forms={[it.term, it.reading]}
+                                      owner={keyOf(it)}
+                                    />
+                                  </bdi>
+                                  {it.exTr && (
+                                    <span className="ml-2 text-xs opacity-60">{it.exTr}</span>
+                                  )}
+                                </>
+                              ) : (
+                                <span className="text-xs">
+                                  <PhraseNote note={it.note} register={it.register} />
+                                </span>
+                              )}
+                            </Glance>
+                          );
+                        };
+                        const cells = parts.map(cell);
+                        if (!touch) return cells;
+                        // Phones: one row is the whole card — the front, then the
+                        // back beside it (example, then meaning), as "Show all
+                        // meanings" shows and reads it. Two parts in the row's fixed
+                        // height (side by side on a wider screen), the example
+                        // wrapping once, so the windowing stays exact. Tags (level, list) are only in the double-tap sheet.
+                        return (
+                          <span
+                            className="flex min-w-0 flex-col justify-center gap-1 sm:flex-row sm:items-baseline sm:gap-3"
+                            data-row-back
+                          >
+                            {cells}
+                          </span>
+                        );
+                      })()}
+                      {/* Graded: when it comes back. Ungraded: "new", or how long it has been due. */}
+                      <span
+                        className={`flex items-center justify-end gap-1.5 fs-11 tabular-nums ${rating ? "font-medium" : "opacity-40"}`}
+                        style={rating ? { color: "var(--grade)" } : undefined}
+                        title={rating ? ratingLabel[rating] : text.dueTitle.value}
+                      >
+                        {status(it, i, true)}
+                      </span>
+                    </>
                   )}
-                  {/* Graded: when it comes back. Ungraded: "new", or how long it has been due. */}
-                  <span
-                    className={`flex items-center justify-end gap-1.5 fs-11 tabular-nums ${rating ? "font-medium" : "opacity-40"}`}
-                    style={rating ? { color: "var(--grade)" } : undefined}
-                    title={rating ? ratingLabel[rating] : text.dueTitle.value}
-                  >
-                    {status(it, i)}
-                  </span>
                 </Row>
               );
             })}
-            <div className="relative" style={{ height: (queue.length - to) * ROW_H + pad }}>
-              {pad - bar.bottom > 140 && (
-                <EmptyTray style={{ bottom: bar.bottom, height: pad - bar.bottom }} />
-              )}
+            <div className="relative" style={{ height: rowsHeight(queue.length - to, pad, to) }}>
+              {/* After the last word, in every state (not started, half way,
+              all done): the tray is the way back, as the toolbar's exit. */}
+              <div
+                className="lk-tray pointer-events-none absolute inset-x-0 flex items-center justify-center"
+                style={{ bottom: bar.bottom, height: pad - bar.bottom }}
+              >
+                <TrayBack label={exitLabel} onExit={onExit} art={pad - bar.bottom > 180} />
+              </div>
             </div>
             {/* Last, so the rows' :nth-child grain is unchanged. */}
             <SlipCords
               top={pad}
               h={ROW_H}
+              rowsHeight={rowsHeight}
               count={queue.length}
               from={from}
               to={to}
@@ -4440,6 +6166,7 @@ function Study({
           {sheet !== null && queue[sheet] && (
             <SlipSheet
               item={queue[sheet]}
+              heads={heads.current}
               tags={tagsOf(queue[sheet])}
               status={status(queue[sheet], sheet)}
               onClose={() => setSheet(null)}
@@ -4489,6 +6216,7 @@ function Study({
  */
 function SlipSheet({
   item,
+  heads,
   tags,
   status,
   onClose,
@@ -4496,6 +6224,8 @@ function SlipSheet({
   onCopy,
 }: {
   item: Item;
+  /** The example's words' headwords, so the card's word is found in it inflected. */
+  heads?: HeadMap;
   /** The word's tags (its list, the list's level): shown here only, never in the row. */
   tags: string[];
   status: React.ReactNode;
@@ -4528,8 +6258,12 @@ function SlipSheet({
       <div className="absolute inset-x-0 bottom-0 mx-auto max-w-lg rounded-t-2xl bg-[var(--background)] px-4 pt-2 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-[0_-8px_30px_oklch(0_0_0/0.25)] lk-sheet-in">
         <div className="mx-auto mb-3 h-1 w-9 rounded-full bg-current opacity-20" />
         <div className="flex items-baseline gap-3 border-b border-black/10 dark:border-white/10 px-1 pb-3">
-          <b className="text-2xl font-normal">{item.term}</b>
-          <span className="truncate opacity-70">{item.back}</span>
+          <b className="text-2xl font-normal">
+            <bdi lang={item.lang}>{item.term}</bdi>
+          </b>
+          {/* Example first (lib/words/row-layout.ts): with an example, the
+          meaning comes after it, below; without one it stays up here. */}
+          {!item.ex && <span className="truncate opacity-70">{item.back}</span>}
           <small className="ml-auto shrink-0 text-xs opacity-60">{status}</small>
         </div>
         {tags.length > 0 && (
@@ -4560,8 +6294,25 @@ function SlipSheet({
             className="border-b border-black/10 dark:border-white/10 px-1 py-3"
             data-sheet-example
           >
-            <div lang={item.lang}>{item.ex}</div>
+            <div lang={item.lang} dir="auto">
+              <SongClipButton clip={item.clip} text={item.ex} />
+              <MarkedExample
+                text={item.ex}
+                lang={item.lang}
+                heads={heads}
+                forms={[item.term, item.reading]}
+                owner={keyOf(item)}
+              />
+            </div>
             {item.exTr && <div className="mt-1 text-sm opacity-60">{item.exTr}</div>}
+          </div>
+        )}
+        {item.ex && (
+          <div
+            className="border-b border-black/10 dark:border-white/10 px-1 py-3 opacity-70"
+            data-sheet-meaning
+          >
+            {item.back}
           </div>
         )}
         <ul className="mt-1">
@@ -4604,6 +6355,7 @@ function SlipSheet({
 function SlipCords({
   top,
   h,
+  rowsHeight,
   count,
   from,
   to,
@@ -4613,6 +6365,7 @@ function SlipCords({
   top: number;
   /** The row height. */
   h: number;
+  rowsHeight: (count: number, px?: number, start?: number) => string;
   count: number;
   /** The rendered rows. */
   from: number;
@@ -4626,11 +6379,29 @@ function SlipCords({
   const cells = [];
   for (let i = from; i < to; i++)
     cells.push(
-      <span key={i} data-cords={i === loose ? "loose" : "tied"} style={{ top: i * h, height: h }}>
-        <svg className="slip-cord" style={{ left: 0 }}>
+      <span
+        key={i}
+        data-cords={i === loose ? "loose" : "tied"}
+        // The live row height (a pinch moves it with no render), as the rows.
+        style={{
+          top: rowsHeight(i),
+          height: rowsHeight(1, 0, i),
+        }}
+      >
+        <svg
+          className="slip-cord"
+          viewBox={`0 0 40 ${h}`}
+          preserveAspectRatio="none"
+          style={{ left: 0 }}
+        >
           <path d={left} />
         </svg>
-        <svg className="slip-cord slip-cord-end" style={{ right: 0 }}>
+        <svg
+          className="slip-cord slip-cord-end"
+          viewBox={`0 0 40 ${h}`}
+          preserveAspectRatio="none"
+          style={{ right: 0 }}
+        >
           <path d={right} />
         </svg>
       </span>,
@@ -4640,7 +6411,11 @@ function SlipCords({
       aria-hidden
       data-slip-cords
       className="slip-cords"
-      style={{ top, height: count * h, ["--cord-ease" as string]: MIN_JERK_EASING }}
+      style={{
+        top,
+        height: rowsHeight(count),
+        ["--cord-ease" as string]: MIN_JERK_EASING,
+      }}
     >
       {cells}
     </div>
@@ -4677,23 +6452,11 @@ function SwipeUnderlay({ ref }: { ref: React.RefObject<HTMLDivElement | null> })
   );
 }
 
-/**
- * Point a grade-zones container (SwipeGrades) at level `k`: which grade each
- * side shows. A container marked data-mirror shows the other side's grades.
- */
-function showReveal(el: HTMLElement | null | undefined, k: number) {
-  if (!el) return;
-  const s = revealShownSide(k, el.dataset.mirror !== undefined);
-  if (el.dataset.good !== String(s.good)) el.dataset.good = String(s.good);
-  if (el.dataset.hard !== String(s.hard)) el.dataset.hard = String(s.hard);
-}
-
 type RowProps = {
   index: number;
   touch: boolean;
   /** Focused: it lifts, its cords (SlipCords) come loose, and only a loose slip slides. */
   loose?: boolean;
-  onHover: () => void;
   /** `at`: when the finger lifted (the event's own time, not when it was handled). */
   onTap: (at: number) => void;
   /** The slip's other actions (desktop: right click). */
@@ -4710,6 +6473,8 @@ type RowProps = {
   onHoldEnd?: () => void;
   /** The list is (or just was) scrolling: a touch now is catching a fling. */
   scrolling?: () => boolean;
+  /** The swipe's travel unit, one detent (px): the old row height, not the row's own. */
+  a: number;
   className: string;
   style: React.CSSProperties;
   children: React.ReactNode;
@@ -4723,7 +6488,6 @@ function WordRow(props: RowProps) {
 function DeskWordRow({
   index,
   loose = false,
-  onHover,
   onTap,
   onMore,
   className,
@@ -4734,10 +6498,9 @@ function DeskWordRow({
     <div
       role="listitem"
       data-i={index}
-      // Only a real mouse move takes the cursor: Chrome replays mouse events
-      // at a resting pointer when rows re-render, which would otherwise yank
-      // the cursor back under the mouse after every key press.
-      onMouseMove={(e) => (e.movementX || e.movementY) && onHover()}
+      // No hover handler: the mouse never moves the focused slip (owner,
+      // 2026-11-04). It moves by keys, grading and voice; hovering only
+      // reveals the blank (CSS .group:hover), which leaves the focus alone.
       onClick={(e) => onTap(e.timeStamp)}
       onContextMenu={(e) => {
         if (!onMore) return;
@@ -4768,12 +6531,11 @@ function TouchWordRow({
   onHoldEnd,
   scrolling,
   underlay,
+  a,
   className,
   style,
   children,
 }: RowProps) {
-  /** Travel unit: the row's own height. */
-  const a = typeof style.height === "number" ? style.height : 44;
   const { feel, reducedMotion } = useSwipeFeel(SWIPE_CORE_IFACE);
   if (swipePerf.on) swipePerf.renders++;
   const core = useSwipeGesture({
@@ -4848,7 +6610,7 @@ function TouchWordRow({
 
 /**
  * Variant B of the swipe A/B test (lib/words/swipe-ab.ts): WordRow's slip,
- * but each row is its own horizontal scroller (public/proto/slip.html). The
+ * but each row is its own horizontal scroller (the slip prototype, since deleted). The
  * browser locks the axis, follows the finger, coasts, snaps to the levels at
  * 0, ±a, ±2a and stops hard at ±2a — all on the compositor; script runs only
  * as a gesture starts and ends. What the slip uncovers is the same grade
@@ -4866,11 +6628,11 @@ function NativeSlipRow({
   onHold,
   onHoldEnd,
   scrolling,
+  a,
   className,
   style,
   children,
 }: RowProps) {
-  const a = typeof style.height === "number" ? style.height : 44;
   const scroller = useRef<HTMLDivElement>(null);
   const mirror = useContext(SwipeMirror);
   // Rows mount as the list scrolls: each starts centred before it is painted.
@@ -4878,330 +6640,22 @@ function NativeSlipRow({
     if (scroller.current) scroller.current.scrollLeft = 2 * a;
   }, [a]);
   const { feel, reducedMotion } = useSwipeFeel(SWIPE_CORE_IFACE);
-  /** The gesture's phase, for the lift cue: changes only as a gesture starts and ends. */
-  const [phase, setPhase] = useState<SwipePhase>("idle");
-  // The listeners below are attached once; they call the latest props.
-  const props = useRef({
-    onTap,
-    onSwipe,
-    onSwipeStart,
-    onHold,
-    onHoldEnd,
-    scrolling,
-    locked,
-    feel,
-    reducedMotion,
-  });
-  props.current = {
-    onTap,
-    onSwipe,
-    onSwipeStart,
-    onHold,
-    onHoldEnd,
-    scrolling,
-    locked,
-    feel,
-    reducedMotion,
-  };
   if (swipePerf.on) swipePerf.renders++;
-  useEffect(() => {
-    const el = scroller.current;
-    if (!el) return;
-    const home = 2 * a;
-    /**
-     * One gesture's state. `panned`: the browser took the touch over
-     * (pointercancel) — a slide or a list scroll; `moved`: this slip scrolled
-     * under the finger — a slide; `caught`: the touch landed on a slip
-     * still gliding home.
-     */
-    const g = {
-      touching: false,
-      panned: false,
-      moved: false,
-      caught: false,
-      /** A steep drag: a scroll, never a grade (lockAxis, as WordRow). */
-      steep: false,
-      returning: false,
-      held: false,
-      catching: false,
-      x0: 0,
-      y0: 0,
-      finger: 0,
-      hold: undefined as ReturnType<typeof setTimeout> | undefined,
-      /** The level the slide is on (hysteresis, as WordRow), for the spring release. */
-      level: 0 as SwipeLevel,
-      /** Recent offsets while the finger is down, for the release velocity. */
-      samples: [] as { t: number; x: number }[],
-      /** The spring release's frame while it runs (feel.nativeRelease). */
-      springing: 0,
-      /** Glides home started for this rest (lib/words/native-slip.ts, homeStep). */
-      glides: 0,
-      /** Looks again after a glide home, in case it was cancelled with no scrollend. */
-      watch: undefined as ReturnType<typeof setTimeout> | undefined,
-      /** When this slip last scrolled (performance.now()). */
-      scrolledAt: 0,
-    };
-    const hasScrollEnd = "onscrollend" in window;
-    /**
-     * The heavy feel's release (feel.nativeRelease): the browser's coast and
-     * snap are stopped at the lift, and the slip follows the core's release
-     * path instead (coast under friction, then the spring home), written to
-     * scrollLeft once a frame. The grade is decided at the lift, by the same
-     * tiers as WordRow's (releaseRating). Returns false when it doesn't apply.
-     */
-    const springRelease = () => {
-      const { feel: f, reducedMotion: still } = props.current;
-      if (!f.nativeRelease || !g.moved || g.steep || g.held) return false;
-      const offset = home - el.scrollLeft; // + = slid right
-      const v = releaseVelocity(g.samples, performance.now());
-      const r = releaseRating(offset, v, g.level, a);
-      g.panned = g.moved = false;
-      swipePerf.stop(r ? "swipe" : "swipe-cancel");
-      logSwipe({
-        finger: g.finger,
-        v,
-        projected: releaseLevel(offset, v, g.level, a) * a,
-        rating: r,
-        a,
-        params: `${NATIVE_PARAMS}+spring`,
-      });
-      // overflow hidden stops WebKit's momentum; no snap, or each write would re-snap.
-      el.style.overflowX = "hidden";
-      el.style.scrollSnapType = "none";
-      const done = () => {
-        g.springing = 0;
-        el.scrollLeft = home;
-        el.style.overflowX = "";
-        el.style.scrollSnapType = "";
-        setPhase("idle");
-      };
-      const tr = releaseTrajectory(offset, v * 1000, f, 2 * a);
-      if (still || tr.seconds <= 0) done();
-      else {
-        setPhase("settling");
-        const t0 = performance.now();
-        const frame = (now: number) => {
-          const t = (now - t0) / 1000;
-          if (t >= tr.seconds) return done();
-          // The track ends at ±2a: the slip meets it as a wall.
-          el.scrollLeft = home - Math.max(-2 * a, Math.min(2 * a, tr.at(t)));
-          g.springing = requestAnimationFrame(frame);
-        };
-        g.springing = requestAnimationFrame(frame);
-      }
-      if (r) props.current.onSwipe(r);
-      return true;
-    };
-    const glideHome = () => {
-      g.returning = true;
-      g.glides++;
-      el.scrollTo({ left: home, behavior: "smooth" });
-      clearTimeout(g.watch);
-      g.watch = setTimeout(watch, GLIDE_WATCH_MS);
-    };
-    /**
-     * A glide home stopped (scrollend, or the watch): home, or it stopped
-     * short — the browser's own snap after the lift can override the smooth
-     * scroll and leave the slip on the first detent — so glide again, and in
-     * the end put it home at once. Nothing else would ever move it.
-     */
-    const backHome = () => {
-      const step = homeStep(home - el.scrollLeft, g.glides);
-      if (step === "glide") return void glideHome();
-      clearTimeout(g.watch);
-      g.returning = false;
-      g.glides = 0;
-      if (step === "jump") el.scrollTo({ left: home, behavior: "instant" });
-    };
-    /**
-     * Looks again a while after a lift or a glide home, in case the browser
-     * never sent the scrollend that settles it: a slip lifted off a detent
-     * is graded (or not) and sent home, a glide that stopped short goes on.
-     * settle() is safe to repeat: a gesture it already took does not grade twice.
-     */
-    const watch = () => {
-      if (g.touching || g.springing) return;
-      // Still moving: its own scrollend (or the next look) decides.
-      if (performance.now() - g.scrolledAt < 150) {
-        g.watch = setTimeout(watch, 150);
-        return;
-      }
-      if (g.returning) backHome();
-      else settle();
-    };
-    /** The scroller came to rest: grade where it landed, then glide home. */
-    const settle = () => {
-      if (g.touching) return; // still under the finger: the gesture isn't over
-      if (g.springing) return; // the spring release has it
-      const offset = home - el.scrollLeft; // + = slid right
-      if (g.returning) return void backHome();
-      g.glides = 0;
-      // Only a slide this gesture made grades (not a glide caught by a tap,
-      // nor a steep drag the browser let slide anyway).
-      const swiped = g.panned && g.moved && !g.steep;
-      g.panned = g.moved = false;
-      if (g.steep) return void glideHome();
-      if (!swiped) return void (Math.abs(offset) >= 1 && glideHome());
-      const r = restRating(offset, a);
-      swipePerf.stop(r ? "swipe" : "swipe-cancel");
-      logSwipe({ finger: g.finger, v: 0, projected: offset, rating: r, a, params: NATIVE_PARAMS });
-      if (Math.abs(offset) >= 1) glideHome();
-      if (r) props.current.onSwipe(r);
-    };
-    /** The first scroll under the finger: a slide (a vertical drag never scrolls this). */
-    const slid = () => {
-      g.moved = true;
-      if (g.caught || g.steep) return;
-      setPhase("dragging");
-      props.current.onSwipeStart?.();
-    };
-    const touchstart = (e: TouchEvent) => {
-      g.touching = true;
-      // A slip still springing home finishes its path: this touch only catches it.
-      g.caught = g.returning || !!g.springing;
-      g.returning = false;
-      g.glides = 0;
-      clearTimeout(g.watch);
-      g.panned = g.moved = false;
-      g.x0 = e.touches[0].clientX;
-      g.y0 = e.touches[0].clientY;
-      g.finger = 0;
-      // A locked slip ("↓ back", asked now: the label flips on a timer) is
-      // held as a steep drag is: it can't scroll sideways, so it never slides
-      // or grades (settle, springRelease); it still taps and holds.
-      g.steep = props.current.locked?.() ?? false;
-      if (g.steep) el.style.overflowX = "hidden";
-      g.level = 0;
-      g.samples = [{ t: performance.now(), x: home - el.scrollLeft }];
-      if (!g.caught) setPhase("pressed");
-      swipePerf.start();
-      el.addEventListener("scroll", slid, { once: true, passive: true });
-      if (!g.steep) el.addEventListener("touchmove", axis, { passive: false });
-    };
-    /**
-     * The browser hands a diagonal drag to this slip when it can scroll that
-     * way at all; WordRow's rule is stricter (lockAxis: clearly sideways).
-     * Decided once per gesture, before the browser starts scrolling (this
-     * listener blocks only until then): a steep drag locks the slip, so the
-     * list scrolls instead.
-     */
-    const axis = (e: TouchEvent) => {
-      const t = e.touches[0];
-      const locked = t && lockAxis(t.clientX - g.x0, t.clientY - g.y0);
-      if (!locked) return;
-      el.removeEventListener("touchmove", axis);
-      if (locked === "v") {
-        g.steep = true;
-        el.style.overflowX = "hidden";
-        setPhase("scrolling");
-      }
-    };
-    const touchend = (e: TouchEvent) => {
-      if (e.touches.length) return;
-      g.touching = false;
-      g.finger = (e.changedTouches[0]?.clientX ?? g.x0) - g.x0;
-      el.removeEventListener("scroll", slid);
-      el.removeEventListener("touchmove", axis);
-      if (g.steep && !g.held) el.style.overflowX = "";
-      if (!g.caught && springRelease()) return;
-      if (!g.springing) setPhase("idle");
-      if (!g.moved) swipePerf.stop(g.panned ? "scroll" : "tap");
-      // Lifted while resting on a level, nothing more scrolls: no scrollend
-      // follows (WebKit fires it while the finger is still down, and settle
-      // waited for the lift), and without scrollend the quiet timer has
-      // already run. Settle here, or the slip would stay slid off its face,
-      // its grade label showing. A slip still coasting is between levels:
-      // its own scrollend / quiet timer settles it.
-      // On a detent within a physical pixel only: a pixel short, Chrome still
-      // snaps it (~200 ms) and that snap would override the glide home; its
-      // scrollend settles it instead (lib/words/native-slip.ts).
-      setTimeout(() => {
-        if (!g.touching && !g.returning && onDetent(el.scrollLeft, a)) settle();
-      }, 50);
-      clearTimeout(g.watch);
-      g.watch = setTimeout(watch, GLIDE_WATCH_MS);
-    };
-    const pointerdown = (e: PointerEvent) => {
-      g.held = false;
-      g.catching = props.current.scrolling?.() ?? false;
-      clearTimeout(g.hold);
-      if (g.catching) return;
-      g.hold = setTimeout(() => {
-        g.held = true;
-        // A hold stays a hold: the slip no longer slides until the finger lifts.
-        el.style.overflowX = "hidden";
-        props.current.onHold?.();
-      }, HOLD_MS);
-    };
-    const endHold = () => {
-      clearTimeout(g.hold);
-      if (!g.held) return false;
-      g.held = false;
-      el.style.overflowX = "";
-      props.current.onHoldEnd?.();
-      return true;
-    };
-    const pointerup = (e: PointerEvent) => {
-      if (endHold()) return;
-      // The browser never took the touch over: a tap — unless it caught a fling.
-      if (!g.panned && !g.catching) props.current.onTap(e.timeStamp);
-    };
-    const pointercancel = () => {
-      // Scrolling began (this slip or the list): not a tap, not a hold.
-      g.panned = true;
-      if (!g.moved && !g.springing) setPhase("scrolling");
-      endHold();
-    };
-    const snapping = () => g.touching && navigator.vibrate?.(6);
-    // Older Safari has no scrollend: no scroll for 150 ms counts as settled.
-    let quiet: ReturnType<typeof setTimeout> | undefined;
-    const scrolled = () => {
-      clearTimeout(quiet);
-      quiet = setTimeout(settle, 150);
-    };
-    // The reveal follows the detent the slip is nearest (the far one's grade
-    // takes over the first one's spot).
-    const strip = el.parentElement?.querySelector<HTMLElement>("[data-swipe-strip]");
-    const reveal = () => {
-      g.scrolledAt = performance.now();
-      const offset = home - el.scrollLeft;
-      showReveal(strip, Math.max(-2, Math.min(2, Math.round(offset / a))));
-      if (!g.touching) return;
-      // For the spring release: the level (with hysteresis) and the recent offsets.
-      g.level = swipeLevel(offset, g.level, a);
-      const t = performance.now();
-      g.samples = g.samples.filter((s) => t - s.t <= SWIPE_VELOCITY_MS * 2);
-      g.samples.push({ t, x: offset });
-    };
-    el.addEventListener("scroll", reveal, { passive: true });
-    el.addEventListener("touchstart", touchstart, { passive: true });
-    el.addEventListener("touchend", touchend, { passive: true });
-    el.addEventListener("touchcancel", touchend, { passive: true });
-    el.addEventListener("pointerdown", pointerdown);
-    el.addEventListener("pointerup", pointerup);
-    el.addEventListener("pointercancel", pointercancel);
-    el.addEventListener("scrollsnapchanging", snapping);
-    if (hasScrollEnd) el.addEventListener("scrollend", settle);
-    else el.addEventListener("scroll", scrolled, { passive: true });
-    return () => {
-      clearTimeout(g.hold);
-      clearTimeout(g.watch);
-      clearTimeout(quiet);
-      cancelAnimationFrame(g.springing);
-      el.removeEventListener("touchstart", touchstart);
-      el.removeEventListener("touchend", touchend);
-      el.removeEventListener("touchcancel", touchend);
-      el.removeEventListener("pointerdown", pointerdown);
-      el.removeEventListener("pointerup", pointerup);
-      el.removeEventListener("pointercancel", pointercancel);
-      el.removeEventListener("scrollsnapchanging", snapping);
-      el.removeEventListener("scrollend", settle);
-      el.removeEventListener("scroll", scrolled);
-      el.removeEventListener("scroll", reveal);
-      el.removeEventListener("scroll", slid);
-      el.removeEventListener("touchmove", axis);
-    };
-  }, [a]);
+  /** The gesture's phase, for the lift cue: changes only as a gesture starts and ends. */
+  const phase = useNativeSlip(scroller, a, {
+    onTap,
+    onSwipe,
+    onSwipeStart,
+    onHold,
+    onHoldEnd,
+    scrolling,
+    locked,
+    feel,
+    reducedMotion,
+    holdMs: HOLD_MS,
+    log: logSwipe,
+    perf: swipePerf,
+  });
   const value: SwipeRowValue = {
     iface: 1,
     variant: "native",

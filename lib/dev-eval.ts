@@ -10,6 +10,8 @@
 
 import {
   MAX_CHAT,
+  EDITABLE_LINES,
+  MERGE_LINES,
   ROOT_NODE,
   agentIdOf,
   nodePath,
@@ -20,14 +22,24 @@ import {
   type MessageSource,
   type VoiceTiming,
   cleanTiming,
+  type SttTag,
+  cleanStt,
+  type RecheckMark,
+  cleanRecheckMark,
   type SpeakerTag,
   cleanSpeaker,
   type ChatContext,
   cleanContext,
+  type AttachmentRef,
+  cleanAttachments,
+  type SttScene,
+  cleanScene,
 } from "../packages/debug-chat/src/wire";
 import { type Ask, parseAsk } from "../packages/debug-chat/src/ask";
+import { LANE_IDS, type LaneId, isLaneId, parseLineVoice } from "../packages/debug-chat/src/voices";
 import { cleanProofs } from "./speaker-proof";
 import { type WakeReason, isWakeReason } from "../packages/debug-chat/src/wake";
+import { type RecheckAmend, cleanRecheckAmend } from "../packages/debug-chat/src/whisper-recheck";
 
 export {
   MAX_AGENT_ID,
@@ -60,18 +72,29 @@ export {
   type MessageSource,
   type EditMark,
   type EditedEvent,
-  MAX_EDITS,
+  EDITABLE_LINES,
+  type SummaryMark,
+  type PassageMark,
+  MERGE_LINES,
   applyEdit,
+  applyEditTo,
   dictatedDraft,
   draftSource,
   type VoiceTiming,
   cleanTiming,
+  type SttTag,
+  type SttRoute,
+  cleanStt,
+  sttTagOf,
+  sttTagText,
   type SpeakerTag,
   type SpeakerDecision,
   cleanSpeaker,
   combineSpeaker,
   type ChatContext,
   cleanContext,
+  type AttachmentRef,
+  cleanAttachments,
   MAX_SELECTION,
 } from "../packages/debug-chat/src/wire";
 
@@ -117,8 +140,31 @@ export const CHAT_HISTORY = 200;
 /** A friend may send at most FRIEND_CHAT_MAX messages per FRIEND_CHAT_WINDOW_MS. */
 export const FRIEND_CHAT_MAX = 30;
 export const FRIEND_CHAT_WINDOW_MS = 10 * 60_000;
-/** The owner's chat thread; every other thread is a friend's user id. */
-export const OWNER_THREAD = "owner";
+/**
+ * The dispatch thread (docs/owner-paths-audit-2026-11-15.md): the one thread
+ * every `dev` grant holder's page joins (Identity.owner is `isDev`, never an
+ * address in code). Lanes listen there, ETA and receipt lines go there, the
+ * Learning Partner AI does not answer there. Every other thread is one
+ * account's own (its user id). The id is a storage key (hub storage
+ * prefixes, D1 chat_log rows, packages/debug-chat's default), so it stays a
+ * constant: a configurable id would orphan the history.
+ */
+export const DISPATCH_THREAD = "owner";
+/** @deprecated The old name of DISPATCH_THREAD, kept so the hub's many uses need no rename. */
+export const OWNER_THREAD = DISPATCH_THREAD;
+/** Is this the dispatch thread? */
+export const isDispatchThread = (thread: string | null | undefined): boolean =>
+  thread === DISPATCH_THREAD;
+/**
+ * The thread an account's page or chat token joins: the dispatch thread for a
+ * `dev` holder (`dispatch`: Identity.owner / Verified.owner, both read from
+ * account_permission), else the account's own thread; null for an id that
+ * cannot be a thread.
+ */
+export function threadFor(who: { userId: string; dispatch: boolean }): string | null {
+  if (who.dispatch) return DISPATCH_THREAD;
+  return isUserId(who.userId) ? who.userId : null;
+}
 /** The "agent is working" spinner stops this long after the last heartbeat. */
 export const BUSY_MS = 12_000;
 /**
@@ -162,7 +208,7 @@ export const isSessionTag = (v: unknown): v is string =>
 
 /** A user id usable as a thread and a storage key: no separators, bounded. */
 export const isUserId = (v: unknown): v is string =>
-  typeof v === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(v) && v !== OWNER_THREAD;
+  typeof v === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(v) && v !== DISPATCH_THREAD;
 
 /** A friend who has used the chat, as the hub keeps it (`friend:<userId>`). */
 export type FriendRecord = {
@@ -175,6 +221,18 @@ export type FriendRecord = {
   blocked?: boolean;
   blockedAt?: number;
 };
+
+/** How a `say` cuts into the reading under way (wire.ts ChatMessage.cut). */
+export const SAY_CUTS = ["supersede", "interject"] as const;
+export type SayCut = (typeof SAY_CUTS)[number];
+export const isSayCut = (v: unknown): v is SayCut =>
+  typeof v === "string" && (SAY_CUTS as readonly string[]).includes(v);
+
+/** The view changes a controller may ask of the chat (`{type: "ui"}`). */
+export const UI_OPS = ["fullscreen"] as const;
+export type UiOp = (typeof UI_OPS)[number];
+export const isUiOp = (v: unknown): v is UiOp =>
+  typeof v === "string" && (UI_OPS as readonly string[]).includes(v);
 
 /** Messages a controller (the sender CLI) may send to the hub. */
 export type ControllerMessage =
@@ -195,6 +253,20 @@ export type ControllerMessage =
       agentId?: string;
       /** `say --quiet`: shown, never read aloud. */
       quiet?: true;
+      /**
+       * `say --supersede` / `--interject` (packages/debug-chat voice.ts), on
+       * the line arriving live: "supersede" stops the same lane's line being
+       * read and drops its unread lines; "interject" pauses the line being
+       * read, is read next, and the paused one goes on after.
+       */
+      cut?: SayCut;
+      /** `say --lane`: which lane says it (packages/debug-chat/src/voices.ts). */
+      lane?: LaneId;
+      /**
+       * `say --voice`: the voice to read it in (absent = the lane's): a table id
+       * or a typed one (voices.ts parseLineVoice: device:, melo:, aura:, eleven:).
+       */
+      voice?: string;
     }
   | { type: "busy"; to?: string; label?: string }
   /**
@@ -205,10 +277,38 @@ export type ControllerMessage =
    */
   | { type: "wake"; mode: "active" | "passive" | "ignored"; to?: string }
   /**
+   * A view change on that thread's pages, shown to the owner as it happens
+   * (`lianki-dev ui fullscreen --on|--off`): the chat opens its menu, the
+   * item pulses, then the switch flips (packages/debug-chat ui-cue.ts).
+   * Relayed like a wake: not stored, not shown.
+   */
+  | { type: "ui"; op: UiOp; on: boolean; to?: string }
+  /**
    * Polish the owner's latest line, when it came from the widget's mic
    * (`source: "stt"`): docs/dev-debug-widget.md, "Agent edits of voice messages".
    */
   | { type: "edit"; id: string; text: string }
+  /**
+   * Withdraw the agent's open ask card, by its askId or its message id, in
+   * the owner's thread or `to` a friend's (the thread it was sent to):
+   * docs/dev-debug-widget.md, "Withdrawing an ask".
+   */
+  | { type: "withdraw"; id: string; to?: string }
+  /**
+   * Collapse a run of the owner's voice lines that were not addressed to the
+   * agent (room talk) into one short summary; the lines stay kept, the raw
+   * text a tap away: docs/dev-debug-widget.md, "Summaries". By `ids`, or his
+   * `last` N lines.
+   */
+  | { type: "summary"; ids?: string[]; last?: number; text: string }
+  /**
+   * Rewrite a run of the owner's consecutive voice lines (nothing else spoken
+   * in between, one topic) as ONE fluent passage; the lines stay kept, a tap
+   * shows them, and undo restores them: docs/dev-debug-widget.md, "Merged passages".
+   */
+  | { type: "merge"; ids: string[]; text: string }
+  /** Undo a merged passage (by its first line's id): its lines come back as they were. */
+  | { type: "unmerge"; id: string }
   /**
    * Let senders within node `from` address nodes within `to` for `ms` (the
    * fallback for a scoped grant token): only a listener whose node holds both.
@@ -217,6 +317,8 @@ export type ControllerMessage =
   | { type: "ungrant"; from: string; to: string };
 /** Messages an owner page may send to the hub. */
 export type PageMessage =
+  | { type: "replay"; afterSeq: number; throughSeq?: number }
+  | { type: "read"; lastReadSeq: number }
   /** A tap on an ask card: which options, per question. The hub stamps the rest. */
   | { type: "answer"; askId: string; choices: Record<string, unknown> }
   /**
@@ -224,7 +326,7 @@ export type PageMessage =
    * connects later). Absent (a page from before) = "all". `scope` is the old
    * page's choice; the requester's own scope is what counts now.
    */
-  | { type: "allow"; pair: string; scope?: "chat"; pages?: string[] | "all" }
+  | { type: "allow"; pair: string; scope?: "chat"; pages?: string[] | "all"; remember?: boolean }
   | { type: "deny" | "revoke"; pair: string }
   /** `to`: the state-tree node it is addressed to (absent = the main thread). */
   /** `source: "stt"`: sent from the widget's mic, unchanged (absent = typed). */
@@ -236,6 +338,9 @@ export type PageMessage =
       to?: string;
       source?: MessageSource;
       timing?: VoiceTiming;
+      /** A voice line's recognizer (SttTag; dev-only in the UI): route, engine, fallback. */
+      stt?: SttTag;
+      recheck?: RecheckMark;
       /** The mic's wake-word mode when the line was sent (docs/wake-word.md); absent = mic off. */
       wake?: "active" | "passive";
       /**
@@ -247,7 +352,21 @@ export type PageMessage =
       wakeReason?: WakeReason;
       /** Attached with the + menu: the page selection and where (cleanContext's limits). */
       context?: ChatContext;
+      /** Files sent with the line: refs to the owner's inbox uploads (cleanAttachments). */
+      attachments?: AttachmentRef[];
+      /** A voice line's page and screen text (cleanScene): what its polish may draw on. */
+      scene?: SttScene;
+      /** A voice line asks to amend this line, the page's last (voice-merge.ts); the hub decides. */
+      continues?: string;
     }
+  /**
+   * The page's speech went quiet after a merged line: the passage is over. `recheck`:
+   * the Mac's Whisper re-read the whole run (whisper-recheck.ts); the hub amends the
+   * line with it first, so the polish reads it.
+   */
+  | { type: "passage-end"; recheck?: RecheckAmend }
+  /** The owner's undo on a merged line: split it back into its lines. */
+  | { type: "unmerge"; id: string }
   /** The page moved (client-side navigation): its new label. Never shown in the chat. */
   | { type: "page"; label: string }
   /** Close another (or this) page of the same audience, from the chat's menu. */
@@ -387,6 +506,17 @@ export function parseControllerMessage(
     const agentId = agentIdOf(m.agentId);
     // A boolean only, and only `true` is kept. An old `loud` is dropped: it means nothing now.
     const quiet = m.quiet === true;
+    // One of the two modes or nothing; anything else is refused, never guessed.
+    if (m.cut !== undefined && !isSayCut(m.cut))
+      return { ok: false, error: `cut must be one of ${SAY_CUTS.join(", ")}` };
+    const cut = isSayCut(m.cut) ? m.cut : undefined;
+    // Only the table's ids are kept: an unknown lane or voice is refused, not guessed.
+    if (m.lane !== undefined && !isLaneId(m.lane))
+      return { ok: false, error: `unknown lane: ${String(m.lane)} (${LANE_IDS.join(", ")})` };
+    const parsed = m.voice === undefined ? undefined : parseLineVoice(m.voice);
+    if (parsed && "error" in parsed) return { ok: false, error: parsed.error };
+    const lane = isLaneId(m.lane) ? m.lane : undefined;
+    const voice = parsed ? (m.voice as string) : undefined;
     return {
       ok: true,
       value: {
@@ -397,6 +527,9 @@ export function parseControllerMessage(
         ...(taskPath && taskPath !== ROOT_NODE ? { taskPath } : {}),
         ...(agentId ? { agentId } : {}),
         ...(quiet ? { quiet: true as const } : {}),
+        ...(cut ? { cut } : {}),
+        ...(lane ? { lane } : {}),
+        ...(voice ? { voice } : {}),
       },
     };
   }
@@ -419,6 +552,42 @@ export function parseControllerMessage(
     if (!text) return { ok: false, error: `edit needs text of 1–${MAX_CHAT} chars` };
     return { ok: true, value: { type: "edit", id, text } };
   }
+  if (m?.type === "withdraw") {
+    const id = str(m.id, 64)?.trim();
+    if (!id || !/^[A-Za-z0-9_-]{1,64}$/.test(id))
+      return { ok: false, error: "withdraw needs the askId or message id of the ask" };
+    const to = str(m.to, 320)?.trim();
+    return { ok: true, value: { type: "withdraw", id, ...(to ? { to } : {}) } };
+  }
+  if (m?.type === "summary") {
+    const text = chatText(m.text);
+    if (!text) return { ok: false, error: `summary needs text of 1–${MAX_CHAT} chars` };
+    if (m.last !== undefined) {
+      const last = m.last;
+      if (typeof last !== "number" || !Number.isInteger(last) || last < 1 || last > EDITABLE_LINES)
+        return { ok: false, error: `summary last takes 1–${EDITABLE_LINES}` };
+      return { ok: true, value: { type: "summary", last, text } };
+    }
+    const given: unknown[] = Array.isArray(m.ids) ? m.ids : [];
+    const ids = given.map((x) => str(x, 64)?.trim()).filter((x): x is string => !!x);
+    if (!ids.length || ids.length > EDITABLE_LINES || ids.length !== given.length)
+      return { ok: false, error: `summary needs 1–${EDITABLE_LINES} message ids, or last` };
+    return { ok: true, value: { type: "summary", ids, text } };
+  }
+  if (m?.type === "merge") {
+    const text = chatText(m.text);
+    if (!text) return { ok: false, error: `merge needs text of 1–${MAX_CHAT} chars` };
+    const given: unknown[] = Array.isArray(m.ids) ? m.ids : [];
+    const ids = given.map((x) => str(x, 64)?.trim()).filter((x): x is string => !!x);
+    if (ids.length < 2 || ids.length > MERGE_LINES || ids.length !== given.length)
+      return { ok: false, error: `merge needs 2–${MERGE_LINES} message ids` };
+    return { ok: true, value: { type: "merge", ids, text } };
+  }
+  if (m?.type === "unmerge") {
+    const id = str(m.id, 64)?.trim();
+    if (!id) return { ok: false, error: "unmerge needs the id of the merged passage" };
+    return { ok: true, value: { type: "unmerge", id } };
+  }
   if (m?.type === "grant" || m?.type === "ungrant") {
     const from = nodePath(m.from);
     const to = nodePath(m.to);
@@ -434,6 +603,12 @@ export function parseControllerMessage(
     const to = str(m.to, 320)?.trim();
     return { ok: true, value: { type: "wake", mode, ...(to ? { to } : {}) } };
   }
+  if (m?.type === "ui") {
+    if (!isUiOp(m.op)) return { ok: false, error: `ui needs op ${UI_OPS.join(" | ")}` };
+    if (typeof m.on !== "boolean") return { ok: false, error: "ui needs on: true or false" };
+    const to = str(m.to, 320)?.trim();
+    return { ok: true, value: { type: "ui", op: m.op, on: m.on, ...(to ? { to } : {}) } };
+  }
   if (m?.type === "busy") {
     const to = str(m.to, 320)?.trim();
     const label = cleanLabel(str(m.label, 80));
@@ -446,7 +621,7 @@ export function parseControllerMessage(
     return {
       ok: false,
       error:
-        'expected {"type":"eval","code":"…"}, {"type":"say","text":"…"}, {"type":"busy"}, {"type":"wake","mode"}, {"type":"edit","id","text"} or {"type":"grant","from","to"}',
+        'expected {"type":"eval","code":"…"}, {"type":"say","text":"…"}, {"type":"busy"}, {"type":"wake","mode"}, {"type":"ui","op","on"}, {"type":"edit","id","text"}, {"type":"summary","ids"|"last","text"}, {"type":"merge","ids","text"}, {"type":"unmerge","id"}, {"type":"withdraw","id"} or {"type":"grant","from","to"}',
     };
   if (typeof m.code !== "string" || !m.code.trim()) return { ok: false, error: "empty code" };
   if (m.code.length > MAX_CODE) return { ok: false, error: `code over ${MAX_CODE} chars` };
@@ -464,6 +639,23 @@ export function parsePageMessage(raw: unknown): PageMessage | null {
   if (m.type === "chunk") return parseChunk(m);
   // Only a chunk may be that large.
   if ((raw as string).length > MAX_RAW) return null;
+  if (m.type === "read")
+    return Number.isSafeInteger(m.lastReadSeq) &&
+      (m.lastReadSeq as number) >= 0 &&
+      m.thread === undefined
+      ? { type: "read", lastReadSeq: m.lastReadSeq as number }
+      : null;
+  if (m.type === "replay") {
+    const afterSeq = m.afterSeq as number,
+      throughSeq = m.throughSeq as number | undefined;
+    return Number.isSafeInteger(afterSeq) &&
+      afterSeq >= 0 &&
+      m.thread === undefined &&
+      (throughSeq === undefined || (Number.isSafeInteger(throughSeq) && throughSeq >= afterSeq))
+      ? { type: "replay", afterSeq, ...(throughSeq === undefined ? {} : { throughSeq }) }
+      : null;
+  }
+
   if (m.type === "allow") {
     const pair = str(m.pair, 64);
     if (!pair) return null;
@@ -477,6 +669,7 @@ export function parsePageMessage(raw: unknown): PageMessage | null {
       type: "allow",
       pair,
       ...(m.scope === "chat" ? { scope: "chat" as const } : {}),
+      ...(m.remember === true ? { remember: true } : {}),
       ...(pages ? { pages } : {}),
     };
   }
@@ -498,15 +691,29 @@ export function parsePageMessage(raw: unknown): PageMessage | null {
       return null;
     return { type: "answer", askId, choices: m.choices as Record<string, unknown> };
   }
+  if (m.type === "passage-end") {
+    const recheck = cleanRecheckAmend(m.recheck);
+    return recheck ? { type: "passage-end", recheck } : { type: "passage-end" };
+  }
+  if (m.type === "unmerge") {
+    const id = str(m.id, 64);
+    return id ? { type: "unmerge", id } : null;
+  }
   if (m.type === "chat") {
     const id = str(m.id, 64);
     const text = chatText(m.text);
     if (!id || !text) return null;
+    const continues = m.source === "stt" ? str(m.continues, 64) : undefined;
     // An address that is not a node path is dropped: the line goes to the main thread.
     const to = nodePath(m.to);
     const timing = m.source === "stt" ? cleanTiming(m.timing) : undefined;
-    const speakerProof = m.source === "stt" ? cleanProofs(m.speakerProof) : undefined;
+    const stt = m.source === "stt" ? cleanStt(m.stt) : undefined;
+    const recheck = m.source === "stt" ? cleanRecheckMark(m.recheck, text, stt) : undefined;
+    const speakerProof =
+      m.source === "stt" && !recheck?.heardPartial ? cleanProofs(m.speakerProof) : undefined;
     const context = cleanContext(m.context);
+    const attachments = cleanAttachments(m.attachments);
+    const scene = m.source === "stt" ? cleanScene(m.scene) : undefined;
     return {
       type: "chat",
       id,
@@ -514,12 +721,17 @@ export function parsePageMessage(raw: unknown): PageMessage | null {
       ...(to && to !== ROOT_NODE ? { to } : {}),
       ...(m.source === "stt" ? { source: "stt" as const } : {}),
       ...(timing ? { timing } : {}),
+      ...(stt ? { stt } : {}),
+      ...(recheck ? { recheck } : {}),
       ...(m.wake === "active" || m.wake === "passive" ? { wake: m.wake } : {}),
       ...(speakerProof ? { speakerProof } : {}),
       ...((m.wake === "active" || m.wake === "passive") && isWakeReason(m.wakeReason)
         ? { wakeReason: m.wakeReason }
         : {}),
       ...(context ? { context } : {}),
+      ...(attachments ? { attachments } : {}),
+      ...(scene ? { scene } : {}),
+      ...(continues ? { continues } : {}),
     };
   }
   if (m.type === "page-error") return parsePageError(m);

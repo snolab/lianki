@@ -120,6 +120,88 @@ built from them are therefore CC BY-SA 4.0 (share-alike), as their `license`
 field says. Changes made: Chinese meanings, IPA and example sentences added;
 Excel's TRUE/FALSE restored to true/false; NAWL's nine prefixes dropped.
 
+## Reader dictionaries (lemma files)
+
+`/reader` also uses a per-language lemma file, `public/words/lemma/<lang>.txt`
+(French first, 2026-11-03), to match a book's inflected forms to cards and to
+call a word "new" when the dictionary has it. Source: the kaikki.org English
+Wiktionary extract for the language, CC BY-SA 4.0 (and GFDL); headwords,
+forms and each form's grammatical tags (format v2, 2026-11-05: the reader's
+"form → lemma" label, `lib/read/form-tags.ts`), no definitions. Attribution and changes are in
+[public/words/SOURCES.md](../public/words/SOURCES.md), "Lemma files". Build:
+`scripts/words/build-lemmas.ts`; format and interface: `lib/read/lemma.ts`.
+
+## Frequency lists past 3000 words, Hebrew and Chinese (2026-11-03)
+
+Owner, 2026-11-03 20:12 JST: 「覆盖 X% 文本的常用词」 buttons (50 / 80 / 90 /
+95%) for every language, computed from data. The frequency lists now go on
+past rank 3000 where a coverage line needs them (lists 1–6 unchanged), and
+`coverage` is counted by lemma (`scripts/words/build-word-lists.ts` header).
+No new licence: the same FrequencyWords (CC BY-SA 4.0), Wiktionary via
+kaikki.org (CC BY-SA 4.0 / GFDL) and Tatoeba (CC BY 2.0 FR) sources.
+
+| Language   | Ranks                                 | Meanings, readings                                  | Licence                       |
+| ---------- | ------------------------------------- | --------------------------------------------------- | ----------------------------- |
+| Hebrew     | FrequencyWords `he` (OpenSubtitles)    | English Wiktionary (kaikki.org Hebrew); niqqud + romanization from Wiktionary | CC BY-SA 4.0; Tatoeba CC BY 2.0 FR |
+| Chinese    | FrequencyWords `zh_cn` (segmented)     | CC-CEDICT (pinyin, English)                          | CC BY-SA 4.0; Tatoeba CC BY 2.0 FR |
+| Japanese   | — (FrequencyWords `ja` is not word-segmented: 言, 行, 知 are verb stems) | — | not shipped                    |
+
+Phrase decks get no coverage bands: they are scenario sentences, and no
+licence-safe corpus of running text gives phrase frequencies. Tatoeba is a
+collection of example sentences, not running text, so n-gram counts over it
+would measure Tatoeba, not what a learner meets; the OpenSubtitles text
+itself is not redistributable sentence by sentence. Hebrew phrase decks need
+the same hand curation and review as the ja/zh decks (Tatoeba has 212,000
+Hebrew sentences, 173,000 of them linked to English): a follow-up.
+
+## Finnish (2026-11-04)
+
+Owner, 2026-11-04 01:21 JST, /reader: "添加芬兰语的卡组". Built with the same
+pipeline and sources as the other frequency lists; no new licence.
+
+| Part                     | Source                                                                                     | Licence                       |
+| ------------------------ | ------------------------------------------------------------------------------------------ | ----------------------------- |
+| Ranks (`fi-freq-1…6`)    | FrequencyWords `fi` (OpenSubtitles 2018)                                                     | CC BY-SA 4.0                  |
+| Meanings, inflected forms | English Wiktionary via the kaikki.org Finnish extract (form-of entries, declension and conjugation tables) | CC BY-SA 4.0 / GFDL |
+| Examples                 | Wiktionary usage examples, then Tatoeba Finnish sentences (`credits/tatoeba-fi.tsv`)        | CC BY-SA 4.0; CC BY 2.0 FR    |
+| /reader lemma file (`lemma/fi.txt`) | kaikki.org Finnish extract; forms kept only when among FrequencyWords `fi`'s top 200,000 | CC BY-SA 4.0 / GFDL |
+
+Coverage by lemma: list 1 65.6%, lists 1–6 83.0%; the ceiling of the data
+is 88.1%, so the add tree offers the 50% and 80% lines, not 90/95%. The
+/reader language data is `lib/read/lang/fi.json` (function words for guessing,
+abbreviations such as "esim." that do not end a sentence, the lemma file);
+no Finnish code. Read-aloud uses the device's Finnish voice (`fi-FI`); the
+server voice (MeloTTS) has no Finnish, as it has no German, Italian, Russian
+or Hebrew. Scenario phrase decks: none yet. The ja/zh decks are hand-curated
+and reviewed, so Finnish ones would be too (Tatoeba has the sentences, CC BY
+2.0 FR): a follow-up.
+
+## French scenario sentences (2026-11-05)
+
+Owner, 2026-11-05 10:35 JST, /words: "这个页面加入法语各种生活场景句", "类似日语",
+"目标是 survive". Decks like the ja/zh scenario phrase decks (same files,
+picker place, card type), but picked by data instead of by hand, so the same
+build serves any language: `scripts/words/build-scene-sentences.ts <dl> <lang>`.
+The scenario concepts are one English list (`scripts/words/scene-lexicon.ts`)
+matched in each sentence's Tatoeba English translation; the order is easiest
+first by the frequency band of the rarest word, then survival usefulness
+(questions, requests, polite formulas), then length. Two scenarios were added
+for every language: paperwork, bank and services (`admin`), and asking for
+help, not understanding (`help`); the picker now lists scenarios survival
+first.
+
+| Part           | Source                                                    | Licence      |
+| -------------- | --------------------------------------------------------- | ------------ |
+| French sentence | Tatoeba, native French authors, unchanged                 | CC BY 2.0 FR |
+| English back   | its Tatoeba English translation, unchanged                | CC BY 2.0 FR |
+| Order          | FrequencyWords ranks via `fr-freq-*`; `lemma/fr.txt` forms (not shipped in the deck) | CC BY-SA 4.0 (used only to sort) |
+
+Per-sentence credits (sentence and translation, each with its author):
+`public/words/credits/tatoeba-phrases-fr.tsv`. Details and filters:
+[public/words/SOURCES.md](../public/words/SOURCES.md), "French scenario
+sentences". Sizes follow the data (about 12,300 sentences in 14 decks on the
+2026-11-05 export).
+
 ## Not shipped (no cleared source identified)
 
 | Candidate                                    | What exists                                                                                                                                                                                                   | Why not                                                                                                                                                                                                                                            |
@@ -136,3 +218,37 @@ Excel's TRUE/FALSE restored to true/false; NAWL's nine prefixes dropped.
 | Korean TOPIK I / II                          | TOPIK has no official word list. The National Institute of Korean Language's [한국어 학습용 어휘 목록](https://www.korean.go.kr/front_eng/down/down_02V.do?etc_seq=70) (2003; 5,965 words, grades A/B/C) is **KOGL Type 1** (공공누리 제1유형: free use, including commercial, with the source named). | **Clean: a follow-up PR** (the owner asked for English and French first). The list has no meanings, so they would come from the Korean Wiktionary data the `ko-freq` lists use. Attribution: "한국어 학습용 어휘 목록, 국립국어원 (2003), 공공누리 제1유형". |
 | Japanese JLPT, Chinese HSK                   | Already shipped (see above).                                                                                                                                                                                  | Not duplicated.                                                                                                                                                                                                                                    |
 | CET / 考研 official syllabus lists           | The 大学英语四六级考试大纲 and 考研英语大纲 vocabulary appendices (教育部考试中心).                                                                                                                                     | Not used directly: no file with a stated licence. The ECDICT tags cover the same exams under MIT.                                                                                                                                                 |
+
+## Search links for what is not shipped
+
+The owner, 2026-11-03 ~19:45 JST: "关于各种没有授权的卡组、词表之类的，我们可以贴最接近的搜索链接
+… 总之我们贴的是搜索链接，而不是直接指向那个资源的链接".
+
+Every exam in "Not shipped" above appears in the /words "Add a list" tree
+under its language's "Exam word lists", as a row with no checkbox and a muted
+"not included". Unfolded, it shows:
+
+- **Search links only**, one per engine: AnkiWeb shared decks
+  (`https://ankiweb.net/shared/decks?search=<query>`), GitHub repositories
+  (`https://github.com/search?q=<query>&type=repositories`) and Google
+  (`https://www.google.com/search?q=<query>`). Never a link to a specific
+  deck, repository, PDF or file: what the search finds, and its licence, is
+  the finder's call. Links open in a new tab with
+  `rel="noopener noreferrer nofollow"`; Lianki never fetches them.
+- A link to the Anki import (/words/import), so the flow is search →
+  download → import. An imported deck stays private to the learner.
+- A neutral note: these are external search results, whose content and
+  licences are their authors' responsibility.
+
+The data is `public/words/external-search.json` (next to `index.json`): per
+entry an id, the language, the exam name, an optional level, and the query
+for each engine, written in the exam's own language where that is how decks
+are named ("DELF B2 vocabulaire", "Goethe-Zertifikat A1 Wortliste"). Entries
+sharing an exam are grouped under it; a lone entry without a level sits right
+under "Exam word lists". No code is per language or per exam: adding an exam
+is adding an entry. URLs are built in `lib/words/external-search.ts`;
+`unit/words-external-search.test.ts` checks that every entry builds valid
+URLs on the three search endpoints only, that no query holds a URL, domain or
+file name, and that every exam listed above as not shipped has an entry. When
+an exam gets a cleared source and ships (Korean TOPIK is next), remove its
+entry.

@@ -20,10 +20,13 @@
  *       agent — contains <text>) and print each page's result as JSON. With
  *       no `serve` session running it resumes the saved eval grant; only with
  *       none (or a refused one) does it pair, and waits for that one answer.
+ *       The owner's box (box:eval, docs/box-oauth.md "Code on the owner's
+ *       box") is a page like any other: its labels start with "box ", so
+ *       `--target box` reaches only the box, `--target "box /words"` one page.
  *
  *   --no-pair  fail instead of asking the owner (for the chat agent).
  *
- *   bun scripts/dev/eval.ts chat [--label "…"] [--out <path>] [--exit-on-idle] [--ack]
+ *   bun scripts/dev/eval.ts chat [--label "…"] [--out <path>] [--exit-on-idle] [--ack] [--route chat|codex|agy]
  *       Listen to every chat thread: the owner's and each friend's (any
  *       signed-in user on a debug page). Pairs if there is no saved grant —
  *       prints {"type":"pending","code"} to stdout; the owner taps "Allow chat
@@ -63,6 +66,11 @@
  *       waits for "Linky"; ignored = the last line was not for the agent.
  *       Each owner line carries "wake" (the mode it was sent in) while the mic is on.
  *
+ *   bun scripts/dev/eval.ts ui fullscreen on|off [--to <thread|email>]
+ *       Full screen on those pages, shown as it happens: the chat opens its
+ *       menu, the Full screen row pulses, then it flips (ui-cue.ts).
+ *       Answers {"type":"ui-done","thread","op","on","delivered","at"}.
+ *
  *   bun scripts/dev/eval.ts clips
  *   bun scripts/dev/eval.ts clips on --device <text> [--minutes N] [--sink <url>]
  *   bun scripts/dev/eval.ts clips off [--device <text>]
@@ -81,7 +89,21 @@
  *       or --origins a,b. `off` stops the matching ones (all without --device).
  *       Never deletes a clip.
  *
- *   bun scripts/dev/eval.ts say [--to <thread|email>] [--quiet] "text"   (or - for stdin)
+ *   bun scripts/dev/eval.ts inbox [list]
+ *   bun scripts/dev/eval.ts inbox get <id> [--out <dir>]
+ *   bun scripts/dev/eval.ts inbox done <id>
+ *       The chat inbox (docs/dev-debug-widget.md, "Attachments and the inbox"):
+ *       files the owner pasted, dropped or picked in the chat; each chat line
+ *       that carried some has "attachments":[{id,name,type,size}]. `list`
+ *       prints {"type":"inbox-list","items":[{id,name,type,size,sha256,at,
+ *       processedAt?,line?}]}; `get` downloads one (a single-use 60 s ticket,
+ *       through the hub) into a scratch dir ($TMPDIR/lianki-inbox/<id>/, or
+ *       --out), checks its sha256 and prints {"type":"inbox-file","path",…};
+ *       `done` marks it processed. With the saved grant; never pairs.
+ *       Deleting needs the owner's own session (the chat's + → Inbox →
+ *       Delete): `inbox rm` only says so.
+ *
+ *   bun scripts/dev/eval.ts say [--to <thread|email>] [--quiet] [--supersede|--interject] [--lane <lane>] [--voice <id>] "text"   (or - for stdin)
  *       Reply with the saved grant (the chat grant, else the eval grant:
  *       eval implies chat; never pairs), and exit: to the owner by default, or to
  *       a friend's thread by user id or email.
@@ -93,17 +115,92 @@
  *       once it is visible again. --loud is deprecated: accepted and
  *       ignored (a plain say), so older commands still work.
  *
+ *       Cutting in (docs/dev-debug-widget.md, "Supersede and interject"), on
+ *       his page when the line arrives live; every line stays in the log:
+ *       --supersede (打断) when this line makes the lane's earlier ones moot:
+ *       the lane's line being read stops, its unread lines are dropped, this
+ *       one is read. Other lanes are untouched.
+ *       --interject (插嘴) when it is urgent but the earlier ones still
+ *       matter: the line being read (any lane) pauses, this one is read
+ *       next, then the paused one goes on; nothing is dropped.
+ *
+ *       Lanes (docs/dev-debug-widget.md, "Lanes and voices"): --lane main|codex|agy
+ *       (default $LIANKI_LANE) gives the line that lane's avatar, name tag and
+ *       voice; --voice main|calm|bright reads it in another voice. A line
+ *       starting "【codex】" or "【agy】" gets its lane the same way.
+ *
+ *       A line's own voice (docs/dev-debug-widget.md, "A line's own voice"):
+ *       --voice device:<name> (a voice the phone has, read with speech even
+ *       when his output is cloud), melo:<lang>, aura:<speaker>, or
+ *       eleven:<id> (an ElevenLabs public preview clip, its own words),
+ *       google:<voice> or azure:<voice>[/<locale>] (a provider voice made on
+ *       the server and played by the phone; flag voice.cloud-voices, paid
+ *       from credits; without the provider's key the lane's voice reads it;
+ *       docs/li-sound-hub.md, "Provider voices"). local:<name> is reserved. An unknown id is refused; a device voice
+ *       the page lacks falls back to the lane's voice, never silence.
+ *
+ *   bun scripts/dev/eval.ts voices [--no-pair] [--target <text>] [--cloud]
+ *       The ids --voice takes: each open debug page's device voices (read
+ *       once from speechSynthesis over the eval channel; zh, ja, en first)
+ *       and the cloud's list, as one JSON line {"type":"voices","pages":
+ *       [{label,ok,device:[{id,name,lang,tier}]}],"cloud":[{id,lang,note}]}.
+ *       --cloud: the cloud's list only, no page asked. Use --no-pair from an
+ *       agent: each unpaired run would prompt the owner's devices.
+ *
  *       A line spoken into the widget's mic carries "source":"stt"; when
  *       the agent polishes one, {"type":"edited","id","thread","text","raw",
  *       "edited"} follows.
  *
+ *       With flag stt.merge on, an utterance that continues the last one amends it
+ *       instead of adding a line: {"type":"edited",…,"parts":N,"merged":{id,text}},
+ *       and `text` is the COMPLETE line, one you may already have been shown, so
+ *       read it again before you act or reply. When the passage ends,
+ *       {"type":"polish-due","id","text","raw","parts"} follows: polish then, from
+ *       `raw`, not before (the hub refuses it). An undo is {"type":"edited",…,
+ *       "split":[{id,text,at}…]}: the owner says those were separate lines.
+ *       (docs/dev-debug-widget.md, "Continuous speech amends the last line".)
+ *
  *   bun scripts/dev/eval.ts edit [<msgId>|--last] [--no-pair] "polished text"   (or - for stdin)
- *       Polish the owner's latest line when it came from the mic (STT gets
- *       words wrong, and has no context): the hub keeps the first STT text as
- *       `raw`, marks the line edited, and updates it in place on every page
- *       (never read aloud again). Only the owner's LATEST line, only
- *       "source":"stt", at most 3 times; friends' lines never. --last targets
- *       the owner's latest line. Uses the saved grant; never pairs.
+ *       Polish any of the owner's own lines in his thread: the hub keeps the
+ *       first text as `raw`, marks the line edited, and updates it in place on
+ *       every page (never read aloud again). Polish is unrestricted (owner,
+ *       2026-11-14): substitute, add, drop, reorder or rewrite words, any
+ *       number of times; friends' lines never. --last targets the owner's
+ *       latest line. Uses the saved grant; never pairs.
+ *       (docs/dev-debug-widget.md, "Agent edits".)
+ *
+ *   bun scripts/dev/eval.ts edit --summary (<msgId>… | --last N) [--no-pair] "summary"
+ *       Collapse a run of the owner's consecutive voice lines that were not
+ *       for you (room talk, someone else) into ONE short line saying what was
+ *       said, e.g. "（旁人在聊租房，嫌贵）": one sentence, at most 40% of the raw
+ *       length, never a bare "noise". Nothing is deleted: the lines stay kept
+ *       and in his history, a tap shows them as heard. Keep what matters: he
+ *       may have said something he wants heard; answer it warmly if so.
+ *       (docs/dev-debug-widget.md, "Summaries".)
+ *
+ *   bun scripts/dev/eval.ts edit --merge <id1,id2,…> --text "passage" [--no-pair]   (--text - for stdin)
+ *       Rewrite a RUN of the owner's consecutive voice lines as ONE fluent
+ *       passage: his words joined, connectives and fragment fixes allowed,
+ *       the meaning unchanged. A run ends at ANY other message (your reply,
+ *       an ask card, anyone else's line) or at a change of topic; unsure about
+ *       the topic: do not merge. The hub refuses lines with anything between
+ *       them and typed lines; the passage itself has no length or word rule
+ *       (polish is unrestricted, owner 2026-11-14). The lines stay kept (a tap shows them as heard) and the
+ *       owner's ↩ restores them. Prints {"type":"edited",…,"passage":{ids}}.
+ *       (docs/dev-debug-widget.md, "Merged passages".)
+ *
+ *   bun scripts/dev/eval.ts edit --unmerge <id> [--no-pair]
+ *       Take back a merged passage (its first line's id): the lines read as
+ *       they did before. Prints {"type":"edited",…,"restored":[{id,text}…]}.
+ *
+ *   bun scripts/dev/eval.ts withdraw [<askId|msgId>|--last] [--to <thread|email>] [--no-pair]
+ *       Take back an ask card that is obsolete, so nobody has to tap it: the
+ *       hub marks it withdrawn and every open page greys it out ("Withdrawn",
+ *       no options, never read aloud); a later tap is refused. Only an
+ *       agent's ask, only while open (not answered or expired), only in the
+ *       thread it was sent to (the owner's, or --to the friend's). --last:
+ *       the latest open ask in the owner's thread. Prints {"type":"withdrawn",…}.
+ *       Uses the saved grant; never pairs.
  *
  *   bun scripts/dev/eval.ts say --to /words/audio "text"
  *       Address a state-tree node instead of a thread (a `--to` starting
@@ -171,18 +268,24 @@ import { randomBytes } from "node:crypto";
 import {
   LOUD_DEPRECATED,
   type NodeOpts,
+  type SayLane,
   type SayVolume,
   chatLine,
   nodeOpts,
+  sayLane,
   sayVolume,
 } from "./node-args";
-import { routeTo } from "@/lib/dev-eval";
+import { type ChatMessage, routeTo } from "@/lib/dev-eval";
+import { askState } from "@lianki/debug-chat/ask";
+import { isRouteLane, laneTakes } from "@/lib/lane-route";
+import { VOICES_PROBE, voicesReport } from "./voices-list";
 import { type BusyArgs, beatMessage, endsBeat, idleFor, parseBusyArgs } from "./busy";
 import { ENDED, GRANT_INVALID, chatClose, chatStep, serveClose } from "./eval-grant";
 import { DEAD, PONG, keepalive } from "./keepalive";
 import { tailnetHost } from "./tailnet";
 import { clipsOrigins, sinkKeys } from "./clip-sink";
 import {
+  BASE as INBOX_BASE,
   EVAL_TOKEN_FILE,
   type Msg,
   TOKEN_FILE,
@@ -252,16 +355,43 @@ for (let i = 0; i < args.length; ) {
   } else i++;
 }
 const noPair = boolFlag("--no-pair");
+/** voices: the cloud's list only, no page asked. */
+const cloudOnly = boolFlag("--cloud");
 /** ask: wait for the tap and print the answer (or time out). */
 const waitFlag = boolFlag("--wait");
-/** edit: the owner's latest line, instead of an id. */
+/** edit: the owner's latest line, instead of an id (with --summary: his last N lines); withdraw: the latest open ask. */
 const lastFlag = boolFlag("--last");
+/** edit: collapse room-talk lines into one summary instead of polishing one. */
+const summaryFlag = boolFlag("--summary");
+/** edit: merge a run of his consecutive voice lines (comma-separated ids) into one passage. */
+const mergeFlag = flag("--merge");
+/** edit --merge: the passage's text (or - for stdin). */
+const textFlag = flag("--text");
+/** edit: undo a merged passage, by its first line's id. */
+const unmergeFlag = flag("--unmerge");
 /** chat: exit on {type:"pages-idle"} instead of staying for pages-back. */
 const exitOnIdle = boolFlag("--exit-on-idle");
 /** chat: answer each live owner/friend line at once with one busy beat ("heard you"). */
 const ackFlag = boolFlag("--ack");
+/**
+ * chat: --route <lane> (chat | codex | agy) keeps only the owner lines that
+ * lane answers (lib/lane-route.ts, docs/lane-listen.md): a line addressed
+ * "codex, …" or "agy, …" is left to that lane's own listener, not printed,
+ * not acked. Everything else (agent lines, friends, events) is unchanged.
+ */
+const routeFlag = flag("--route");
 /** say: shown on his page, never read aloud (FYI, progress, deploy notices). */
 const quietFlag = boolFlag("--quiet");
+/** say: cut the same lane's earlier unread lines on his page and read this one now. */
+const supersedeFlag = boolFlag("--supersede");
+/** say: pause the line being read on his page, read this one, then go on. */
+const interjectFlag = boolFlag("--interject");
+/**
+ * say: the lane saying it and the voice to read it in (packages/debug-chat/src/voices.ts).
+ * --lane defaults to $LIANKI_LANE, so a lane's shell sets it once; --voice to the lane's.
+ */
+const laneFlag = flag("--lane") ?? (process.env.LIANKI_LANE || undefined);
+const voiceFlag = flag("--voice");
 /** say: deprecated, a no-op (a plain say); accepted so old commands still work. */
 const loudFlag = boolFlag("--loud");
 const labelFlag = flag("--label");
@@ -390,6 +520,13 @@ async function viaSession(code: string): Promise<Msg[] | null> {
  */
 function chat(out?: string, errorsOnly = false) {
   const seen = new Set<string>();
+  const route = errorsOnly ? undefined : routeFlag;
+  if (route !== undefined && !isRouteLane(route)) {
+    console.error(`chat: --route takes chat, codex or agy (got ${route})`);
+    process.exit(2);
+  }
+  /** Owner lines left to another lane (--route): their edits are not printed either. */
+  const routedAway = new Set<string>();
   let first = true;
   let backoff = 1_000;
   let asked = false;
@@ -406,6 +543,16 @@ function chat(out?: string, errorsOnly = false) {
     lagMs?: number,
   ): boolean => {
     if (typeof m.id !== "string" || seen.has(m.id)) return false;
+    // --route: an owner line for another lane is that lane's, not this listener's.
+    if (
+      route &&
+      m.from === "owner" &&
+      !laneTakes(route, { from: m.from, thread: m.thread, text: m.text })
+    ) {
+      seen.add(m.id);
+      routedAway.add(m.id);
+      return false;
+    }
     const line = chatLine(m, where, observed);
     if (!line) return false;
     seen.add(m.id);
@@ -498,7 +645,11 @@ function chat(out?: string, errorsOnly = false) {
           answer: m.answer,
           labels: m.labels,
         });
-      else if (m.type === "edited")
+      else if (m.type === "edited") {
+        // Another lane's line grew: still that lane's (--route), not printed here.
+        if (routedAway.has(String(m.id))) return;
+        // A line grew: the agent heard it, like any new line (--ack).
+        if (m.merged && ackFlag && m.observed !== true) ws.send(beatMessage({}));
         print({
           type: "edited",
           id: m.id,
@@ -506,6 +657,32 @@ function chat(out?: string, errorsOnly = false) {
           text: m.text,
           raw: m.raw,
           edited: m.edited,
+          // A summary of room talk: these lines are now one (raw: all of them as heard).
+          ...(m.summary ? { summary: m.summary } : {}),
+          // A merged passage: these lines are now one fluent passage (raw: all of them as heard).
+          ...(m.passage ? { passage: m.passage } : {}),
+          // A passage undone: the lines read as before.
+          ...(Array.isArray(m.restored)
+            ? { restored: m.restored.map((x: Msg) => ({ id: x.id, text: x.text, at: x.at })) }
+            : {}),
+          // Continuous speech (stt.merge): `text` is the whole line so far; read it again.
+          ...(Array.isArray(m.parts) ? { parts: m.parts.length } : {}),
+          ...(m.merged ? { merged: m.merged } : {}),
+          // Undo: the line went back to these separate lines, as heard.
+          ...(Array.isArray(m.split)
+            ? { split: m.split.map((x: Msg) => ({ id: x.id, text: x.text, at: x.at })) }
+            : {}),
+          ...(m.observed === true ? { observed: true } : {}),
+        });
+      } else if (m.type === "polish-due")
+        // A merged passage ended: polish `raw` once now (edit --last), or leave it.
+        print({
+          type: "polish-due",
+          id: m.id,
+          thread: m.thread ?? "owner",
+          text: m.text,
+          raw: m.raw,
+          parts: m.parts,
           ...(m.observed === true ? { observed: true } : {}),
         });
       else if (m.type === "pages-idle" || m.type === "pages-back") {
@@ -550,7 +727,16 @@ function chat(out?: string, errorsOnly = false) {
           rev: m.rev ?? null,
           at: new Date(Number(m.at) || Number(m.hubAt)).toISOString(),
         });
-      else if (m.type === "error") console.error(`hub: ${m.error}`);
+      // An ask the agent withdrew (eval.ts withdraw): printed only; the hub decided it.
+      else if (m.type === "withdrawn")
+        print({
+          type: "withdrawn",
+          id: m.id,
+          askId: m.askId,
+          thread: m.thread ?? "owner",
+          withdrawnAt: m.withdrawnAt,
+        });
+      else if (m.type === "error") console.error(`hub: ${logSafe(m.error)}`);
     };
     ws.onclose = (e) => closed(e.code);
     const closed = (code: number) => {
@@ -583,7 +769,7 @@ function chat(out?: string, errorsOnly = false) {
 }
 
 /** Reply with the saved grant (to the owner, or `to` a friend); resolves once the hub has it. */
-function say(text: string, to?: string, volume: SayVolume = {}): Promise<Msg> {
+function say(text: string, to?: string, volume: SayVolume & SayLane = {}): Promise<Msg> {
   return sendOnce(
     {
       type: "say",
@@ -604,6 +790,11 @@ function say(text: string, to?: string, volume: SayVolume = {}): Promise<Msg> {
  */
 function wake(mode: string, to?: string): Promise<Msg> {
   return sendOnce({ type: "wake", mode, ...(to ? { to } : {}) }, "woke");
+}
+
+/** A view change on the owner's (or `to` a friend's) pages, shown as it happens (ui-cue.ts). */
+function ui(op: string, on: boolean, to?: string): Promise<Msg> {
+  return sendOnce({ type: "ui", op, on, ...(to ? { to } : {}) }, "ui-done");
 }
 
 /** One controller message with the saved grant; resolves on the hub's `done` answer. */
@@ -637,6 +828,60 @@ function sendOnce(msg: Record<string, unknown>, done: string): Promise<Msg> {
       reject(new Error(`socket closed (${e.code}${e.reason ? ` ${e.reason}` : ""})`));
     };
   });
+}
+
+/** `eval.ts inbox …`: list, fetch one into a scratch dir, mark one processed. */
+async function inbox(op: string, id: string | undefined) {
+  if (op === "rm") {
+    console.error(
+      "deleting an inbox file needs the owner's own session: the chat's + → Inbox → Delete (nothing was deleted)",
+    );
+    process.exit(2);
+  }
+  if (op === "list") {
+    console.log(JSON.stringify(await sendOnce({ type: "inbox", op: "list" }, "inbox-list")));
+    return;
+  }
+  if ((op !== "get" && op !== "done") || !id || !/^[0-9a-f]{20}$/.test(id)) {
+    console.error(
+      "usage: bun scripts/dev/eval.ts inbox [list | get <id> [--out <dir>] | done <id>]",
+    );
+    process.exit(2);
+  }
+  if (op === "done") {
+    console.log(JSON.stringify(await sendOnce({ type: "inbox", op: "done", id }, "inbox-done")));
+    return;
+  }
+  const t = (await sendOnce({ type: "inbox", op: "get", id }, "inbox-ticket")) as Msg & {
+    ticket?: string;
+    item?: { name?: string; type?: string; size?: number; sha256?: string };
+  };
+  if (!t.ticket) throw new Error("the hub gave no ticket");
+  // The ticket rides in a header, never the URL (URLs are logged). Never printed.
+  const r = await fetch(`${INBOX_BASE}/api/dev/inbox/${id}`, {
+    headers: { "x-inbox-ticket": t.ticket },
+  });
+  if (!r.ok) throw new Error(`download failed: HTTP ${r.status}`);
+  const buf = new Uint8Array(await r.arrayBuffer());
+  const sha = new Bun.CryptoHasher("sha256").update(buf).digest("hex");
+  const dir = out ?? join(process.env.TMPDIR ?? "/tmp", "lianki-inbox", id);
+  mkdirSync(dir, { recursive: true });
+  // The name is the user's text: only its last part, nothing that climbs out of the dir.
+  const name = basename(String(t.item?.name ?? "file")).replace(/^\.+/, "_") || "file";
+  const path = join(dir, name);
+  writeFileSync(path, buf);
+  console.log(
+    JSON.stringify({
+      type: "inbox-file",
+      id,
+      path,
+      name,
+      contentType: t.item?.type,
+      size: buf.length,
+      sha256: sha,
+      verified: sha === t.item?.sha256,
+    }),
+  );
 }
 
 /**
@@ -684,6 +929,8 @@ function ask(
         if (!wait) done(() => resolve(m));
         else console.error(`asked (${askId}); waiting for the tap…`);
       } else if (m.type === "answered" && askId && m.askId === askId) done(() => resolve(m));
+      else if (m.type === "withdrawn" && askId && m.askId === askId)
+        done(() => reject(new Error(`ask ${askId} was withdrawn`)));
       else if (m.type === "error") done(() => reject(new Error(String(m.reason ?? m.error))));
     };
     ws.onclose = (e) => {
@@ -699,7 +946,13 @@ function ask(
  * owner said last, from the history the hub sends on resume). Resolves with
  * the hub's {type:"edited"}; rejects with the rule it broke. Never pairs.
  */
-function edit(text: string, id: string | undefined, last: boolean): Promise<Msg> {
+function edit(
+  text: string,
+  id: string | undefined,
+  last: boolean,
+  summary?: { ids?: string[]; last?: number },
+  run?: { merge: string[] } | { unmerge: string },
+): Promise<Msg> {
   const grant = chatGrant();
   if (!grant)
     return Promise.reject(new Error(`no chat grant in ${TOKEN_FILE}: run \`eval.ts chat\` first`));
@@ -715,9 +968,35 @@ function edit(text: string, id: string | undefined, last: boolean): Promise<Msg>
       ws.close();
       fn();
     };
-    const go = () => ws.send(JSON.stringify({ type: "edit", id: target, text }));
+    const go = () =>
+      ws.send(
+        JSON.stringify(
+          run
+            ? "merge" in run
+              ? { type: "merge", ids: run.merge, text }
+              : { type: "unmerge", id: run.unmerge }
+            : summary
+              ? { type: "summary", ...summary, text }
+              : { type: "edit", id: target, text },
+        ),
+      );
     ws.onmessage = (e) => {
       const m = JSON.parse(String(e.data)) as Msg;
+      // A merge or its undo: the hub answers with the passage, or the restored lines.
+      if (run) {
+        if (m.type === "approved") go();
+        else if (m.type === "edited" && ("merge" in run ? m.passage : m.restored))
+          done(() => resolve(m));
+        else if (m.type === "error") done(() => reject(new Error(String(m.reason ?? m.error))));
+        return;
+      }
+      // A summary is the hub's to resolve (ids or his last N): its answer carries `summary`.
+      if (summary) {
+        if (m.type === "approved") go();
+        else if (m.type === "edited" && m.summary) done(() => resolve(m));
+        else if (m.type === "error") done(() => reject(new Error(String(m.reason ?? m.error))));
+        return;
+      }
       // An id: send at once. --last: wait for the history that follows the approval.
       if (m.type === "approved" && !last) go();
       else if (m.type === "history" && last && target === undefined) {
@@ -727,6 +1006,60 @@ function edit(text: string, id: string | undefined, last: boolean): Promise<Msg>
         if (!target) return done(() => reject(new Error("the owner has no line to polish")));
         go();
       } else if (m.type === "edited" && m.id === target) done(() => resolve(m));
+      else if (m.type === "error") done(() => reject(new Error(String(m.reason ?? m.error))));
+    };
+    ws.onclose = (e) => {
+      clearTimeout(give);
+      if (e.code === GRANT_INVALID) rmSync(grant.file, { force: true });
+      reject(new Error(`socket closed (${e.code}${e.reason ? ` ${e.reason}` : ""})`));
+    };
+  });
+}
+
+/**
+ * Withdraw an open ask card (`id`: its askId or message id; with `last` the
+ * latest open ask in the owner's thread, from the history the hub sends). Resolves
+ * with the hub's {type:"withdrawn"}; rejects with the rule it broke. Never pairs.
+ */
+function withdraw(id: string | undefined, last: boolean, to?: string): Promise<Msg> {
+  const grant = chatGrant();
+  if (!grant)
+    return Promise.reject(new Error(`no chat grant in ${TOKEN_FILE}: run \`eval.ts chat\` first`));
+  return new Promise((resolve, reject) => {
+    const ws = openControl(grant.token);
+    let target = id;
+    const give = setTimeout(() => {
+      ws.close();
+      reject(new Error("no answer from the hub within 15 s"));
+    }, 15_000);
+    const done = (fn: () => void) => {
+      clearTimeout(give);
+      ws.close();
+      fn();
+    };
+    const go = () =>
+      ws.send(
+        JSON.stringify({ type: "withdraw", id: target, ...(to && to !== "owner" ? { to } : {}) }),
+      );
+    ws.onmessage = (e) => {
+      const m = JSON.parse(String(e.data)) as Msg;
+      if (m.type === "approved" && !last) go();
+      else if (m.type === "history" && last && target === undefined) {
+        const list = (Array.isArray(m.messages) ? m.messages : []) as ChatMessage[];
+        const now = Date.now();
+        // The history a listener gets is the owner's thread.
+        const open = list.filter(
+          (x) =>
+            x.from === "agent" &&
+            x.ask &&
+            (x.thread ?? "owner") === "owner" &&
+            askState(x, now) === "open",
+        );
+        target = open.at(-1)?.ask?.askId;
+        if (!target) return done(() => reject(new Error("no open ask to withdraw")));
+        go();
+      } else if (m.type === "withdrawn" && (m.askId === target || m.id === target))
+        done(() => resolve(m));
       else if (m.type === "error") done(() => reject(new Error(String(m.reason ?? m.error))));
     };
     ws.onclose = (e) => {
@@ -882,6 +1215,50 @@ async function main() {
   if (args[0] === "serve") return serve();
   if (args[0] === "chat") return chat(out);
   if (args[0] === "errors") return chat(out, true);
+  if (args[0] === "edit" && unmergeFlag !== undefined) {
+    if (!unmergeFlag || args.length > 1) {
+      console.error("usage: bun scripts/dev/eval.ts edit --unmerge <id> [--no-pair]");
+      process.exit(2);
+    }
+    console.log(
+      JSON.stringify(await edit("", undefined, false, undefined, { unmerge: unmergeFlag })),
+    );
+    return;
+  }
+  if (args[0] === "edit" && mergeFlag !== undefined) {
+    const ids = (mergeFlag ?? "")
+      .split(",")
+      .map((x) => x.trim())
+      .filter(Boolean);
+    // The text: --text, else one trailing argument; - reads stdin.
+    const given = textFlag ?? (args.length === 2 ? args[1] : undefined);
+    const text = (given === "-" ? await Bun.stdin.text() : (given ?? "")).trim();
+    if (ids.length < 2 || !text || args.length > (textFlag === undefined ? 2 : 1)) {
+      console.error(
+        'usage: bun scripts/dev/eval.ts edit --merge <id1,id2,…> --text "passage" | - [--no-pair]',
+      );
+      process.exit(2);
+    }
+    console.log(JSON.stringify(await edit(text, undefined, false, undefined, { merge: ids })));
+    return;
+  }
+  if (args[0] === "edit" && summaryFlag) {
+    const rest = args.slice(1);
+    const raw = rest.at(-1);
+    const text = (raw === "-" ? await Bun.stdin.text() : (raw ?? "")).trim();
+    const heads = rest.slice(0, -1);
+    const n = lastFlag ? Number(heads[0]) : NaN;
+    const ok = lastFlag ? heads.length === 1 && Number.isInteger(n) && n >= 1 : heads.length >= 1;
+    if (!text || !ok) {
+      console.error(
+        'usage: bun scripts/dev/eval.ts edit --summary (<msgId>… | --last N) [--no-pair] "summary" | -',
+      );
+      process.exit(2);
+    }
+    const which = lastFlag ? { last: n } : { ids: heads };
+    console.log(JSON.stringify(await edit(text, undefined, false, which)));
+    return;
+  }
   if (args[0] === "edit") {
     const rest = args.slice(1);
     const id = lastFlag ? undefined : rest.length > 1 ? rest[0] : undefined;
@@ -894,6 +1271,17 @@ async function main() {
       process.exit(2);
     }
     console.log(JSON.stringify(await edit(text, id, lastFlag)));
+    return;
+  }
+  if (args[0] === "withdraw") {
+    const rest = args.slice(1);
+    if ((lastFlag ? rest.length !== 0 : rest.length !== 1) || (lastFlag && to && to !== "owner")) {
+      console.error(
+        "usage: bun scripts/dev/eval.ts withdraw <askId|msgId> [--to <thread|email>] | --last [--no-pair]",
+      );
+      process.exit(2);
+    }
+    console.log(JSON.stringify(await withdraw(rest[0], lastFlag, to)));
     return;
   }
   if (args[0] === "ask") {
@@ -956,6 +1344,16 @@ async function main() {
     console.log(JSON.stringify(await sendOnce(msg, op === "list" ? "clips-list" : "clips-done")));
     return;
   }
+  if (args[0] === "inbox") return inbox(args[1] ?? "list", args[2]);
+  if (args[0] === "ui") {
+    const state = args[2];
+    if (args[1] !== "fullscreen" || (state !== "on" && state !== "off")) {
+      console.error("usage: bun scripts/dev/eval.ts ui fullscreen on|off [--to <thread|email>]");
+      process.exit(2);
+    }
+    console.log(JSON.stringify(await ui("fullscreen", state === "on", to)));
+    return;
+  }
   if (args[0] === "wake") {
     const mode = args[1];
     if (mode !== "active" && mode !== "passive" && mode !== "ignored") {
@@ -969,15 +1367,42 @@ async function main() {
   }
   if (args[0] === "say") {
     const text = (args[1] === "-" ? await Bun.stdin.text() : (args[1] ?? "")).trim();
-    const volume = sayVolume({ quiet: quietFlag });
+    const volume = sayVolume({
+      quiet: quietFlag,
+      supersede: supersedeFlag,
+      interject: interjectFlag,
+    });
+    if ("error" in volume) {
+      console.error(volume.error);
+      process.exit(2);
+    }
     if (loudFlag) console.error(LOUD_DEPRECATED);
     if (!text) {
       console.error(
-        'usage: bun scripts/dev/eval.ts say [--to <thread|email>] [--quiet] "text" | -',
+        'usage: bun scripts/dev/eval.ts say [--to <thread|email>] [--quiet] [--supersede|--interject] [--lane main|codex|agy] [--voice main|calm|bright|device:<name>|melo:<lang>|aura:<speaker>|eleven:<id>|google:<voice>|azure:<voice>[/<locale>]] "text" | -   (ids: eval.ts voices)',
       );
       process.exit(2);
     }
-    console.log(JSON.stringify(await say(text, to, volume)));
+    const lane = sayLane(laneFlag, voiceFlag);
+    if ("error" in lane) {
+      console.error(lane.error);
+      process.exit(2);
+    }
+    console.log(JSON.stringify(await say(text, to, { ...volume, ...lane })));
+    return;
+  }
+  if (args[0] === "voices") {
+    // Read once from the pages (never a loop); --cloud asks no page at all.
+    let results: Msg[] | null = null;
+    if (!cloudOnly) {
+      results = await viaSession(VOICES_PROBE);
+      if (!results) {
+        const ws = await evalSocket();
+        results = await run(ws, VOICES_PROBE, target);
+        ws.close();
+      }
+    }
+    console.log(JSON.stringify(voicesReport(results)));
     return;
   }
   const code = args[0] === "-" ? await Bun.stdin.text() : args[0];
@@ -997,7 +1422,14 @@ async function main() {
   if (results.some((r) => r.ok !== true)) process.exitCode = 1;
 }
 
+/** A value for the terminal log: control characters (newlines, escapes) become spaces. */
+function logSafe(v: unknown): string {
+  return String(v)
+    .replace(/\n|\r/g, " ")
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ");
+}
+
 main().catch((e) => {
-  console.error((e as Error).message);
+  console.error(logSafe((e as Error).message));
   process.exit(1);
 });

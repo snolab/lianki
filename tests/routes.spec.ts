@@ -77,6 +77,26 @@ test.describe("Public pages", () => {
     expect(errors).toHaveLength(0);
   });
 
+  test("/troubleshooting runs its checks for a signed-out visitor", async ({ page }) => {
+    // Guest-capable on purpose: "is the userscript installed at all" is
+    // exactly the question someone signed out has.
+    const errors = collectErrors(page);
+    await page.goto(url("/troubleshooting"));
+    await expect(page.locator("h1")).toBeVisible();
+    // The verdict only appears once the checks have run, which is deliberately
+    // delayed to give a document-idle userscript time to mount.
+    // The headline only: the collapsed report below repeats the verdict text.
+    await expect(page.locator("[data-lk-verdict]")).toContainText(
+      /userscript is (not )?running|checks out/i,
+      {
+        timeout: 15_000,
+      },
+    );
+    await expect(page.getByText("Userscript running on this page", { exact: true })).toBeVisible();
+    await expect(page.locator("button").filter({ hasText: /Copy report/i })).toBeVisible();
+    expect(errors).toHaveLength(0);
+  });
+
   test("/sign-in renders sign-in form", async ({ page }) => {
     const errors = collectErrors(page);
     await page.goto(url("/sign-in"));
@@ -200,9 +220,9 @@ test.describe("Public pages", () => {
 // ── Auth-required pages (guest behavior) ─────────────────────────────────────
 
 test.describe("Auth-required pages (guest redirect)", () => {
-  test("/preferences redirects or renders without crash", async ({ page }) => {
+  test("/my/preferences redirects or renders without crash", async ({ page }) => {
     const errors = collectErrors(page);
-    await page.goto(url("/preferences"));
+    await page.goto(url("/my/preferences"));
     // Either redirect to sign-in or render preferences
     const finalUrl = page.url();
     const isSignIn = finalUrl.includes("/sign-in");
@@ -215,9 +235,9 @@ test.describe("Auth-required pages (guest redirect)", () => {
     expect(errors).toHaveLength(0);
   });
 
-  test("/polyglot does not throw 500 server error", async ({ page }) => {
+  test("/lab/polyglot does not throw 500 server error", async ({ page }) => {
     const errors = collectErrors(page);
-    const response = await page.goto(url("/polyglot"));
+    const response = await page.goto(url("/lab/polyglot"));
     // BUG-2 regression: must not be 500
     expect(response?.status()).not.toBe(500);
     const crashMessage = page.locator("text=/Application error.*server-side/i");
@@ -231,8 +251,8 @@ test.describe("Auth-required pages (guest redirect)", () => {
     await expect(crashMessage).not.toBeVisible();
   });
 
-  test("/profile renders or redirects", async ({ page }) => {
-    await page.goto(url("/profile"));
+  test("/my/profile renders or redirects", async ({ page }) => {
+    await page.goto(url("/my/profile"));
     // Either redirect to sign-in or render profile
     const finalUrl = page.url();
     if (!finalUrl.includes("/sign-in")) {
@@ -280,8 +300,8 @@ test.describe("Navigation flows", () => {
     }
   });
 
-  test("/read renders read page (BUG-4 regression)", async ({ page }) => {
-    const response = await page.goto(url("/read"));
+  test("/reader renders read page (BUG-4 regression)", async ({ page }) => {
+    const response = await page.goto(url("/reader"));
     expect(response?.status()).not.toBe(404);
     // Should either show the read UI or redirect to sign-in
     const finalUrl = page.url();

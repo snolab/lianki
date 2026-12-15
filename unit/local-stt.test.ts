@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { stubGlobals } from "./support/globals";
 import {
   BACKOFF_BASE_MS,
   CONNECT_TIMEOUT_MS,
@@ -6,11 +7,14 @@ import {
   FINAL_TIMEOUT_MS,
   RACE_STAGGER_MS,
   REQUEST_TIMEOUT_MS,
+  REPLAY_WAIT_MS,
   STT_TICKET_PATH,
   type WsLike,
   createLocalStt,
   fetchSttTicket,
   localSttFrom,
+  localSttRoute,
+  OWNER_DEFAULT_LOCAL_STT,
   needsTicket,
   packPcm,
 } from "@lianki/debug-chat/local-stt";
@@ -114,12 +118,29 @@ describe("localSttFrom", () => {
     ).toBe("wss://stt.lianki.com/");
     expect(localSttFrom(" , ")).toBeUndefined();
   });
+
+  it("keeps Lianki's speech servers by name only for the chat mic, which can mix them in", () => {
+    expect(localSttFrom("rtc:lianki", true)).toBe("rtc:lianki");
+    expect(localSttFrom("rtc:lianki wss://mac.ts.net/lianki-stt", true)).toBe(
+      "rtc:lianki wss://mac.ts.net/lianki-stt",
+    );
+    expect(localSttFrom("rtc:evil wss:session", true)).toBe("wss:session");
+    // vibe and /words open plain sockets only: a name is dropped there, as before.
+    expect(localSttFrom("rtc:lianki wss://mac.ts.net/lianki-stt")).toBe(
+      "wss://mac.ts.net/lianki-stt",
+    );
+    expect(localSttRoute("rtc:lianki", true)).toEqual({ source: "off" });
+    expect(localSttRoute("rtc:lianki wss://mac.ts.net/lianki-stt", true, true)).toEqual({
+      urls: "rtc:lianki wss://mac.ts.net/lianki-stt",
+      source: "stored",
+    });
+  });
 });
 
 describe("needsTicket / fetchSttTicket", () => {
   it("the tunnel needs a ticket; the tailnet and localhost do not", () => {
     expect(needsTicket("wss://stt.lianki.com/")).toBe(true);
-    expect(needsTicket("wss://mac.onca-tint.ts.net/lianki-stt")).toBe(false);
+    expect(needsTicket("wss://mac.example.ts.net/lianki-stt")).toBe(false);
     expect(needsTicket("ws://localhost:5193/")).toBe(false);
     expect(needsTicket("ws://127.0.0.1:5193/")).toBe(false);
     // A ticket goes to the tunnel only, never to another host a stored value names.
@@ -366,6 +387,7 @@ describe("createLocalStt", () => {
       ms: 40,
       endToFinalMs: 60,
       firstPartialMs: 400,
+      signals: { decoder: "ctc" },
     });
     expect(partials).toEqual(["你好"]);
   });
@@ -833,6 +855,24 @@ describe("edge paths: requests, hello, page events", () => {
     );
   });
 
+  it("request: a Whisper recheck is answered by its rid (whisper-recheck.ts)", async () => {
+    const h = setup();
+    const s = h.connect();
+    const p = h.stt.request({
+      t: "recheck",
+      auto: true,
+      run: "m1",
+      fromAgoMs: 9000,
+      toAgoMs: 2500,
+    });
+    await tick();
+    const sent = json(s.sent.at(-1)!) as { rid: string };
+    expect(sent).toMatchObject({ t: "recheck", auto: true, run: "m1" });
+    s.say({ t: "recheck_result", rid: "other", auto: true, run: "m1", ok: true, text: "x" });
+    s.say({ t: "recheck_result", rid: sent.rid, auto: true, run: "m1", ok: true, text: "整段" });
+    expect(await p).toMatchObject({ run: "m1", ok: true, text: "整段" });
+  });
+
   it("a hello that throws is swallowed, and an unparseable URL logs as '?'", () => {
     const w = fakeWs();
     const logs: Record<string, unknown>[] = [];
@@ -859,17 +899,14 @@ describe("edge paths: requests, hello, page events", () => {
     stt.close();
   });
 
-  it("by default it watches the page's visibilitychange and online events", () => {
-    const g = globalThis as Record<string, unknown>;
-    const had = { window: g.window, document: g.document };
+  it("by default it watches the page's visibilitychange and online events, and a worker free again", () => {
     const on = new Map<string, () => void>();
     const target = () => ({
       addEventListener: (k: string, f: () => void) => on.set(k, f),
       removeEventListener: (k: string) => on.delete(k),
     });
     const doc = { ...target(), visibilityState: "hidden" };
-    g.window = target();
-    g.document = doc;
+    const restore = stubGlobals({ window: target(), document: doc });
     try {
       const w = fakeWs();
       const stt = createLocalStt("wss://mac.ts.net/lianki-stt", {
@@ -878,17 +915,158 @@ describe("edge paths: requests, hello, page events", () => {
         clearTimer: () => {},
       });
       stt.keep(true);
-      expect([...on.keys()].sort()).toEqual(["online", "visibilitychange"]);
+      expect([...on.keys()].sort()).toEqual(["lk-stt-available", "online", "visibilitychange"]);
       on.get("visibilitychange")!(); // still hidden: nothing
       doc.visibilityState = "visible";
       on.get("visibilitychange")!();
       on.get("online")!();
+      on.get("lk-stt-available")!(); // the lobby heard a worker: race again
       stt.keep(false);
       expect(on.size).toBe(0);
       stt.close();
     } finally {
-      g.window = had.window;
-      g.document = had.document;
+      restore();
     }
+  });
+});
+
+describe("localSttRoute (the owner's default)", () => {
+  it("nothing stored: the owner gets the tailnet then the tunnel, in that order", () => {
+    const r = localSttRoute(null, true);
+    expect(r.source).toBe("owner-default");
+    expect(r.urls).toBe("wss://owner.example.ts.net/lianki-stt wss://stt.lianki.com/");
+    expect(r.urls?.split(" ").map((u) => needsTicket(u))).toEqual([false, true]);
+    expect(localSttFrom(OWNER_DEFAULT_LOCAL_STT)).toBe(r.urls);
+  });
+  it("nothing stored and not the owner: no local route", () => {
+    expect(localSttRoute(null, false)).toEqual({ source: "none" });
+    expect(localSttRoute(undefined, false)).toEqual({ source: "none" });
+  });
+  it("a stored URL wins over the default", () => {
+    expect(localSttRoute("wss://mac.ts.net/x", true)).toEqual({
+      urls: "wss://mac.ts.net/x",
+      source: "stored",
+    });
+    expect(localSttRoute("wss://mac.ts.net/x", false)).toEqual({
+      urls: "wss://mac.ts.net/x",
+      source: "stored",
+    });
+  });
+  it("an explicit off (or a value with no usable URL) stays off, even for the owner", () => {
+    expect(localSttRoute("off", true)).toEqual({ source: "off" });
+    expect(localSttRoute(" OFF ", true)).toEqual({ source: "off" });
+    expect(localSttRoute("", true)).toEqual({ source: "off" });
+    expect(localSttRoute("ws://evil.example/x", true)).toEqual({ source: "off" });
+  });
+});
+
+describe("createLocalStt: the utterance in flight survives a route that drops (mic on)", () => {
+  const frames = (s: { sent: (string | Uint8Array)[] }) =>
+    s.sent.filter((x) => typeof x !== "string" && x[0] === 1).length;
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+
+  it("dropped mid-utterance: replayed, begin and every frame, on the next route; partials go on", async () => {
+    const h = page();
+    h.stt.keep(true);
+    const a = h.ready();
+    h.advance(STABLE_MS);
+    const partials: string[] = [];
+    const u = h.stt.begin((x) => partials.push(x))!;
+    u.frame(new Float32Array(512));
+    u.frame(new Float32Array(512));
+    a.say({ t: "partial", id: 1, text: "你" });
+    a.drop({ code: 1006 });
+    u.frame(new Float32Array(512)); // while down: kept for the replay
+    await flush();
+    const b = h.socks.at(-1)!;
+    expect(b).not.toBe(a);
+    h.ready(b);
+    expect(json(b.sent[0])).toMatchObject({ t: "begin", id: 2 });
+    expect(frames(b)).toBe(3);
+    expect(h.logs).toContainEqual(
+      expect.objectContaining({ state: "replayed", frames: 3, ended: false }),
+    );
+    b.say({ t: "partial", id: 2, text: "你好" });
+    expect(partials).toEqual(["你", "你好"]);
+    const f = u.end(new Float32Array(512 * 3));
+    expect(json(b.sent.at(-1)!)).toEqual({ t: "end", id: 2 });
+    b.say({ t: "final", id: 2, text: "你好。", ms: 9 });
+    expect((await f).text).toBe("你好。");
+  });
+
+  it("dropped after its end: replayed with its pre-pad and end when a route is back in time", async () => {
+    const h = page();
+    h.stt.keep(true);
+    const a = h.ready();
+    h.advance(STABLE_MS);
+    const u = h.stt.begin(() => {})!;
+    u.frame(new Float32Array(100));
+    const f = u.end(new Float32Array(100 + 40));
+    a.drop({ code: 1006 });
+    await flush();
+    const b = h.ready(h.socks.at(-1)!);
+    expect(json(b.sent[0])).toMatchObject({ t: "begin", id: 2 });
+    expect((b.sent[1] as Uint8Array)[0]).toBe(1);
+    expect((b.sent[2] as Uint8Array).length).toBe(1 + 40 * 2); // the pre-pad
+    expect(json(b.sent[3])).toEqual({ t: "end", id: 2 });
+    b.say({ t: "final", id: 2, text: "ok", ms: 3 });
+    expect((await f).text).toBe("ok");
+  });
+
+  it("dropped after its end and no route within REPLAY_WAIT_MS: rejects, so the cloud takes it", async () => {
+    const h = page();
+    h.stt.keep(true);
+    const a = h.ready();
+    h.advance(STABLE_MS);
+    const u = h.stt.begin(() => {})!;
+    const f = u.end(new Float32Array(100));
+    a.drop({ code: 1006 });
+    await flush();
+    h.run(REPLAY_WAIT_MS);
+    await expect(f).rejects.toThrow("closed");
+    expect(h.logs).toContainEqual(expect.objectContaining({ state: "replay-timeout" }));
+    // The route that comes back later carries nothing of it.
+    const b = h.ready(h.socks.at(-1)!);
+    expect(b.sent).toHaveLength(0);
+  });
+
+  it("every route fails while it waits: an end() then rejects at once (the cloud)", async () => {
+    const h = page();
+    h.stt.keep(true);
+    const a = h.ready();
+    h.advance(STABLE_MS);
+    const u = h.stt.begin(() => {})!;
+    u.frame(new Float32Array(100));
+    a.drop({ code: 1006 });
+    await flush();
+    h.socks.at(-1)!.drop(); // the next route is unreachable too
+    await expect(u.end(new Float32Array(100))).rejects.toThrow("unreachable");
+  });
+
+  it("cancelled while it waits: nothing of it is replayed", async () => {
+    const h = page();
+    h.stt.keep(true);
+    const a = h.ready();
+    h.advance(STABLE_MS);
+    const u = h.stt.begin(() => {})!;
+    u.frame(new Float32Array(100));
+    a.drop({ code: 1006 });
+    u.cancel();
+    await flush();
+    const b = h.ready(h.socks.at(-1)!);
+    expect(b.sent).toHaveLength(0);
+  });
+
+  it("a drop soon after ready (backoff) still retries at once for the speech in flight", async () => {
+    const h = page();
+    h.stt.keep(true);
+    const a = h.ready(); // no STABLE_MS: this drop counts as a failure
+    const u = h.stt.begin(() => {})!;
+    u.frame(new Float32Array(100));
+    a.drop({ code: 1006 });
+    await flush();
+    expect(h.socks).toHaveLength(2);
+    h.ready(h.socks[1]);
+    expect(frames(h.socks[1])).toBe(1);
   });
 });

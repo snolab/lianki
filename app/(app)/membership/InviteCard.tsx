@@ -5,6 +5,7 @@ import { useIntlayer } from "next-intlayer";
 import { Icon } from "@/app/components/icons";
 import type { InviteSummary } from "@/lib/referrals/store";
 import { useCredits } from "./use-credits";
+import { EmailInviteBox } from "./EmailInviteBox";
 
 /** The invite link and its results, plus the gift-code box. Renders nothing off D1. */
 export function InviteCard({ onProChanged }: { onProChanged: () => void }) {
@@ -127,12 +128,14 @@ export function InviteCard({ onProChanged }: { onProChanged: () => void }) {
                   className={f.activated ? "text-green-600" : "opacity-50"}
                 />
                 <span className="font-mono">{f.email}</span>
-                {f.purchased && <Icon name="star" className="text-yellow-500" />}
+                {f.purchased && <Icon name="star" className="text-gold-600 dark:text-gold-300" />}
               </li>
             ))}
           </ul>
         )}
       </section>
+
+      <EmailInviteBox />
 
       <form
         onSubmit={redeem}
@@ -160,6 +163,7 @@ export function InviteCard({ onProChanged }: { onProChanged: () => void }) {
           <p
             className={`text-sm ${giftMsg.ok ? "text-green-700 dark:text-green-300" : "text-red-600 dark:text-red-400"}`}
           >
+            {!giftMsg.ok && <Icon name="warning" className="me-1.5" />}
             {giftMsg.text}
           </p>
         )}

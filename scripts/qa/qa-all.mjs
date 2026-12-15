@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 /**
  * qa:all — local "test everything" against the **deployed D1/Workers path**.
  *
@@ -18,6 +18,19 @@
  *   bun run qa:all              # full: build + migrate + serve + 5 suites
  *   bun run qa:all -- --no-build   # reuse the last .open-next build (fast iterate)
  *   bun run qa:all -- --keep       # leave wrangler dev running after the suites
+ *   bun run qa:all -- --suites=words,read-epub   # only these (ids in suites.mjs)
+ *   bun run qa:all -- --shard=2/3  # the 2nd of 3 time-balanced shards (scripts/qa/shard.mjs)
+ *   bun run qa:all -- --prepare    # build + migrate only, no server, no suites
+ *
+ * --shard and --prepare are how the merge queue runs qa:all in parallel
+ * (.github/workflows/ci.yml; docs/shipping.md, "qa:all in shards"): one job
+ * runs --prepare and hands .open-next and the migrated local D1 to three
+ * jobs that each run `--no-build --shard=i/3`.
+ *
+ * --suites is what the pre-push gate passes for an affected-only run
+ * (scripts/gate/affected.ts). When none of the chosen suites needs the Worker
+ * (no `base`/`url` in suites.mjs), the build, migration and wrangler dev are
+ * skipped.
  *
  * Exits non-zero if any suite fails. Designed to be the pre-push gate and the
  * single command CI calls.
@@ -25,10 +38,26 @@
  * Prereqs: a Cloudflare-capable wrangler (devDependency), Playwright chromium
  * (`bunx playwright install chromium`), and Node ≥ 22.12 (older Node mis-handles
  * node:sqlite null rows — see the test-stack notes).
+ *
+ * Runtimes: this script and the qa-*.mjs suites run on Bun. The OpenNext build,
+ * wrangler and the `playwright test` runner still run on Node (their bins
+ * have a node shebang, which bunx honours) — see DEVELOPMENT.md, "Bun and
+ * Node".
  */
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  watch,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
+import { runSuites } from "./gate-suites.ts";
+import { parseShard, shardSeconds, splitSuites } from "./shard.mjs";
+import { SUITES } from "./suites.mjs";
 
 /**
  * Ask the OS for a free port.
@@ -57,15 +86,120 @@ function freePort() {
   });
 }
 
-// QA_PORT still pins it, for when you want a predictable URL to poke at.
-const PORT = Number(process.env.QA_PORT) || (await freePort());
-const BASE = `http://localhost:${PORT}`;
+/**
+ * One qa:all per checkout at a time; a second one waits for the first.
+ *
+ * Ports are per run, but the files are per checkout: each run rewrites
+ * BETTER_AUTH_BASE_URL in .dev.vars and rebuilds .open-next, and both are
+ * watched by the first run's `wrangler dev`. It printed "Reloading local
+ * server…", never answered again, and the rest of its suites failed with
+ * ERR_CONNECTION_REFUSED (5 of 9) — reproduced 2026-11-04 by a manual qa:all
+ * with a `git push` (pre-push qa:all) started in the same worktree, which reads
+ * as a flaky gate and passes on a retry. Other checkouts are unaffected.
+ *
+ * The lock is a file holding the holder's pid; a holder that died is taken
+ * over. Waiting wakes on the file's removal, with a slow liveness check for a
+ * holder killed before it could remove it.
+ */
+const LOCK = ".wrangler/qa-all.lock";
+async function lockCheckout() {
+  mkdirSync(".wrangler", { recursive: true });
+  const alive = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (e) {
+      return e.code === "EPERM";
+    }
+  };
+  for (let said = false; ; ) {
+    try {
+      writeFileSync(LOCK, String(process.pid), { flag: "wx" });
+      process.on("exit", () => {
+        try {
+          if (readFileSync(LOCK, "utf8") === String(process.pid)) unlinkSync(LOCK);
+        } catch {}
+      });
+      return;
+    } catch (e) {
+      if (e.code !== "EEXIST") throw e;
+    }
+    const holder = Number(readFileSync(LOCK, "utf8").trim() || 0);
+    if (!holder || !alive(holder)) {
+      rmSync(LOCK, { force: true });
+      continue;
+    }
+    if (!said) {
+      console.log(`\n⏳ another qa:all (pid ${holder}) is using this checkout — waiting for it`);
+      said = true;
+    }
+    await new Promise((resolve) => {
+      const w = watch(".wrangler", () => !existsSync(LOCK) && done());
+      const t = setInterval(() => (!existsSync(LOCK) || !alive(holder)) && done(), 5000);
+      function done() {
+        w.close();
+        clearInterval(t);
+        resolve();
+      }
+    });
+  }
+}
 const flags = new Set(process.argv.slice(2));
 const NO_BUILD = flags.has("--no-build");
 const KEEP = flags.has("--keep");
+const PREPARE = flags.has("--prepare");
+const shardArg = process.argv
+  .slice(2)
+  .find((a) => a.startsWith("--shard="))
+  ?.slice("--shard=".length);
+const SHARD = shardArg === undefined ? null : parseShard(shardArg);
+if (shardArg !== undefined && !SHARD) {
+  console.error(`qa:all: --shard wants i/n with 1 ≤ i ≤ n, got ${shardArg}`);
+  process.exit(2);
+}
+const only = process.argv
+  .slice(2)
+  .find((a) => a.startsWith("--suites="))
+  ?.slice("--suites=".length)
+  .split(",")
+  .filter(Boolean);
+const unknown = (only ?? []).filter((id) => !SUITES.some((s) => s.id === id));
+if (unknown.length) {
+  console.error(`qa:all: unknown suite id(s): ${unknown.join(", ")}`);
+  console.error(`known: ${SUITES.map((s) => s.id).join(", ")}`);
+  process.exit(2);
+}
+const PICKED = only ? SUITES.filter((s) => only.includes(s.id)) : SUITES;
+let CHOSEN = PICKED;
+if (SHARD) {
+  const timings = JSON.parse(
+    readFileSync(new URL("./suite-timings.json", import.meta.url), "utf8"),
+  ).seconds;
+  const shards = splitSuites(PICKED, SHARD.count, timings);
+  CHOSEN = shards[SHARD.index - 1];
+  console.log(
+    `qa:all: shard ${SHARD.index}/${SHARD.count}, ~${Math.round(shardSeconds(CHOSEN, timings))} s ` +
+      `(all: ${shards.map((x) => Math.round(shardSeconds(x, timings))).join(" / ")} s) — ` +
+      CHOSEN.map((s) => s.id).join(", "),
+  );
+}
+const NEEDS_WORKER = PREPARE || CHOSEN.some((s) => s.base || s.url);
+if (only) console.log(`qa:all: ${PICKED.length} of ${SUITES.length} suites — ${only.join(", ")}`);
+
+await lockCheckout();
+
+// QA_PORT still pins it, for when you want a predictable URL to poke at.
+const PORT = Number(process.env.QA_PORT) || (await freePort());
+const BASE = `http://localhost:${PORT}`;
 
 const log = (s) => console.log(`\n\x1b[36m▶ ${s}\x1b[0m`);
 const err = (s) => console.error(`\x1b[31m✗ ${s}\x1b[0m`);
+
+// Only serverless suites chosen (they load their own pages): no Worker needed.
+if (!NEEDS_WORKER) {
+  log("no chosen suite needs the Worker — skipping the build, migration and wrangler dev");
+  summarize(await runSuites(CHOSEN, BASE, log));
+}
 
 // ── .dev.vars: wrangler dev reads this for local Worker vars/secrets ──────────
 // The OpenNext build is a *production* Next build, so process.env.NODE_ENV is
@@ -123,6 +257,11 @@ if (!NO_BUILD) {
 // `--local` targets the same .wrangler/state DB that `wrangler dev` serves.
 step("D1 migrate (local)", "bunx", ["wrangler", "d1", "migrations", "apply", "lianki", "--local"]);
 
+if (PREPARE) {
+  log("prepared: .open-next built, local D1 migrated — no server, no suites (--prepare)");
+  process.exit(0);
+}
+
 // ── 3. Boot `wrangler dev` on :PORT (ephemeral by default; auth.ts trusts any
 //       localhost origin via BETTER_AUTH_BASE_URL — see lib/trusted-origins.ts) ─
 log(`wrangler dev on :${PORT}`);
@@ -157,6 +296,11 @@ process.on("SIGINT", () => {
   stopServer();
   process.exit(130);
 });
+// The machine lock forwards a TERM here; without this wrangler dev outlives the run.
+process.on("SIGTERM", () => {
+  stopServer();
+  process.exit(143);
+});
 server.on("exit", (code) => {
   if (!stopped) err(`wrangler dev exited early (code ${code})`);
 });
@@ -184,50 +328,23 @@ await waitReady();
 log("server ready");
 
 // ── 5. Run every suite; keep going on failure, report at the end ──────────────
-const suites = [
-  ["API  (qa-api)", "node", ["scripts/qa/qa-api.mjs"], { QA_BASE: BASE }],
-  ["UI   (qa-ui)", "node", ["scripts/qa/qa-ui.mjs"], { QA_BASE: BASE }],
-  ["WORDS (qa-words)", "node", ["scripts/qa/qa-words.mjs"], { QA_BASE: BASE }],
-  ["READ EPUB (qa-read-epub)", "node", ["scripts/qa/qa-read-epub.mjs"], { QA_BASE: BASE }],
-  ["READ PLAY (qa-read-play)", "node", ["scripts/qa/qa-read-play.mjs"], { QA_BASE: BASE }],
-  [
-    "SYNC (db-sync-matrix)",
-    "bunx",
-    ["playwright", "test", "tests/db-sync-matrix.spec.ts"],
-    { LIANKI_URL: BASE },
-  ],
-  [
-    "USERSCRIPT (guest)",
-    "bunx",
-    ["playwright", "test", "tests/userscript-guest.spec.ts"],
-    { LIANKI_URL: BASE },
-  ],
-  [
-    "USERSCRIPT (redirect)",
-    "bunx",
-    ["playwright", "test", "tests/userscript-redirect.spec.ts"],
-    { LIANKI_URL: BASE },
-  ],
-  // The real /embed/partner in a frame on another origin: ready, ticket, private keys, no owner boots.
-  ["PARTNER FRAME (route)", "bun", ["scripts/qa/qa-partner-frame-route.ts"], { QA_BASE: BASE }],
-];
-
-const results = [];
-for (const [name, cmd, args, env] of suites) {
-  log(`SUITE — ${name}`);
-  const r = spawnSync(cmd, args, { stdio: "inherit", env: { ...process.env, ...env } });
-  results.push([name, r.status === 0]);
-}
+// The list and each suite's time-sensitive tag: scripts/qa/suites.mjs. Plain
+// suites run at once; time-sensitive ones after load-based admission to the
+// machine-wide gate; a failure is logged with the load (scripts/qa/gate-suites.ts).
+const results = await runSuites(CHOSEN, BASE, log);
 
 // ── 6. Teardown + summary ─────────────────────────────────────────────────────
 if (!KEEP) stopServer();
-console.log("\n=== qa:all summary ===");
-for (const [name, ok] of results) console.log(`  ${ok ? "✓" : "✗"} ${name}`);
+summarize(results);
 
-const failed = results.filter(([, ok]) => !ok);
-if (failed.length) {
-  err(`${failed.length}/${results.length} suites failed`);
-  process.exit(1);
+function summarize(results) {
+  console.log("\n=== qa:all summary ===");
+  for (const [name, ok] of results) console.log(`  ${ok ? "✓" : "✗"} ${name}`);
+  const failed = results.filter(([, ok]) => !ok);
+  if (failed.length) {
+    err(`${failed.length}/${results.length} suites failed`);
+    process.exit(1);
+  }
+  console.log(`\n\x1b[32m✓ all ${results.length} suites passed\x1b[0m`);
+  process.exit(0);
 }
-console.log(`\n\x1b[32m✓ all ${results.length} suites passed\x1b[0m`);
-process.exit(0);

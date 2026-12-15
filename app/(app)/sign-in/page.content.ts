@@ -1,4 +1,5 @@
 import { t, type DeclarationContent } from "intlayer";
+import { describeKeys, flattenContext, type KeyContext } from "@/lib/i18n-context";
 
 const signInPageContent = {
   key: "sign-in-page",
@@ -401,24 +402,6 @@ const signInPageContent = {
       sw: "Inaingia…",
       mr: "साइन इन होत आहे…",
     }),
-    wrongCode: t({
-      en: "That code didn't work. Check it, or send a new one.",
-      zh: "验证码不对或已过期，请检查或重新发送。",
-      ja: "コードが正しくないか期限切れです。確認するか再送してください。",
-      ko: "코드가 맞지 않거나 만료되었습니다. 확인하거나 다시 받으세요.",
-      hi: "कोड गलत है या समाप्त हो गया। जाँचें या नया भेजें।",
-      es: "El código no es válido o caducó. Revísalo o pide otro.",
-      fr: "Code invalide ou expiré. Vérifiez-le ou demandez-en un autre.",
-      ar: "الرمز غير صحيح أو منتهٍ. تحقق منه أو اطلب رمزًا جديدًا.",
-      bn: "কোডটি ভুল বা মেয়াদোত্তীর্ণ। যাচাই করুন বা নতুন পাঠান।",
-      pt: "Código inválido ou expirado. Confira ou peça outro.",
-      ru: "Код неверный или устарел. Проверьте или запросите новый.",
-      ur: "کوڈ غلط یا ختم ہو چکا ہے۔ جانچیں یا نیا منگوائیں۔",
-      id: "Kode salah atau kedaluwarsa. Periksa atau kirim ulang.",
-      de: "Der Code stimmt nicht oder ist abgelaufen. Prüfen oder neu anfordern.",
-      sw: "Msimbo si sahihi au umeisha. Kagua au omba mpya.",
-      mr: "कोड चुकीचा किंवा कालबाह्य आहे. तपासा किंवा नवीन मागवा.",
-    }),
     resendCode: t({
       en: "Send a new code",
       zh: "重新发送验证码",
@@ -454,24 +437,6 @@ const signInPageContent = {
       de: "Nichts da? Spam-Ordner prüfen. Der Code gilt 15 Minuten.",
       sw: "Haijafika? Angalia spam. Msimbo unafanya kazi dakika 15.",
       mr: "मेल आला नाही? स्पॅम फोल्डर पहा. कोड १५ मिनिटे वैध आहे.",
-    }),
-    captchaRetry: t({
-      en: "The human check failed. Please try again.",
-      zh: "人机验证没通过，请重试。",
-      ja: "認証に失敗しました。もう一度お試しください。",
-      ko: "사람 확인에 실패했습니다. 다시 시도하세요.",
-      hi: "सत्यापन विफल रहा। फिर से कोशिश करें।",
-      es: "La verificación falló. Inténtalo de nuevo.",
-      fr: "La vérification a échoué. Réessayez.",
-      ar: "فشل التحقق. حاول مرة أخرى.",
-      bn: "যাচাই ব্যর্থ হয়েছে। আবার চেষ্টা করুন।",
-      pt: "A verificação falhou. Tente de novo.",
-      ru: "Проверка не пройдена. Попробуйте ещё раз.",
-      ur: "تصدیق ناکام رہی۔ دوبارہ کوشش کریں۔",
-      id: "Verifikasi gagal. Coba lagi.",
-      de: "Die Prüfung ist fehlgeschlagen. Bitte erneut versuchen.",
-      sw: "Uthibitisho umeshindwa. Jaribu tena.",
-      mr: "पडताळणी अयशस्वी. पुन्हा प्रयत्न करा.",
     }),
     signInWithPasskey: t({
       en: "Sign in with a passkey",
@@ -617,7 +582,78 @@ const signInPageContent = {
       sw: "Imeshindwa kuongeza passkey. Umeingia — unaweza kuiongeza baadaye kwenye ukurasa wa wasifu.",
       mr: "पासकी जोडता आली नाही. तुम्ही साइन इन आहात — नंतर प्रोफाइल पेजवर जोडू शकता.",
     }),
+    password: t({
+      en: "Password",
+      zh: "密码",
+      ja: "パスワード",
+      ko: "비밀번호",
+      hi: "पासवर्ड",
+      es: "Contraseña",
+      fr: "Mot de passe",
+      ar: "كلمة المرور",
+      bn: "পাসওয়ার্ড",
+      pt: "Senha",
+      ru: "Пароль",
+      ur: "پاس ورڈ",
+      id: "Kata sandi",
+      de: "Passwort",
+      sw: "Nenosiri",
+      mr: "पासवर्ड",
+    }),
   },
 } satisfies DeclarationContent;
 
-export default signInPageContent;
+const context: KeyContext<typeof signInPageContent.content> = {
+  metadata: {
+    title: "The browser tab's title of the sign-in page. Keep ' - Lianki' as is.",
+    description: "The page's search-engine description. One sentence.",
+  },
+  heading: "Heading of the sign-in page: sign in, or create an account (the same step).",
+  signInWithGithub: "Button: sign in with a GitHub account. Keep GitHub as is.",
+  signInWithGoogle: "Button: sign in with a Google account. Keep Google as is.",
+  checkEmail: "Shown after a sign-in link was emailed. Short sentence.",
+  emailPlaceholder: "Placeholder of the email field. One word.",
+  sending: "A send button while it sends. Progressive with an ellipsis.",
+  sendSignInLink: "Button that emails a sign-in link. Imperative phrase.",
+  subtitle:
+    "Line under the heading: a new visitor's account is made from their email, no password. Two short sentences.",
+  otherWays: "Divider label above the Google / GitHub / passkey buttons. Short phrase.",
+  blockedNote:
+    "A note under those buttons, only where Google and GitHub may be unreachable (empty in most locales; zh: they may be blocked in mainland China, use email). Leave it empty unless the same holds for that language's readers.",
+  useDifferentEmail: "Link back to the email field to type another address. Imperative phrase.",
+  checkSpam:
+    "Help line after a link was sent: check the spam folder; the link works for a few minutes.",
+  captchaChecking: "Shown while the automatic human check runs. Progressive with an ellipsis.",
+  captchaFailed: "Shown when the human check failed to load; a tap retries. Two short sentences.",
+  continueAsGuest:
+    "Link: keep using the app without an account, cards stay on this device. Keep the arrow.",
+  sendCode: "Button that emails a 6-digit sign-in code. Imperative phrase.",
+  codeSentTo: "Text before the address the code went to (the address follows).",
+  codeLabel: "Label of the field for the 6-digit code.",
+  verifyCode: "Button that signs in with the typed code. Imperative.",
+  verifying: "That button while it checks the code. Progressive with an ellipsis.",
+  resendCode: "Link that emails a new code. Imperative phrase.",
+  codeCheckSpam:
+    "Help line after a code was sent: check the spam folder; the code is valid for 15 minutes. Keep 15.",
+  signInWithPasskey: "Button: sign in with a passkey. The platform's own word for passkey.",
+  passkeyFailed: "Error when the passkey sign-in failed: try again or use email.",
+  suggestHeading:
+    "Heading of the offer, after signing in by email, to save a passkey for faster sign-in next time.",
+  suggestBody:
+    "Text of that offer: a passkey signs in with fingerprint, face or screen lock, no code to wait for.",
+  addPasskey: "Button in that offer that creates a passkey. Imperative.",
+  addingPasskey: "That button while the device's passkey prompt is open. Progressive.",
+  notNow: "Button that declines the offer for now. Short.",
+  passkeyAddFailed:
+    "Error when creating the passkey failed; the learner is signed in anyway and can add one later on the profile page.",
+  password:
+    "Screen-reader label and placeholder of the password field on the sign-in page (shown only where password sign-in is switched on, e.g. test servers). One noun.",
+};
+
+export default {
+  ...signInPageContent,
+  description: describeKeys(
+    "The sign-in page of Lianki (/sign-in): sign in or create an account with an emailed 6-digit code, Google, GitHub or a passkey (fingerprint, face or screen lock); or keep using it without an account. Google, GitHub and Lianki are product names, not translated.",
+    flattenContext(context),
+  ),
+} satisfies DeclarationContent;

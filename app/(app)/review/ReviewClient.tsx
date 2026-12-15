@@ -1,4 +1,5 @@
 "use client";
+import { useSignedIn } from "@/app/components/BoxApiBridge";
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -15,13 +16,16 @@ import {
   gradeKey,
   installGuideHref,
   keyAction,
+  nextCardFrom,
   openPlaceholderTab,
   optionsFrom,
+  PLATFORMS,
   RATINGS,
   returnStep,
   sendTabTo,
   stateAfterOpen,
   type GradeOption,
+  type NextCard,
   type ReturnEvent,
   type ReturnState,
   type Platform,
@@ -30,7 +34,10 @@ import {
 } from "@/lib/review-ui";
 import type { VoiceAccess } from "@/lib/words/voice-access";
 import { handleUtterance } from "@/lib/words/voice-dispatch";
+import { reviewTitle } from "@/lib/review-title";
+import { noteBadgeSeen } from "@/lib/app-badge";
 import { VoiceBadge, useVoiceMode, useVoicePref, voiceOutcomeLabel } from "../words/VoiceMode";
+import { openExternal } from "@/lib/external-link";
 
 /**
  * /review: one due page card at a time, graded inside the site.
@@ -56,7 +63,13 @@ const tutorialStore = createUiStore(
 
 type Phase =
   | { s: "loading" }
-  | { s: "card"; card: ReviewCard; options: GradeOption[] | null }
+  | {
+      s: "card";
+      card: ReviewCard;
+      options: GradeOption[] | null;
+      /** After this card: undefined not known (yet), null nothing else is due. */
+      next?: NextCard | null;
+    }
   | { s: "notCard"; url: string }
   | { s: "done" }
   | { s: "signedOut" }
@@ -78,7 +91,7 @@ const fill = (s: string, vars: Record<string, string | number>) =>
   s.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
 
 export default function ReviewClient({
-  isLoggedIn,
+  isLoggedIn: serverSignedIn,
   initialUrl,
   voice = "off",
 }: {
@@ -87,6 +100,8 @@ export default function ReviewClient({
   /** Who may use voice commands (lib/words/voice-access.ts). */
   voice?: VoiceAccess;
 }) {
+  // On a box, from lianki.com (BoxApiBridge); else the server's answer.
+  const isLoggedIn = useSignedIn(serverSignedIn);
   const t = useIntlayer("review-page");
   const [phase, setPhase] = useState<Phase>(isLoggedIn ? { s: "loading" } : { s: "signedOut" });
   const [counts, setCounts] = useState<{ due: number; total: number } | null>(null);
@@ -109,20 +124,35 @@ export default function ReviewClient({
       .catch(() => {});
   }, []);
 
-  /** Show a card, then fetch its four intervals. */
-  const show = useCallback((card: ReviewCard, options: GradeOption[] | null = null) => {
-    setRet((r) => returnStep(r, "card"));
-    setConfirmDelete(false);
-    setPhase({ s: "card", card, options });
-    if (options) return;
-    getJson(api.options(card.id))
+  /** What a grade would move on to: a plain read, nothing is marked or scheduled. */
+  const refreshNext = useCallback((card: ReviewCard) => {
+    getJson(api.nextAfter(card.url))
       .then((j) =>
         setPhase((p) =>
-          p.s === "card" && p.card.id === card.id ? { ...p, options: optionsFrom(j) } : p,
+          p.s === "card" && p.card.id === card.id ? { ...p, next: nextCardFrom(j) } : p,
         ),
       )
       .catch(() => {});
   }, []);
+
+  /** Show a card, then fetch its four intervals and what comes after it. */
+  const show = useCallback(
+    (card: ReviewCard, options: GradeOption[] | null = null) => {
+      setRet((r) => returnStep(r, "card"));
+      setConfirmDelete(false);
+      setPhase({ s: "card", card, options });
+      refreshNext(card);
+      if (options) return;
+      getJson(api.options(card.id))
+        .then((j) =>
+          setPhase((p) =>
+            p.s === "card" && p.card.id === card.id ? { ...p, options: optionsFrom(j) } : p,
+          ),
+        )
+        .catch(() => {});
+    },
+    [refreshNext],
+  );
 
   const fail = useCallback((e: unknown) => {
     setPhase(e instanceof HttpError && e.status === 401 ? { s: "signedOut" } : { s: "error" });
@@ -187,6 +217,8 @@ export default function ReviewClient({
         setFlash(j.due ? fill(gradedText, { time: j.due }) : null);
         dropUrlParam();
         next = await loadNext(j.nextUrl);
+        // The app-icon badge (docs/app-badge.md): one fewer due, or ask again once none is left.
+        noteBadgeSeen(next ? { due: -1 } : { refresh: true });
       } catch (e) {
         fail(e);
       } finally {
@@ -252,7 +284,7 @@ export default function ReviewClient({
   useEffect(() => {
     if (ret !== "back") return;
     const el = promptRef.current;
-    el?.scrollIntoView({ block: "center", behavior: "smooth" });
+    el?.scrollIntoView({ block: "nearest", behavior: "smooth" });
     el?.focus({ preventScroll: true });
   }, [ret]);
 
@@ -279,7 +311,7 @@ export default function ReviewClient({
       else if (act.kind === "cancel") setConfirmDelete(false);
       else if (act.kind === "open") {
         setRet((r) => returnStep(r, "open"));
-        window.open(phase.card.url, "_blank", "noopener,noreferrer");
+        openExternal(phase.card.url);
       }
     };
     addEventListener("keydown", onKey);
@@ -288,6 +320,12 @@ export default function ReviewClient({
 
   /** Step 6: the user is back from the card's tab — ask, prominently. */
   const back = phase.s === "card" && ret === "back";
+
+  // More cards may have come due while the card's page was being read.
+  const shownCard = phase.s === "card" ? phase.card : null;
+  useEffect(() => {
+    if (back && shownCard) refreshNext(shownCard);
+  }, [back, shownCard, refreshNext]);
 
   const gradeLabel: Record<Rating, string> = {
     1: t.again.value,
@@ -314,51 +352,38 @@ export default function ReviewClient({
     4: "grade-easy",
   };
 
-  return (
-    <main className="max-w-xl mx-auto px-4 py-6 sm:py-8 space-y-5">
-      <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h1 className="font-brush text-4xl">{t.title}</h1>
-        {counts && (
-          <p className="text-sm tabular-nums opacity-70" data-testid="review-counts">
-            {fill(t.counts.value, { due: counts.due, total: counts.total })}
-          </p>
-        )}
-      </header>
-
-      {isLoggedIn && <Tutorial />}
-
-      {flash && (
-        <p
-          role="status"
-          className="rounded-lg border border-black/10 dark:border-white/10 px-4 py-2 text-sm"
-        >
-          {flash}
-        </p>
-      )}
-
-      {phase.s === "loading" && (
-        <p className="py-10 text-center text-lg opacity-70" role="status">
-          {t.loading}
-        </p>
-      )}
-
-      {phase.s === "card" && (
-        <section
-          className="lk-fs-cards rounded-2xl border border-black/10 dark:border-white/10 bg-white/60 dark:bg-gray-900/60 p-5 sm:p-6 space-y-5"
-          data-testid="review-card"
-          aria-busy={busy}
-        >
-          <div className="space-y-1 min-w-0">
+  const renderCard = (
+    card: ReviewCard,
+    options: GradeOption[] | null,
+    next: NextCard | null | undefined,
+  ) => (
+    <>
+      <section
+        className="lk-fs-cards flex flex-1 flex-col gap-4 rounded-2xl border border-black/10 dark:border-white/10 bg-white/60 dark:bg-gray-900/60 p-5 sm:p-6"
+        data-testid="review-card"
+        aria-busy={busy}
+      >
+        {/* What the card is: scrolls inside the card when it is long, so the
+          actions below always stay on screen. */}
+        <div className="flex min-h-16 flex-[1_1_0px] flex-col overflow-y-auto overscroll-contain">
+          <div className="my-auto min-w-0 space-y-2 py-1">
+            {flash && (
+              <p role="status" className="text-sm opacity-80">
+                {flash}
+              </p>
+            )}
             <p className="text-xs font-semibold uppercase tracking-wide opacity-60">{t.upNext}</p>
-            <h2 className="text-xl font-semibold break-words">
-              {phase.card.title ?? phase.card.url}
+            <h2 className="text-2xl sm:text-3xl font-semibold leading-snug break-words">
+              {reviewTitle(card.title, card.url) ?? card.url}
             </h2>
-            <p className="text-sm opacity-60 break-all">{phase.card.url}</p>
+            <p className="text-sm opacity-60 break-all">{card.url}</p>
           </div>
+        </div>
 
+        <div className="shrink-0 space-y-4" data-testid="review-actions">
           <div className="space-y-2">
             <a
-              href={phase.card.url}
+              href={card.url}
               target="_blank"
               rel="noopener noreferrer"
               onClick={() => setRet((r) => returnStep(r, "open"))}
@@ -372,7 +397,9 @@ export default function ReviewClient({
               {t.openCard} <span aria-hidden>↗</span>
             </a>
             {!back && (
-              <p className="text-sm opacity-70">{ret === "idle" ? t.openHint : t.opened}</p>
+              <p className="lk-review-help text-sm opacity-70">
+                {ret === "idle" ? t.openHint : t.opened}
+              </p>
             )}
           </div>
 
@@ -388,45 +415,55 @@ export default function ReviewClient({
             </h3>
           )}
 
-          <div
-            className={`grid grid-cols-4 gap-2 ${back ? "rounded-2xl p-2" : ""}`}
-            style={
-              back
-                ? {
-                    boxShadow: "0 0 0 3px oklch(0.62 0.19 259.8 / 0.55)",
-                    background: "oklch(0.62 0.19 259.8 / 0.08)",
-                  }
-                : undefined
-            }
-            role="group"
-            aria-label={back ? t.returnPrompt.value : t.title.value}
-          >
-            {RATINGS.map((r) => {
-              const due = phase.options?.find((o) => o.rating === r)?.due;
-              return (
-                <button
-                  key={r}
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void grade(r)}
-                  className={`${gradeTone[r]} flex min-h-16 flex-col items-center justify-center rounded-xl border-2 px-1 py-2 font-semibold disabled:opacity-50`}
-                  style={{
-                    borderColor: "var(--grade)",
-                    color: "var(--grade)",
-                    background: "oklch(from var(--grade) l c h / 0.08)",
-                  }}
-                  data-testid={`grade-${r}`}
-                >
-                  <span className="text-base leading-tight">{gradeLabel[r]}</span>
-                  <span className="text-xs tabular-nums opacity-80">
-                    {due ?? "…"}
-                    {modality === "keyboard" && (
-                      <kbd className="ms-1 opacity-70">{gradeKey(r)}</kbd>
-                    )}
-                  </span>
-                </button>
-              );
-            })}
+          <div className="space-y-2">
+            {/* Two pairs, so a row too narrow for all four becomes two by two,
+              never three and one. Each button is as wide as its one-line
+              contents at any width, locale and text size. */}
+            <div
+              className="flex flex-wrap gap-2"
+              role="group"
+              aria-label={back ? t.returnPrompt.value : t.title.value}
+              data-testid="review-grades"
+            >
+              {[RATINGS.slice(0, 2), RATINGS.slice(2)].map((pair) => (
+                <div key={pair[0]} className="flex min-w-fit flex-1 flex-wrap gap-2">
+                  {pair.map((r) => {
+                    const due = options?.find((o) => o.rating === r)?.due;
+                    return (
+                      <button
+                        key={r}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void grade(r)}
+                        className={`${gradeTone[r]} flex min-h-16 flex-1 flex-col items-center justify-center whitespace-nowrap rounded-xl border-2 px-1 py-2 font-semibold disabled:opacity-50`}
+                        style={{
+                          borderColor: "var(--grade)",
+                          color: "var(--grade)",
+                          background: "oklch(from var(--grade) l c h / 0.08)",
+                        }}
+                        data-testid={`grade-${r}`}
+                      >
+                        <span className="text-base leading-tight">{gradeLabel[r]}</span>
+                        <span
+                          className="text-xs tabular-nums opacity-80"
+                          data-testid="grade-interval"
+                        >
+                          {due ?? "…"}
+                        </span>
+                        {modality === "keyboard" && (
+                          <kbd className="fs-10 font-normal leading-tight opacity-60">
+                            {gradeKey(r)}
+                          </kbd>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
+            <p className="lk-review-help text-xs opacity-70" data-testid="review-auto-advance">
+              {t.autoAdvance}
+            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -468,7 +505,69 @@ export default function ReviewClient({
           </div>
 
           {modality === "keyboard" && <p className="text-xs opacity-60">{t.keys}</p>}
-        </section>
+        </div>
+      </section>
+      <p className="flex shrink-0 items-baseline gap-2 px-1 text-sm" data-testid="review-next">
+        <span className="shrink-0 font-semibold opacity-70">{t.nextUp}</span>
+        {next ? (
+          <span
+            className="min-w-0 truncate opacity-70"
+            dir="auto"
+            title={next.url}
+            data-testid="review-next-card"
+          >
+            {reviewTitle(next.title, next.url) ?? next.url}
+          </span>
+        ) : (
+          <span className="min-w-0 truncate opacity-70">{next === null ? t.nextNone : "—"}</span>
+        )}
+      </p>
+    </>
+  );
+
+  // The due card fills the window (owner, 2026-11-05: "full page size so
+  // user don't scroll off it"): the title and the card take exactly the
+  // space under the top bar; the tutorial and the bookmarklet sit below it.
+  // Loading keeps the same box, so the first card lands without a jump, and
+  // each next card replaces the last inside it.
+  const staged = phase.s === "card" || phase.s === "loading";
+
+  const heading = (
+    <header className="flex shrink-0 flex-wrap items-baseline gap-x-3 gap-y-1">
+      <h1 className="font-brush text-4xl">{t.title}</h1>
+      {counts && (
+        <p className="text-sm tabular-nums opacity-70" data-testid="review-counts">
+          {fill(t.counts.value, { due: counts.due, total: counts.total })}
+        </p>
+      )}
+    </header>
+  );
+
+  return (
+    <main className={`max-w-xl mx-auto px-4 space-y-5 ${staged ? "pt-3 pb-6" : "py-6 sm:py-8"}`}>
+      {staged ? (
+        <div className="lk-review-stage flex flex-col gap-3" data-testid="review-stage">
+          {heading}
+          {phase.s === "loading" && (
+            <p className="flex flex-1 items-center justify-center text-lg opacity-70" role="status">
+              {t.loading}
+            </p>
+          )}
+          {phase.s === "card" && renderCard(phase.card, phase.options, phase.next)}
+        </div>
+      ) : (
+        heading
+      )}
+
+      {isLoggedIn && <Tutorial />}
+
+      {flash && !staged && (
+        <p
+          role="status"
+          className="rounded-lg border border-black/10 dark:border-white/10 px-4 py-2 text-sm"
+        >
+          {flash}
+        </p>
       )}
 
       {phase.s === "notCard" && (
@@ -583,7 +682,7 @@ export default function ReviewClient({
 
 /**
  * The owner's 8 steps, side by side: this page (no userscript) and the
- * userscript. iPhone or Android changes step 5; folded per device.
+ * userscript. iPhone, Android or a desktop browser changes step 5; folded per device.
  */
 function Tutorial() {
   const t = useIntlayer("review-page");
@@ -591,8 +690,8 @@ function Tutorial() {
   const collapsed = useUi(tutorialStore, (s) => s.collapsed);
   const picked = useUi(tutorialStore, (s) => s.platform);
   const [detected, setDetected] = useState<Platform>("ios");
-  useEffect(() => setDetected(detectPlatform(navigator.userAgent)), []);
-  const platform: Platform = picked === "ios" || picked === "android" ? picked : detected;
+  useEffect(() => setDetected(detectPlatform(navigator.userAgent, navigator.maxTouchPoints)), []);
+  const platform: Platform = PLATFORMS.find((p) => p === picked) ?? detected;
   const you = t.whoYou;
   const lianki = t.whoLianki;
   const steps = [
@@ -600,7 +699,11 @@ function Tutorial() {
     [lianki, t.flow2Without, null],
     [lianki, t.flow3Without, t.flow3With],
     [you, t.flow4Without, t.flow4With],
-    [you, platform === "android" ? t.flow5WithoutAndroid : t.flow5WithoutIos, t.flow5With],
+    [
+      you,
+      { ios: t.flow5WithoutIos, android: t.flow5WithoutAndroid, web: t.flow5WithoutWeb }[platform],
+      t.flow5With,
+    ],
     [lianki, t.flow6Without, t.flow6With],
     [you, t.flow7, null],
     [lianki, t.flow8Without, t.flow8With],
@@ -619,7 +722,7 @@ function Tutorial() {
             aria-label={t.tutorialTitle.value}
             className="inline-flex rounded-lg border border-black/15 dark:border-white/15 p-0.5 text-sm"
           >
-            {(["ios", "android"] as const).map((p) => (
+            {PLATFORMS.map((p) => (
               <button
                 key={p}
                 type="button"
@@ -628,7 +731,7 @@ function Tutorial() {
                 onClick={() => tutorialStore.setState({ platform: p })}
                 className={`min-h-10 rounded-md px-3 ${platform === p ? "bg-blue-600 text-white" : ""}`}
               >
-                {p === "ios" ? t.iphone : t.android}
+                {{ ios: t.iphone, android: t.android, web: t.web }[p]}
               </button>
             ))}
           </div>
