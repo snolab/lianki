@@ -19,8 +19,10 @@ export function OwnerBoots({
   open = false,
   dev = false,
   etaBar = false,
+  webgpuStt,
   chatFull = false,
   liHub = false,
+  echoReports = false,
   lexicon,
   cloudVoices,
   talkOver = false,
@@ -31,6 +33,8 @@ export function OwnerBoots({
   pttMaxCaptureMs,
   mergeReopenSec,
   playAudio = false,
+  lineReplay = false,
+  messageWidgets = false,
   box = null,
   autoUpdate = false,
   account = null,
@@ -43,7 +47,7 @@ export function OwnerBoots({
   /** Flag `voice.talk-over` + dev: with echo cancellation off, Li's read-aloud does not hold the mic. */
   talkOver?: boolean;
   /** Flag `voice.polish-readback` + dev: his polished voice lines read back in his cloned voice. */
-  polishReadback?: { on: boolean; timeoutMs?: number };
+  polishReadback?: { on: boolean; timeoutMs?: number; personVoices?: string[] };
   /** Flag `voice.fold-others`: fold utterances recognized as another voice into a compact line by default. */
   foldOthers?: boolean;
   /** Flag `voice.speaker-avatars`: each voice in the room gets its own avatar (cluster-avatar.ts). */
@@ -72,12 +76,30 @@ export function OwnerBoots({
   dev?: boolean;
   /** Flag chat.eta-bar: the owner's ETA bar in the chat (lib/eta-ping.ts). */
   etaBar?: boolean;
+  /** Flag stt.webgpu + dev: client-side WebGPU local STT race route. */
+  webgpuStt?:
+    | boolean
+    | {
+        enabled: boolean;
+        modelUrl?: string;
+        cacheMb?: number;
+        idleUnloadMs?: number;
+        ortWasmBase?: string;
+        ortMjsSha256?: string;
+        ortWasmSha256?: string;
+      };
   /** The chat's full screen for every chat user (partner.fullscreen on); off, the owner only. */
   chatFull?: boolean;
   /** Flag `voice.li-hub`: Li's sound hub observes the owner's pages (docs/li-sound-hub.md). */
   liHub?: boolean;
+  /** Flag `voice.echo-reports`: his pages report what they read aloud (docs/echo-suppression.md). */
+  echoReports?: boolean;
   /** Flag `chat.play-audio`: an agent's audio lines play (docs/li-sound-hub.md, "Playing audio"). */
   playAudio?: boolean;
+  /** Flags `chat.line-replay` + `voice.recordings` and `dev`: "Play original audio" in a line's details. */
+  lineReplay?: boolean;
+  /** Flag `chat.message-widgets`: a paired agent's widget blocks render (message-widget.ts). */
+  messageWidgets?: boolean;
 }) {
   return (
     <>
@@ -91,7 +113,9 @@ export function OwnerBoots({
         dev={dev}
         fullScreen={chatFull}
         etaBar={etaBar}
+        webgpuStt={webgpuStt}
         liHub={liHub}
+        echoReports={echoReports}
         lexicon={lexicon}
         cloudVoices={cloudVoices}
         talkOver={talkOver}
@@ -102,6 +126,8 @@ export function OwnerBoots({
         pttMaxCaptureMs={pttMaxCaptureMs}
         mergeReopenSec={mergeReopenSec}
         playAudio={playAudio}
+        lineReplay={lineReplay}
+        messageWidgets={messageWidgets}
         box={box}
         account={account}
         cacheLines={cacheLines}

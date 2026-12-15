@@ -37,6 +37,17 @@ export const PARTNER_SUBPROTOCOL = "lianki-partner";
  */
 export const BOX_CHAT_TICKET_AUD = "lianki-box-chat";
 /**
+ * Li chat from the userscript pill for any signed-in account
+ * (docs/userscript-li-chat.md, M2): a fourth audience. It names the account
+ * (`sub`, the D1 user id, never an email); lianki-push takes it only from the
+ * lianki.com frame (origin https://lianki.com) and binds the socket to that
+ * account's own thread, chat only: never the owner's thread, never eval, never
+ * a pairing. An owner ticket is never one of these, nor the other way round.
+ */
+export const LI_CHAT_TICKET_AUD = "lianki-li-chat";
+/** Page-realm chat: mandatory account/site binding, no privileged authority. */
+export const PAGE_CHAT_TICKET_AUD = "lianki-page-chat";
+/**
  * The userscript asks for a partner ticket with this header (value "1"). A
  * web page cannot send it cross-origin without a CORS preflight, which the
  * route never answers.
@@ -51,6 +62,16 @@ export type SttTicketPayload = {
   /** A box chat ticket only: the box's exact origin and its client id. */
   org?: string;
   cid?: string;
+  /** A Li chat ticket only (LI_CHAT_TICKET_AUD): the account id it opens the thread of. */
+  sub?: string;
+  /** Only PAGE_CHAT_TICKET_AUD: the verified account holds dev, not a client claim. */
+  own?: true;
+  /**
+   * A pill ticket bound to one site (lib/li-thread.ts, flag ext.pill-chat-per-origin):
+   * the host page's origin and that site's thread hash under the account. Both or neither.
+   */
+  ho?: string;
+  th?: string;
 };
 
 const ED = { name: "Ed25519" } as const;
@@ -99,8 +120,17 @@ export async function signSttTicket(
     /** A box chat ticket's origin and client (BOX_CHAT_TICKET_AUD). */
     org?: string;
     cid?: string;
+    /** A Li chat ticket's account id (LI_CHAT_TICKET_AUD): checked, never an email. */
+    sub?: string;
+    /** Only the page-chat issuer sets this after checking the account. */
+    own?: true;
+    /** A site-bound pill ticket (lib/li-thread.ts): the host origin and the site's thread hash. */
+    ho?: string;
+    th?: string;
   } = {},
 ): Promise<{ ticket: string; exp: number }> {
+  if (o.sub !== undefined && !isTicketSub(o.sub)) throw new Error("ticket: bad sub");
+  if (!o.ho !== !o.th) throw new Error("ticket: ho and th go together");
   const iat = Math.floor((o.now ?? Date.now()) / 1000);
   const exp = iat + (o.ttlS ?? STT_TICKET_TTL_S);
   const payload: SttTicketPayload = {
@@ -110,6 +140,9 @@ export async function signSttTicket(
     exp,
     ...(o.org ? { org: o.org } : {}),
     ...(o.cid ? { cid: o.cid } : {}),
+    ...(o.sub ? { sub: o.sub } : {}),
+    ...(o.own === true ? { own: true as const } : {}),
+    ...(o.ho && o.th ? { ho: o.ho, th: o.th } : {}),
   };
   const body = b64url(new TextEncoder().encode(JSON.stringify(payload)));
   const sig = new Uint8Array(await crypto.subtle.sign(ED, key, new TextEncoder().encode(body)));
@@ -134,7 +167,8 @@ export async function verifySttTicket(
   const t = Math.floor(now / 1000);
   for (const [j, e] of seen) if (e + STT_TICKET_SKEW_S < t) seen.delete(j);
   const parts = ticket.split(".");
-  if (parts.length !== 2 || ticket.length > 512) return { ok: false, error: "malformed" };
+  if (parts.length !== 2 || ticket.length > (aud === PAGE_CHAT_TICKET_AUD ? 768 : 512))
+    return { ok: false, error: "malformed" };
   let sig: Uint8Array;
   let p: SttTicketPayload;
   try {
@@ -200,6 +234,10 @@ export type SttTicketV2Payload = {
 
 /** An account id as it may travel in a ticket: what D1 `user.id` holds, nothing longer. */
 const SUB_RE = /^[A-Za-z0-9_-]{1,64}$/;
+/** Is this an account id a ticket may carry (`sub`)? */
+export function isTicketSub(v: unknown): v is string {
+  return typeof v === "string" && SUB_RE.test(v);
+}
 
 const validLimits = (l: unknown): l is SttLimits => {
   const o = l as Partial<SttLimits> | null;

@@ -8,11 +8,13 @@
 // @grant       GM_xmlhttpRequest
 // @grant       GM_setValue
 // @grant       GM_getValue
+// @grant       GM_addValueChangeListener
+// @grant       GM_removeValueChangeListener
 // @grant       GM_deleteValue
 // @grant       GM_info
 // @grant       unsafeWindow
 // @grant       GM_registerMenuCommand
-// @version     2.24.34
+// @version     2.24.91
 // @author      lianki.com
 // @description LiCards by Lianki: turn any web page into a spaced-repetition card and review it right on the page (Alt+F). Offline-first with IndexedDB sync. Press , or . (or media keys) to control video speed with difficulty markers.
 // @description:zh    链卡（Lianki）：把任意网页变成间隔重复卡片，直接在网页上复习（Alt+F）。离线优先，IndexedDB 同步。按 , 或 .（或媒体键）调节视频速度，并标记难度。
@@ -49,12 +51,27 @@ import {
   sanitizeWatchStats,
   COV_BUCKET_S,
 } from "@lianki/core/watchStats";
+import {
+  describeFocus,
+  makeFocus,
+  parseFocus,
+  serializeFocus,
+  focusMatches,
+  FOCUS_INBOX_KEY,
+  parseFocusInbox,
+} from "@lianki/core/reviewFocus";
 import { heatmapBuckets, rateColor, videoDifficulty } from "@lianki/core/difficulty";
 import { dueWindow, isProvablyDeleted } from "@lianki/core/duePrune";
 import { activeTitleRules, cleanTitle } from "@lianki/core/titleClean";
 import { startGdocStream } from "./gdoc-stream";
+import { USERSCRIPT_CONTROL_ATTRIBUTE, publishUserscriptVersion } from "../lib/userscript-install";
+import { startPortableLi } from "./portable-li";
+import { pageChatHttpClient } from "./page-chat-http-client";
+import { pageChatFetch } from "./page-chat-fetch";
+import { portableUiBundled } from "./portable-ui-loader";
+import portableWindow, { portableChatStrings } from "./portable-window";
 import { mirrorPartnerSwitch, startPartner } from "./partner";
-import { mirrorPillChatFlag, pillChat } from "./pill-chat";
+import { pillChat, watchPillChatFlag } from "./pill-chat";
 import { fillUs, friendlyError, userscriptStrings } from "./userscript-strings";
 
 /** The userscript's own strings in the browser's language (userscript-strings.ts). */
@@ -67,6 +84,19 @@ import {
 } from "../lib/review-filters";
 
 declare const GM_xmlhttpRequest: Function;
+declare const GM_addValueChangeListener:
+  | undefined
+  | ((key: string, fn: (...args: unknown[]) => void) => number);
+declare const GM_removeValueChangeListener: undefined | ((id: number) => void);
+const portableWatch = (key: string, changed: () => void) => {
+  if (
+    typeof GM_addValueChangeListener !== "function" ||
+    typeof GM_removeValueChangeListener !== "function"
+  )
+    return () => {};
+  const id = GM_addValueChangeListener(key, changed);
+  return () => GM_removeValueChangeListener?.(id);
+};
 declare const GM_setValue: (key: string, value: any) => void;
 declare const GM_getValue: (key: string, defaultValue?: any) => any;
 declare const GM_deleteValue: (key: string) => void;
@@ -601,20 +631,46 @@ class GMCardStorage {
    * Both must match the server, or the next card would change depending on
    * whether you happened to be online.
    */
-  getDueCards(limit = 10, preferOrigin = null, order = "newest") {
+  /**
+   * Due cards, best first.
+   *
+   * `focus` is the per-device review filter (see @lianki/core/reviewFocus).
+   * Applying it needs the card's TITLE, which the index does not carry — it
+   * holds only url/due/hash/del — so matching reads card records. That is why
+   * the read moved inside the walk: it stops as soon as `limit` cards match,
+   * instead of slicing first and reading a fixed window that a filter might
+   * empty out.
+   */
+  getDueCards(limit = 10, preferOrigin = null, order = "newest", focus = null) {
     const now = new Date();
     const onOrigin = (e) => (preferOrigin !== null && originOf(e.url) === preferOrigin ? 1 : 0);
     // `!e.del` skips tombstones: a deleted card must not come back as due.
     const dir = order === "newest" ? -1 : 1;
-    return this._index()
+    const candidates = this._index()
       .filter((e) => !e.del && new Date(e.due) <= now)
-      .sort((a, b) => onOrigin(b) - onOrigin(a) || dir * (new Date(a.due) - new Date(b.due)))
-      .slice(0, limit)
-      .map((e) => {
-        const raw = GM_getValue(CARD_PREFIX + e.hash, "");
-        return raw ? { url: e.url, ...JSON.parse(raw) } : null;
-      })
-      .filter(Boolean);
+      .sort((a, b) => onOrigin(b) - onOrigin(a) || dir * (new Date(a.due) - new Date(b.due)));
+
+    const out = [];
+    for (const e of candidates) {
+      if (out.length >= limit) break;
+      const raw = GM_getValue(CARD_PREFIX + e.hash, "");
+      if (!raw) continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+      const card = { url: e.url, ...parsed };
+      // A focused url matches on url or title, exactly as the server's
+      // ?include= does — the two must agree or the cloud hands you a card the
+      // local deck just filtered out.
+      if (focus && !focusMatches(focus, { url: e.url, title: card.note?.title ?? card.title })) {
+        continue;
+      }
+      out.push(card);
+    }
+    return out;
   }
 }
 
@@ -672,6 +728,49 @@ class GMQueueStorage {
  * still be handed the same card back, because syncToSiteDB rebuilds that mirror
  * from here.
  */
+// ── Review focus ───────────────────────────────────────────────────────────
+// "Only piano cards, on this device, for now." Per-device on purpose: the
+// preferences table syncs everywhere, and a mood is the opposite of that.
+// GM storage is the one source of truth. lianki.com gets a read-only copy and
+// changes it only through an explicit inbox message (@lianki/core/reviewFocus).
+const FOCUS_GM_KEY = "lk:focus";
+
+function readFocus() {
+  try {
+    return parseFocus(GM_getValue(FOCUS_GM_KEY, ""));
+  } catch {
+    return null;
+  }
+}
+
+/** Userscript storage only: the panel runs on other people's sites. */
+function writeFocus(focus) {
+  try {
+    if (focus) GM_setValue(FOCUS_GM_KEY, serializeFocus(focus));
+    else GM_deleteValue(FOCUS_GM_KEY);
+  } catch (e) {
+    console.error("[Lianki] could not store the review focus:", e);
+  }
+}
+
+/**
+ * On lianki.com: apply the site's message, if it left one, then publish the
+ * current focus as the site's read-only copy. A missing message changes
+ * nothing, so an empty or stale copy can never clear a focus.
+ */
+function drainFocusInbox() {
+  try {
+    const msg = parseFocusInbox(localStorage.getItem(FOCUS_INBOX_KEY));
+    localStorage.removeItem(FOCUS_INBOX_KEY);
+    if (msg) writeFocus(msg.focus);
+    const now = readFocus();
+    if (now) localStorage.setItem(FOCUS_GM_KEY, serializeFocus(now));
+    else localStorage.removeItem(FOCUS_GM_KEY);
+  } catch {
+    // Blocked site data: GM storage is unchanged, which is what matters.
+  }
+}
+
 function drainPurgeQueue(cs) {
   let req;
   try {
@@ -707,6 +806,10 @@ function drainPurgeQueue(cs) {
 async function syncToSiteDB() {
   const cs = new GMCardStorage();
   drainPurgeQueue(cs);
+  // Same hand-off, other direction of intent: lianki.com cannot write GM
+  // storage, so a focus set in the site's "this browser only" section arrives
+  // through localStorage and is adopted here.
+  drainFocusInbox();
   // Retention sweep. A tombstone older than the window can no longer be
   // outvoting anything useful; keeping it forever would grow GM storage without
   // bound against the 2000-card cap.
@@ -892,6 +995,11 @@ class LocalFSRS {
 function main() {
   // Set global marker so web UI knows userscript is installed
   window.LIANKI_USERSCRIPT_INSTALLED = true;
+  const clearPresence = publishUserscriptVersion(
+    document.documentElement,
+    location.origin,
+    GM_info?.script?.version,
+  );
 
   // ── Origin ─────────────────────────────────────────────────────────────────
   // Auto-detected from @downloadURL.
@@ -969,19 +1077,33 @@ function main() {
   ) {
     // This browser's debug-mode switch is the partner's opt-in on other sites.
     mirrorPartnerSwitch(localStorage, GM_setValue);
-    // Li chat from the pill (docs/userscript-li-chat.md): this account's flag, kept for other sites.
-    void mirrorPillChatFlag({
+    // Li chat from the pill (docs/userscript-li-chat.md): this account's flag, kept for
+    // other sites; read again when the tab is back in view or /dev/flags changes it.
+    const unwatchPillChat = watchPillChatFlag({
       origin: ORIGIN,
       gmFetch,
       getValue: GM_getValue,
       setValue: GM_setValue,
-    }).catch(() => {});
+    });
     // This device's review filters, read on other sites (lib/review-filters.ts).
     const mirrorFilters = () => mirrorReviewFilters(localStorage, GM_setValue);
     mirrorFilters();
     window.addEventListener(REVIEW_FILTERS_EVENT, mirrorFilters);
     setTimeout(() => syncToSiteDB(), 500);
-    return () => {};
+    const portable = startPortableLi({
+      gm: { getValue: GM_getValue, setValue: GM_setValue },
+      doc: document,
+      win: window,
+      origin: ORIGIN,
+      hostOrigin: location.origin,
+      top: window.self === window.top,
+      call: pageChatHttpClient(ORIGIN, location.origin, GM_xmlhttpRequest as never),
+      watch: portableWatch,
+    });
+    return () => {
+      unwatchPillChat();
+      portable.destroy();
+    };
   }
 
   const ac = new AbortController();
@@ -1077,7 +1199,22 @@ function main() {
   // Li chat from the pill (docs/userscript-li-chat.md): flag-gated, asks per site first.
   const liChat = pillChat({
     origin: ORIGIN,
+    chatRequest: GM_xmlhttpRequest as never,
+    // 随身Li's chat window where the lianki.com frame is refused: the main site's
+    // DebugChat bundled into this script (no fetch, no eval), run only when it opens.
+    portableUi: portableUiBundled({
+      factory: portableWindow,
+      chatStrings: portableChatStrings,
+      site: location.origin,
+      getValue: GM_getValue,
+      setValue: GM_setValue,
+      deleteValue: GM_deleteValue,
+      report: (what, detail) => console.debug(`[Lianki] ${what}: ${detail}`),
+    }),
+    watch: portableWatch,
+    signal,
     gmFetch,
+    pageFetch: pageChatFetch(ORIGIN, location.origin, GM_xmlhttpRequest as never),
     getValue: GM_getValue,
     setValue: GM_setValue,
     info: GM_info,
@@ -1304,6 +1441,12 @@ function main() {
       }),
     );
 
+  /** `&include=` for the server, so a cloud-picked card honours the focus. */
+  const buildFocusParam = () => {
+    const focus = readFocus();
+    return focus ? `&include=${encodeURIComponent(focus.query)}` : "";
+  };
+
   // Build the excludeDomains query param used to filter the next card.
   //
   // The server matches these as plain substrings of the card URL, so `domain`
@@ -1335,7 +1478,10 @@ function main() {
     });
   const getOptions = (id) => api(`/api/fsrs/options?id=${encodeURIComponent(id)}`);
   const submitReview = (id, rating) =>
-    api(`/api/fsrs/review/${rating}/?id=${encodeURIComponent(id)}${buildExcludeDomainsParam()}`);
+    api(
+      `/api/fsrs/review/${rating}/?id=${encodeURIComponent(id)}` +
+        `${buildExcludeDomainsParam()}${buildFocusParam()}`,
+    );
   /** Explicit restore: the only write allowed to revive a deleted url. */
   const restoreNote = (url, title) =>
     api("/api/fsrs/add", {
@@ -1354,7 +1500,9 @@ function main() {
     );
   const getNextUrl = () => {
     const excludeUrl = `&excludeUrl=${encodeURIComponent(normalizeUrl(location.href))}`;
-    return api(`/api/fsrs/next-url?${buildExcludeDomainsParam().slice(1)}${excludeUrl}`);
+    return api(
+      `/api/fsrs/next-url?${buildExcludeDomainsParam().slice(1)}${excludeUrl}${buildFocusParam()}`,
+    );
   };
 
   // ── Helpers ────────────────────────────────────────────────────────────────
@@ -1382,6 +1530,7 @@ function main() {
 
   // ── UI: combined FAB + speed controls ─────────────────────────────────────
   function createUI() {
+    const uiRoot = document.body ?? document.documentElement;
     const container = document.createElement("div");
     Object.assign(container.style, {
       position: "fixed",
@@ -1430,6 +1579,8 @@ function main() {
 
     const slowerBtn = makeBtn("⏪", US.slower, () => pardon(-3, 0.7));
     const liankiBtn = makeBtn("🔖", US.liCards, () => (dialog ? closeDialog() : openDialog()));
+    // A stable marker for /troubleshooting: the icon changes (🔖, 📗, a rating), this does not.
+    liankiBtn.setAttribute(USERSCRIPT_CONTROL_ATTRIBUTE, "card");
     const fasterBtn = makeBtn("⏩", US.faster, () => pardon(0, 1.2));
 
     // Add separators between buttons
@@ -1567,7 +1718,7 @@ function main() {
 
     // Watch for video elements being added/removed
     videoObserver = new MutationObserver(updateVideoButtonVisibility);
-    videoObserver.observe(document.body, {
+    videoObserver.observe(uiRoot, {
       childList: true,
       subtree: true,
     });
@@ -1718,7 +1869,7 @@ function main() {
       document.addEventListener("mouseup", onUp);
     });
 
-    document.body.appendChild(container);
+    uiRoot.appendChild(container);
     // Load saved position after mount so getBoundingClientRect gives real width
     try {
       const saved = JSON.parse(GM_getValue("lianki_pos", "null"));
@@ -1865,8 +2016,21 @@ function main() {
     const badge = document.createElement("span");
     const { icon, title } = storeBadge(cardStore);
     const due = offlineReady ? dueCountFromIndex(cardStorage._index(), new Date()) : null;
-    badge.textContent = due === null ? icon : `${icon} ${fillUs(US.due, { n: due })}`;
-    badge.title = due === null ? title : `${title} · ${fillUs(US.due, { n: due })}`;
+    const activeFocus = readFocus();
+    const focusText = activeFocus ? ` · 🎯 ${activeFocus.query}` : "";
+    badge.textContent = (due === null ? icon : `${icon} ${fillUs(US.due, { n: due })}`) + focusText;
+    badge.title =
+      (due === null ? title : `${title} · ${fillUs(US.due, { n: due })}`) +
+      (activeFocus
+        ? ` · ${fillUs(US.focusActive, {
+            focus: describeFocus(activeFocus, Date.now(), {
+              off: "",
+              untilCleared: US.focusUntilCleared,
+              minsLeft: US.focusMinsLeft,
+              hoursLeft: US.focusHoursLeft,
+            }),
+          })}`
+        : "");
     Object.assign(badge.style, {
       marginLeft: "8px",
       fontSize: "12px",
@@ -1996,7 +2160,8 @@ function main() {
         Object.assign(small.style, { color: "rgba(255,255,255,0.9)", fontSize: "11px" });
         small.textContent = o.due;
         b.appendChild(small);
-        b.addEventListener("click", () => doReview(Number(o.rating)));
+        b.setAttribute(CHOICE_ATTR, String(o.rating));
+        b.addEventListener("click", () => rate(Number(o.rating)));
         btnRow.appendChild(b);
       }
       dialog.appendChild(btnRow);
@@ -2004,7 +2169,8 @@ function main() {
       const deleteBtn = document.createElement("button");
       deleteBtn.setAttribute("style", btn("#7a2a2a"));
       deleteBtn.textContent = US.delete;
-      deleteBtn.addEventListener("click", doDelete);
+      deleteBtn.setAttribute(CHOICE_ATTR, "delete");
+      deleteBtn.addEventListener("click", () => chooseDelete());
       dialog.appendChild(deleteBtn);
 
       const hints = document.createElement("div");
@@ -2079,7 +2245,11 @@ function main() {
       const restoreBtn = document.createElement("button");
       restoreBtn.textContent = US.restore;
       restoreBtn.setAttribute("style", btn("#2d6a4f"));
-      restoreBtn.addEventListener("click", doRestore);
+      restoreBtn.setAttribute(CHOICE_ATTR, "restore");
+      restoreBtn.addEventListener("click", () => {
+        flashChoice("restore");
+        void doRestore();
+      });
       dialog.appendChild(restoreBtn);
 
       const hint = document.createElement("div");
@@ -2265,7 +2435,7 @@ function main() {
       // Find next card from local cache before server call
       if (offlineReady) {
         try {
-          const dueCards = cardStorage.getDueCards(2, location.origin, reviewOrder());
+          const dueCards = cardStorage.getDueCards(2, location.origin, reviewOrder(), readFocus());
           const nextCard = dueCards.find((c) => c.url !== url);
           prefetchedNextUrl = nextCard?.url ?? null;
           if (prefetchedNextUrl) prefetchNextPage(prefetchedNextUrl);
@@ -2428,24 +2598,132 @@ function main() {
   }
 
   // ── Keyboard ───────────────────────────────────────────────────────────────
+  /**
+   * Set or clear the review focus from the dialog.
+   *
+   * An inline input rather than `prompt()`: the dialog already owns the
+   * keyboard here (see the frame relay), and a native prompt is blocked
+   * outright in some embedded contexts.
+   */
+  function promptForFocus() {
+    if (!dialog || dialog.querySelector("[data-lk-focus-input]")) return;
+    const current = readFocus();
+
+    const row = document.createElement("div");
+    Object.assign(row.style, { display: "flex", gap: "6px", margin: "8px 0" });
+
+    const input = document.createElement("input");
+    input.setAttribute("data-lk-focus-input", "1");
+    input.placeholder = US.focusPlaceholder;
+    input.value = current?.query ?? "";
+    Object.assign(input.style, {
+      flex: "1",
+      padding: "6px 8px",
+      fontSize: "13px",
+      borderRadius: "6px",
+      border: "1px solid var(--lk-muted)",
+      background: "rgba(0,0,0,0.25)",
+      color: "inherit",
+    });
+
+    const apply = () => {
+      const next = makeFocus(input.value);
+      writeFocus(next);
+      row.remove();
+      // Re-render so the chip and the due count reflect the new filter.
+      renderDialog();
+    };
+
+    input.addEventListener("keydown", (e) => {
+      // Stop the dialog's own handler from treating these as ratings.
+      e.stopPropagation();
+      if (e.key === "Enter") apply();
+      if (e.key === "Escape") row.remove();
+    });
+
+    const ok = document.createElement("button");
+    ok.textContent = US.focusApply;
+    ok.setAttribute("style", btn("#2a5f8f"));
+    ok.addEventListener("click", apply);
+
+    row.appendChild(input);
+    row.appendChild(ok);
+    // Below the header, above the ratings, so it reads as a filter on them.
+    dialog.insertBefore(row, dialog.children[1] ?? null);
+    input.focus();
+    input.select();
+  }
+
+  const CHOICE_ATTR = "data-lk-choice";
+
+  /**
+   * Flash the button a choice came from, then hold it looking chosen.
+   *
+   * Rating by keyboard gave no visual feedback at all: the same keypress that
+   * submitted a review left the four buttons identical, so there was no way to
+   * tell which rating landed — or whether the key had registered.
+   *
+   * It settles into a held "selected" look rather than reverting, because the
+   * dialog is waiting on the server at that point and "which one did I press?"
+   * is exactly the question to answer while it waits.
+   */
+  function flashChoice(choice) {
+    if (!dialog) return;
+    const el = dialog.querySelector(`[${CHOICE_ATTR}="${choice}"]`);
+    if (!el) return;
+    el.setAttribute("aria-pressed", "true");
+    Object.assign(el.style, {
+      transition: "transform 90ms ease, box-shadow 140ms ease, filter 140ms ease",
+      boxShadow: "0 0 0 3px rgba(255,255,255,0.9)",
+      filter: "brightness(1.45)",
+      transform: "scale(0.95)",
+    });
+    setTimeout(() => {
+      // isConnected: the dialog may already have advanced to the next card.
+      if (!el.isConnected) return;
+      Object.assign(el.style, { transform: "scale(1)", filter: "brightness(1.15)" });
+    }, 140);
+  }
+
+  /**
+   * Every rating goes through here — keyboard (including keys relayed out of a
+   * sandboxed frame), dialog clicks, anything added later. `doReview` itself
+   * cannot carry the flash: it is reassigned to `doReviewOffline` once offline
+   * storage is ready, so a flash inside either copy would miss the other path.
+   */
+  function rate(rating) {
+    flashChoice(rating);
+    return doReview(rating);
+  }
+
+  function chooseDelete() {
+    flashChoice("delete");
+    return doDelete();
+  }
+
   const KEYS = {
     // Same directions as the pill swipe: ← Again, ↓ Hard, → Easy; ↑ is Good.
-    Digit1: () => doReview(1),
-    KeyA: () => doReview(1),
-    KeyH: () => doReview(1),
-    Digit2: () => doReview(2),
-    KeyS: () => doReview(2),
-    KeyJ: () => doReview(2),
-    Digit3: () => doReview(3),
-    KeyW: () => doReview(3),
-    KeyK: () => doReview(3),
-    Digit4: () => doReview(4),
-    KeyD: () => doReview(4),
-    KeyL: () => doReview(4),
-    KeyR: () => (state.phase === "deleted" ? doRestore() : undefined),
-    Digit5: () => doDelete(),
-    KeyT: () => doDelete(),
-    KeyM: () => doDelete(),
+    Digit1: () => rate(1),
+    KeyA: () => rate(1),
+    KeyH: () => rate(1),
+    Digit2: () => rate(2),
+    KeyS: () => rate(2),
+    KeyJ: () => rate(2),
+    Digit3: () => rate(3),
+    KeyW: () => rate(3),
+    KeyK: () => rate(3),
+    Digit4: () => rate(4),
+    KeyD: () => rate(4),
+    KeyL: () => rate(4),
+    KeyF: () => promptForFocus(),
+    KeyR: () => {
+      if (state.phase !== "deleted") return undefined;
+      flashChoice("restore");
+      return doRestore();
+    },
+    Digit5: () => chooseDelete(),
+    KeyT: () => chooseDelete(),
+    KeyM: () => chooseDelete(),
     Escape: () => closeDialog(),
   };
 
@@ -2465,9 +2743,33 @@ function main() {
     return KEYS[k.code] ?? null;
   }
 
+  /**
+   * The text field a key is typed into, if any. The panel lives in a shadow
+   * root, so at the document `e.target` is only its host: the real element is
+   * the first entry of the composed path.
+   */
+  function typingField(e) {
+    const el = (e.composedPath?.()[0] ?? e.target) || null;
+    if (!el || el.nodeType !== 1) return null;
+    const tag = el.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable
+      ? el
+      : null;
+  }
+
   document.addEventListener(
     "keydown",
     (e) => {
+      // Typing belongs to the field. This listener captures, so it runs before
+      // the field's own: without this, an "a" typed into the focus box (or the
+      // notes) rated the card. Alt+F still toggles the panel; Escape still
+      // closes it, except in the focus box, which uses Escape to cancel itself.
+      const field = typingField(e);
+      if (field) {
+        const toggle = e.altKey && e.code === "KeyF";
+        const close = e.code === "Escape" && !field.hasAttribute("data-lk-focus-input");
+        if (!toggle && !close) return;
+      }
       const action = keyAction(e);
       if (!action) return;
       e.preventDefault();
@@ -2947,6 +3249,14 @@ function main() {
   // Set once the server proves it has no /api/fsrs/watch route; stops a 30 s
   // retry loop against a deployment that predates the feature.
   let watchSyncUnavailable = false;
+  // Set on a 401/403: signed out (or the token lost its scope). Each retry is a
+  // request the Worker has to authenticate and refuse, and a signed-out tab
+  // repeated it every 30 s forever. Stand down until the next page load — there
+  // is no in-page sign-in signal to listen for. Nothing is dropped: the time is
+  // already persisted as dirty, and the next page load drains it once the user
+  // has signed in (a single transient 401 costs one page load of delay, no data).
+  let watchSyncSignedOut = false;
+  const isWatchAuthRefusal = (err) => err?.status === 401 || err?.status === 403;
   let watchAcc = null;
   let watchSavedAt = 0;
 
@@ -2989,7 +3299,7 @@ function main() {
   }
 
   async function flushWatch(acc = watchAcc) {
-    if (watchSyncUnavailable || !acc?.dirty) return;
+    if (watchSyncUnavailable || watchSyncSignedOut || !acc?.dirty) return;
     persistWatch(acc, true);
     if (acc.wall < WATCH_MIN_SYNC_S) return; // too incidental to be worth a row
     const stats = watchSnapshot(acc);
@@ -3017,14 +3327,15 @@ function main() {
         );
         return;
       }
-      // Stay dirty; the 30 s loop and the next page load both retry.
+      if (isWatchAuthRefusal(err)) watchSyncSignedOut = true;
+      // Stay dirty; the 30 s loop (unless signed out) and the next page load retry.
       logFail("watch", `watch-time sync for ${acc.url}`, err);
     }
   }
 
   /** Retry URLs whose tab closed before they synced. A few per tick, oldest first. */
   async function flushPendingWatch(max = 3) {
-    if (watchSyncUnavailable) return;
+    if (watchSyncUnavailable || watchSyncSignedOut) return;
     for (const url of watchDirtyList()
       .filter((u) => u !== watchAcc?.url)
       .slice(0, max)) {
@@ -3041,8 +3352,9 @@ function main() {
         });
         saveLocalWatch(url, stats, false);
         watchDirtyDrop(url);
-      } catch {
-        return; // offline — leave the rest queued
+      } catch (err) {
+        if (isWatchAuthRefusal(err)) watchSyncSignedOut = true;
+        return; // offline or signed out — leave the rest queued
       }
     }
   }
@@ -3428,6 +3740,7 @@ function main() {
 
   // Detect and track all video/audio elements
   function observeVideos() {
+    if (signal.aborted) return;
     const tracked = new WeakSet();
 
     const trackVideo = (v) => {
@@ -3445,7 +3758,8 @@ function main() {
     const observer = new MutationObserver(() => {
       $$("video,audio").forEach(trackVideo);
     });
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.body ?? document.documentElement, { childList: true, subtree: true });
+    signal.addEventListener("abort", () => observer.disconnect(), { once: true });
   }
 
   observeVideos();
@@ -3699,7 +4013,12 @@ function main() {
           // Must set prefetchedNextUrl BEFORE afterReview(), because the server
           // hasn't received this review yet and would return the same card.
           try {
-            const dueCards = cardStorage.getDueCards(2, location.origin, reviewOrder());
+            const dueCards = cardStorage.getDueCards(
+              2,
+              location.origin,
+              reviewOrder(),
+              readFocus(),
+            );
             const normalizedCurrent = normalizeUrl(location.href);
             const nextCard = dueCards.find((c) => c.url !== url && c.url !== normalizedCurrent);
             prefetchedNextUrl = nextCard?.url ?? null;
@@ -3992,7 +4311,7 @@ function main() {
     if (!offlineReady) return;
 
     try {
-      const dueCards = cardStorage.getDueCards(2, location.origin, reviewOrder());
+      const dueCards = cardStorage.getDueCards(2, location.origin, reviewOrder(), readFocus());
       const normalizedCurrent = normalizeUrl(location.href);
       const nextCard = dueCards.find((c) => c.url !== normalizedCurrent);
       if (nextCard) {
@@ -4016,26 +4335,30 @@ function main() {
     startGdocStream({ origin: ORIGIN, gmFetch, getValue: GM_getValue, setValue: GM_setValue });
   }
 
-  startPartner({
-    origin: ORIGIN,
-    src: typeof __LK_PARTNER_SRC__ === "string" ? __LK_PARTNER_SRC__ : `${ORIGIN}/partner-embed.js`,
-    gmFetch,
-    getValue: GM_getValue,
-    setValue: GM_setValue,
-    deleteValue: GM_deleteValue,
-    info: GM_info,
-    report: (what, detail) =>
-      what === "partner-mode" && detail.startsWith("isolated")
-        ? console.debug(`[Lianki] ${what}: ${detail}`)
-        : console.error(`[Lianki] ${what}: ${detail}`),
-  })
-    .then((stop) => {
-      if (signal.aborted) stop();
-      else stopPartner = stop;
+  if (!liChat.ownsPortable())
+    startPartner({
+      origin: ORIGIN,
+      src:
+        typeof __LK_PARTNER_SRC__ === "string" ? __LK_PARTNER_SRC__ : `${ORIGIN}/partner-embed.js`,
+      gmFetch,
+      getValue: GM_getValue,
+      setValue: GM_setValue,
+      deleteValue: GM_deleteValue,
+      info: GM_info,
+      report: (what, detail) =>
+        what === "partner-mode" && detail.startsWith("isolated")
+          ? console.debug(`[Lianki] ${what}: ${detail}`)
+          : console.error(`[Lianki] ${what}: ${detail}`),
     })
-    .catch((err) => console.error("[Lianki] partner failed:", err));
+      .then((stop) => {
+        if (signal.aborted) stop();
+        else stopPartner = stop;
+      })
+      .catch((err) => console.error("[Lianki] partner failed:", err));
 
   return () => {
+    clearPresence();
+    window.LIANKI_USERSCRIPT_INSTALLED = false;
     stopPartner();
     liChat.close();
     ac.abort();

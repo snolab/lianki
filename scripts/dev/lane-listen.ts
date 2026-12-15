@@ -14,13 +14,20 @@
  *   lianki-dev lane-listen --as claude --cwd … --everyone --system --skip-owner
  *
  * --everyone (tier ①, docs/lane-listen.md "Six tiers"): agents' lines are handed over
- * too, marked 【agent · coco】 (FYI, never answered), never the lane's own; the hub
+ * too, marked 【agent · coco】 (may respond or stay silent), never the lane's own; the hub
  * shows it as hearing all messages. --system (tier ⓪, implies --everyone): the system
  * lines as well (lane events, state-tree hub lines, alerts), marked 【系统】; the hub
  * shows "all messages + system notices". --skip-owner: not
  * his lines (小克 has its own feed of them). --answer-unnamed (lanes.agents
  * answerUnnamed: coco, 杰咪): his lines that name nobody may be answered briefly,
- * when the lane has something to say; the hand-off notes say so.
+ * when the lane has something to say; the hand-off notes say so (not in digest mode).
+ *
+ * Digest mode (on by default; --no-digest or LIANKI_LISTEN_DIGEST=0 turns it off;
+ * docs/lane-listen.md "Digest mode"): his consecutive lines are buffered and flushed
+ * after a pause (--digest-pause, 8 s), at a max window (--digest-max, 60 s), at once
+ * on a typed line or one ending in a final word, as ONE digest (polished text + the
+ * original ids): to the chat lane always, to this lane only when it names it. His
+ * unnamed lines never reach another lane. A typed "@name …" still goes at once.
  *
  * The token: LIANKI_TOKEN, else ~/.config/lianki/lanes/<lane>.token (0600),
  * made by the owner (lianki.com/my/preferences → API tokens; name = the lane,
@@ -33,21 +40,51 @@
 import { join } from "node:path";
 import { type RouteLane, isRouteLane } from "../../lib/lane-route";
 import { setLaneTable } from "../../packages/debug-chat/src/voices";
-import { setPhoneticMaxNear } from "../../packages/debug-chat/src/lane-phonetic";
+import {
+  setPhoneticMaxNear,
+  setPhoneticOwnSyllables,
+} from "../../packages/debug-chat/src/lane-phonetic";
 import {
   listenerTakes,
   routeKey,
   laneToken,
   lineOf,
+  makeAcker,
   makeDeliverer,
+  makeSeqCursor,
+  readCursor,
+  receiptAfter,
   reconnectWait,
+  catchUpTrigger,
+  liftReceipt,
+  makeRecovery,
+  recoveredPage,
+  type RecoveredPage,
+  recoverMaxMs,
+  writeCursor,
+  makeCursorCheckpoint,
+  makeLineAdmission,
   tokenNeeded,
   voiceAllowed,
   type AyRow,
   pickTarget,
   sendCodes,
   unknownCode,
+  bypassLine,
+  digestible,
+  editOf,
+  refreshAdvisoryLines,
+  type Line,
 } from "./lane-listen-lib";
+import {
+  type Digest,
+  type DigestLine,
+  digestFor,
+  digestOn,
+  digestOpts,
+  digestRoute,
+  makeDigester,
+} from "./lane-digest-lib";
 
 type Opts = {
   lane: RouteLane;
@@ -66,8 +103,13 @@ type Opts = {
   system: boolean;
   /** No owner lines (the lane has its own feed of them). */
   skipOwner: boolean;
-  /** It may answer his lines that name nobody, briefly (lanes.agents answerUnnamed). */
+  /** It may answer his lines that name nobody, briefly (lanes.agents answerUnnamed). Ignored for his lines in digest mode. */
   answerUnnamed: boolean;
+  /** --digest / --no-digest; absent: LIANKI_LISTEN_DIGEST, else lanes.digest (on). */
+  digest?: boolean;
+  /** --digest-pause / --digest-max, in seconds. */
+  digestPause?: string;
+  digestMax?: string;
 };
 
 function parse(argv: string[]): Opts | Error {
@@ -103,8 +145,14 @@ function parse(argv: string[]): Opts | Error {
     else if (a === "--system") o.system = o.everyone = o.all = true;
     else if (a === "--skip-owner") o.skipOwner = true;
     else if (a === "--answer-unnamed") o.answerUnnamed = true;
+    else if (a === "--digest") o.digest = true;
+    else if (a === "--no-digest") o.digest = false;
+    else if (a === "--digest-pause") o.digestPause = v() ?? "";
+    else if (a === "--digest-max") o.digestMax = v() ?? "";
     else return new Error(`lane-listen: unknown argument ${a}`);
   }
+  const d = digestOpts({ pauseSec: o.digestPause, maxSec: o.digestMax });
+  if (d instanceof Error) return d;
   o.lane ??= (process.env.LIANKI_LANE || undefined) as RouteLane | undefined;
   // The joined lanes (the lanes manager hands them over, docs/lane-listen.md "Every agent
   // joins"): a lane beyond codex and agy listens under its own name, and the router knows it.
@@ -115,6 +163,9 @@ function parse(argv: string[]): Opts | Error {
   // How near a name may sound (config lanes.phoneticMaxNear; lane-phonetic.ts).
   if (process.env.LIANKI_LANES_PHONETIC_MAX_NEAR)
     setPhoneticMaxNear(Number(process.env.LIANKI_LANES_PHONETIC_MAX_NEAR));
+  // How long a heard spelling must be to need no mark (config lanes.phoneticOwnSyllables).
+  if (process.env.LIANKI_LANES_PHONETIC_OWN_SYLLABLES)
+    setPhoneticOwnSyllables(Number(process.env.LIANKI_LANES_PHONETIC_OWN_SYLLABLES));
   // 小克's token "claude" listens too (as the route "chat"); "chat" itself is eval.ts's.
   if (!o.lane || o.lane === "chat" || !isRouteLane(routeKey(o.lane)))
     return new Error(
@@ -230,6 +281,59 @@ export async function targetBusy(o: Opts): Promise<boolean> {
   }
 }
 
+const HUB = (process.env.LIANKI_URL ?? "https://lianki.com").replace(/\/+$/, "");
+/** How long one receipt or recovery call may take. */
+const CALL_MS = 15_000;
+
+/** `lianki chat …` with the lane's token: its stdout, or null on a failure or timeout. */
+async function liankiChat(o: Opts, token: string, args: string[]): Promise<string | null> {
+  const p = Bun.spawn(
+    [
+      process.execPath,
+      join(o.repo, "packages", "lianki-cli", "lianki.mjs"),
+      "chat",
+      ...args,
+      "--json",
+    ],
+    {
+      cwd: o.repo,
+      env: { ...process.env, LIANKI_TOKEN: token, LIANKI_URL: HUB },
+      stdout: "pipe",
+      stderr: "ignore",
+    },
+  );
+  const timer = setTimeout(() => p.kill(), CALL_MS);
+  try {
+    const out = await new Response(p.stdout).text();
+    return (await p.exited) === 0 ? out : null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The read receipt: the lane's agent was handed every line through `seq`. */
+async function postSeen(o: Opts, token: string, seq: number): Promise<boolean> {
+  const ok = (await liankiChat(o, token, ["seen", "--seq", String(seq)])) !== null;
+  log({ type: ok ? "receipt" : "receipt-failed", lane: o.lane, seq });
+  return ok;
+}
+
+/** One page of the owner's thread after `after` (through `through`), or null on any failure. */
+async function readPage(
+  o: Opts,
+  token: string,
+  after: number,
+  through?: number,
+): Promise<RecoveredPage | null> {
+  const window = [
+    "--after-seq",
+    String(after),
+    ...(through !== undefined ? ["--through-seq", String(through)] : []),
+  ];
+  const out = await liankiChat(o, token, ["read", ...window, "--limit", "100"]);
+  return out ? recoveredPage(out) : null;
+}
+
 async function main(): Promise<number> {
   const o = parse(process.argv.slice(2));
   if (o instanceof Error) {
@@ -237,17 +341,194 @@ async function main(): Promise<number> {
     return 1;
   }
   const t = laneToken(o.lane);
+  // The delivered cursor (docs/lane-listen.md "Read receipts"): saved per lane,
+  // it moves only past lines handed over (ay send 0/4) or not for this lane.
+  // None saved yet: it starts at the first live line, nothing older is replayed.
+  const saved = o.dryRun ? null : readCursor(o.lane);
+  let cursor = saved === null ? null : makeSeqCursor(saved);
+  const checkpoint = makeCursorCheckpoint(saved, (seq) => writeCursor(o.lane, seq));
+  const admit = makeLineAdmission(saved);
+  const save = () => {
+    if (!cursor || o.dryRun) return;
+    if (!checkpoint(cursor.value())) log({ type: "cursor-save-failed", lane: o.lane });
+  };
+  const acker = makeAcker((seq) => postSeen(o, t.token!, seq));
+  const me = routeKey(o.lane);
+  const digestHere = digestOn(o.digest) && (!o.skipOwner || me === "chat");
   const out = makeDeliverer(
-    o,
+    // In digest mode no unnamed line of his reaches the lane: its rule line says the plain rule.
+    { ...o, answerUnnamed: o.answerUnnamed && !digestHere },
     (body, interrupt) => deliver(o, body, interrupt),
     () => targetBusy(o),
     log,
+    undefined,
+    (lines, ok) => {
+      if (!cursor) return;
+      // A digest stands for every line it holds.
+      const seqs = lines.flatMap((l) => (l.digest ? l.digest.seqs : [l.seq]));
+      if (!ok) {
+        // Still held: the next connect's recovery reads it again and hands it over.
+        for (const l of lines) for (const id of l.digest?.ids ?? [l.id]) admit.retry([id]);
+        return;
+      }
+      cursor.release(seqs);
+      save();
+      for (const s of seqs) if (s !== undefined && s > lastDelivered) lastDelivered = s;
+      const r = o.dryRun ? null : receiptAfter(seqs, cursor.value(), acker.last());
+      if (r !== null) void acker.ack(r);
+    },
+    async (lines) => {
+      let snapshot: unknown;
+      try {
+        const raw = await liankiChat(o, t.token!, ["read", "--limit", "100"]);
+        snapshot = raw ? JSON.parse(raw)?.data : undefined;
+      } catch {}
+      return refreshAdvisoryLines(lines, snapshot);
+    },
+    (lines) => {
+      // An expired optional notice is deliberately not delivered. Pass its
+      // checkpoint without claiming it was handed to the assistant.
+      cursor?.release(lines.map((l) => l.seq));
+      save();
+      const r =
+        cursor && !o.dryRun ? liftReceipt(lastDelivered, cursor.value(), acker.last()) : null;
+      if (r !== null) void acker.ack(r);
+    },
   );
   if (t.from === "none") {
     console.error(`lane-listen: ${t.why}. Needed: ${tokenNeeded(o.lane)}`);
     return 2;
   }
-  const seen = new Set<string>();
+  const recoverMs = recoverMaxMs();
+  /** The newest seq `ay send` took this run (for the receipt when the barrier lifts). */
+  let lastDelivered = -1;
+  // Digest mode (docs/lane-listen.md "Digest mode"): his lines are buffered and go
+  // as one digest, to the chat lane always and to a lane only when it is named.
+  // A lane with --skip-owner hears none of his lines, digests neither; the chat
+  // lane's --skip-owner only drops his raw lines (its digest is the 小克 feed).
+  const dOpts = digestOpts({ pauseSec: o.digestPause, maxSec: o.digestMax }) as Exclude<
+    ReturnType<typeof digestOpts>,
+    Error
+  >;
+  const allow = (x: DigestLine) => voiceAllowed({ from: "owner", voice: x.voice }, o);
+  const digester = makeDigester(dOpts, async (whole: Digest) => {
+    // Only what this lane's voice policy allows, line by line: the dropped lines are passed.
+    const { digest: d, passed } = digestFor(whole, allow);
+    if (passed.length) {
+      cursor?.release(passed);
+      save();
+    }
+    const to = d ? digestRoute(me, d) : null;
+    log({
+      type: "digest",
+      lane: o.lane,
+      ids: whole.ids,
+      ...(passed.length ? { filtered: whole.ids.filter((id) => !d?.ids.includes(id)) } : {}),
+      reason: whole.reason,
+      to,
+      chars: d?.text.length ?? 0,
+    });
+    if (!d || !to) {
+      // Not this lane's: passed, as a line for another lane always was. A bypassed
+      // line is its own hand-off's to release (a lost one stays held for recovery).
+      cursor?.release((d?.lines ?? []).filter((x) => !x.bypass).map((x) => x.seq));
+      return save();
+    }
+    const top = Math.max(-1, ...d.seqs.filter((s): s is number => s !== undefined));
+    const line: Line = {
+      id: `digest-${d.ids[0]}`,
+      thread: "owner",
+      from: "owner",
+      text: d.text,
+      ...(d.at ? { at: d.at } : {}),
+      ...(top >= 0 ? { seq: top } : {}),
+      digest: d,
+    };
+    await out.add(line);
+  });
+  if (digestHere)
+    log({ type: "digest-mode", lane: o.lane, pauseMs: dOpts.pauseMs, maxMs: dOpts.maxMs });
+  /** One listener JSON line, live or recovered; held lines go to the deliverer. */
+  const handle = async (raw: string, recovered: boolean) => {
+    // The hub's polish or merge of a line still in the digest buffer: its new text.
+    const e = digestHere ? editOf(raw) : null;
+    if (e) {
+      if (e.thread === "owner" && digester.edit(e) && process.env.LANE_LISTEN_DEBUG)
+        log({ type: "digest-edit", lane: o.lane, id: e.id, covers: e.covers });
+      return;
+    }
+    const l = lineOf(raw);
+    if (process.env.LANE_LISTEN_DEBUG)
+      log({
+        type: "raw",
+        lane: o.lane,
+        parsed: !!l,
+        history: l?.history,
+        id: l?.id,
+        recovered,
+        head: raw.slice(0, 80),
+      });
+    if (!l || l.history) return;
+    if (!cursor && l.seq !== undefined && !o.dryRun) cursor = makeSeqCursor(l.seq - 1);
+    if (!admit.take(l)) {
+      cursor?.pass(l.seq);
+      return save();
+    }
+    const stale = recovered && l.at !== undefined && Date.now() - Date.parse(l.at) > recoverMs;
+    if (digestHere && digestible(l)) {
+      // Someone else's voice never goes anywhere, digests included.
+      if (stale || l.voice === "other") {
+        if (l.voice === "other") log({ type: "other-voice", lane: o.lane, id: l.id });
+        cursor?.pass(l.seq);
+        return save();
+      }
+      if (recovered) log({ type: "recovered", lane: o.lane, id: l.id, seq: l.seq });
+      backoff = 1_000;
+      cursor?.hold(l.seq);
+      // The bypass: a typed "@name …" for this lane goes to it now, on its own (never to
+      // the chat lane, whose digest of it flushes at once anyway, typed lines do).
+      const bypass = me !== "chat" && bypassLine(o.lane, l) && voiceAllowed(l, o);
+      if (bypass) {
+        log({ type: "bypass", lane: o.lane, id: l.id });
+        await out.add(l);
+      }
+      await digester.add(l, { bypass });
+      return;
+    }
+    if (!listenerTakes(o, l) || stale) {
+      cursor?.pass(l.seq);
+      return save();
+    }
+    if (!voiceAllowed(l, o)) {
+      log({ type: "other-voice", lane: o.lane, id: l.id });
+      cursor?.pass(l.seq);
+      return save();
+    }
+    if (recovered) log({ type: "recovered", lane: o.lane, id: l.id, seq: l.seq });
+    backoff = 1_000;
+    cursor?.hold(l.seq);
+    await out.add(l);
+  };
+  /**
+   * Lines after the cursor the socket never brought (a drop, a restart): read
+   * page by page up to the hub's head, the cursor barred until then (makeRecovery).
+   */
+  const recover = o.dryRun
+    ? async () => {}
+    : makeRecovery({
+        cursor: () => cursor,
+        read: (after, through) => readPage(o, t.token!, after, through),
+        handle: (raw) => handle(raw, true),
+        covered: () => {
+          save();
+          log({ type: "recovered-through", lane: o.lane, cursor: cursor?.value() });
+          // Receipts held back by the barrier: one now, through the latest line handed over.
+          const r = cursor ? liftReceipt(lastDelivered, cursor.value(), acker.last()) : null;
+          if (r !== null) void acker.ack(r);
+        },
+        log,
+        sleep: (ms) => Bun.sleep(ms),
+      });
   let backoff = 1_000;
   let child: ReturnType<typeof Bun.spawn> | undefined;
   for (const sig of ["SIGINT", "SIGTERM"] as const)
@@ -278,7 +559,17 @@ async function main(): Promise<number> {
         stderr: "inherit",
       },
     );
-    log({ type: "listening", lane: o.lane, token: t.from, tests: o.tests });
+    log({
+      type: "listening",
+      lane: o.lane,
+      token: t.from,
+      tests: o.tests,
+      cursor: cursor?.value(),
+    });
+    // Catch-up starts when the socket says it is ready (catchUpTrigger): no gap between the
+    // recovery's snapshot and the live stream. Until then the cursor is barred already.
+    cursor?.bar();
+    const trigger = catchUpTrigger(() => void recover());
     let buf = "";
     const dec = new TextDecoder();
     for await (const chunk of child.stdout as ReadableStream<Uint8Array>) {
@@ -287,25 +578,8 @@ async function main(): Promise<number> {
       while ((nl = buf.indexOf("\n")) >= 0) {
         const raw = buf.slice(0, nl);
         buf = buf.slice(nl + 1);
-        const l = lineOf(raw);
-        if (process.env.LANE_LISTEN_DEBUG)
-          log({
-            type: "raw",
-            lane: o.lane,
-            parsed: !!l,
-            history: l?.history,
-            id: l?.id,
-            head: raw.slice(0, 80),
-          });
-        if (!l || l.history || seen.has(l.id)) continue;
-        seen.add(l.id);
-        if (!listenerTakes(o, l)) continue;
-        if (!voiceAllowed(l, o)) {
-          log({ type: "other-voice", lane: o.lane, id: l.id });
-          continue;
-        }
-        backoff = 1_000;
-        await out.add(l);
+        trigger(raw);
+        await handle(raw, false);
       }
     }
     const code = await child.exited;

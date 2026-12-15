@@ -61,6 +61,8 @@ jobs:
       deploy: ${{ steps.hold.outputs.deploy }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - uses: ./.github/actions/setup-bun # pinned, cached, retried
       - id: hold
         env:
@@ -102,6 +104,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          submodules: true
           # The prod commit CI just passed, not whatever prod is by now; on a
           # dispatch (daily release, a lift, by hand) prod's tip.
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
@@ -110,6 +113,8 @@ jobs:
         with:
           node-version: 22
       - uses: ./.github/actions/setup-bun # pinned, cached, retried
+      - name: Initialize pinned Otoji SDK only
+        run: git submodule update --init --depth 1 -- vendor/otoji
       - run: bun install --frozen-lockfile
       # The Learning Partner for other sites (docs/dev-debug-widget.md, "On every
       # site"): built here, served as /partner-embed.js, never committed.
@@ -145,6 +150,10 @@ jobs:
       # files, keys or server source maps (docs/security-measures.md).
       - name: Static asset hygiene
         run: bun scripts/security/check-public-dir.ts .open-next/assets
+      # Workers refuse any static asset over 25 MiB, but wrangler says so only at
+      # deploy, after the D1 migrations below. Fail here instead.
+      - name: Static asset size
+        run: bun scripts/ci/check-asset-size.ts .open-next/assets
       # By directory, never one file: tracked in d1_migrations, so idempotent and
       # never leaves the schema a migration behind the code.
       - name: D1 migrations

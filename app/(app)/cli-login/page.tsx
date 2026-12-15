@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import { getIntlayer } from "intlayer";
 import { appLocale } from "@/lib/app-locale.server";
 import { authUserOrNull } from "@/app/signInEmail";
+import { agentIdentitiesAllowed } from "@/lib/agent-identity-permission";
+import { cliTokenScopes } from "@/lib/api-tokens";
 import { parseLoginParams, startRequest, tokenName } from "@/lib/cli-login";
 import { dbBackend, getD1 } from "@/lib/d1";
 import type { D1Like } from "@/lib/d1/types";
@@ -68,14 +70,15 @@ export default async function CliLoginPage({
     );
 
   const { params } = parsed;
-  const requestId = await startRequest(
-    getD1() as unknown as D1Like,
-    { userId: user.id, email: user.email },
-    params,
-  );
+  const db = getD1() as unknown as D1Like;
+  const [requestId, identities] = await Promise.all([
+    startRequest(db, { userId: user.id, email: user.email }, params),
+    agentIdentitiesAllowed(db, user.id),
+  ]);
   return box(
     <CliLoginClient
       labels={labels}
+      offered={cliTokenScopes(identities)}
       requestId={requestId}
       state={params.state}
       redirectUri={params.redirectUri}

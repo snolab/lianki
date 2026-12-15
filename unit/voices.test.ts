@@ -528,6 +528,37 @@ describe("parseLineVoice: one strict parser for a line's voice", () => {
 });
 
 describe("the claude lane (小可)", () => {
+  it.each([
+    { installed: ["Tingting", "Microsoft Xiaoxiao Online"], expected: "Tingting" },
+    { installed: ["Microsoft Xiaoxiao Online"], expected: "Microsoft Xiaoxiao Online" },
+  ])("sweet prefers standard Mandarin when $expected is available", ({ installed, expected }) => {
+    const list = [
+      v("zh-TW", "Meijia"),
+      v("zh-CN", "Li-mu"),
+      v("zh-CN", "Lili"),
+      v("zh-CN", "Shasha"),
+      v("zh-CN", "Yu-shu"),
+      ...installed.map((name) => v("zh-CN", name)),
+    ];
+    const r = resolveVoices(list, "zh-CN", pickVoice);
+    expect(r.sweet.voice?.name).toBe(expected);
+    expect(r.sweet.shared).toBe(false);
+    expect(r.sweet.pitch).toBe(1);
+    expect(r.sweet.rate).toBe(1);
+  });
+
+  it("sweet keeps other-language preferences and its fallback tuning", () => {
+    const english = ["Nicky", "Zoe", "Ava", "Samantha", "Karen", "Daniel"].map((name) =>
+      v("en-US", name),
+    );
+    const japanese = ["O-ren", "Kyoko", "Nanami", "Sora", "Otoya"].map((name) => v("ja-JP", name));
+    expect(resolveVoices(english, "en-US", pickVoice).sweet.voice?.name).toBe("Zoe");
+    expect(resolveVoices(japanese, "ja-JP", pickVoice).sweet.voice?.name).toBe("Nanami");
+    const fallback = resolveVoices([v("zh-CN", "Tingting")], "zh-CN", pickVoice).sweet;
+    expect(fallback).toMatchObject({ shared: true, pitch: 1.2, rate: 1.04 });
+    expect(VOICES.sweet.shift).toBe(1.06);
+  });
+
   it("a 【小可】 or 【claude】 prefix is the claude lane: its mark, the sweet voice (a young girl's, owner 2026-11-15), the prefix off", () => {
     for (const p of ["【小可】", "【claude】", "【小克】"]) {
       const r = laneOf({ text: `${p}好的` });

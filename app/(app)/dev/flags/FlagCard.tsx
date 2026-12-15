@@ -1,8 +1,9 @@
-import { FLAGS, type FlagDef } from "@/lib/flags";
+import { AUDIENCE_LABELS, FLAGS, type FlagDef } from "@/lib/flags";
 import type { FlagRow } from "@/lib/flags-store";
 import type { PrereqFailure } from "@/lib/flag-prereqs";
 import { SealSwitch } from "@/app/components/SealSwitch";
 import { useZonedTime } from "@/app/components/useZonedTime";
+import { flagTime } from "./flag-time";
 
 /** Shown under every flag that moves real money (policy: typed Slack confirmation). */
 export const MONEY_NOTE = "打开正式收款前请在 Slack 打字确认";
@@ -10,7 +11,8 @@ export const MONEY_NOTE = "打开正式收款前请在 Slack 打字确认";
 /** A time written out in the viewer's device zone, labelled with it (these pages are Chinese). */
 export function When({ at }: { at: string | number }) {
   const { time } = useZonedTime();
-  return <>{time(at, "zh-CN")}</>;
+  const stamp = flagTime(at);
+  return <>{stamp === null ? "—" : time(stamp, "zh-CN")}</>;
 }
 
 export const card =
@@ -71,6 +73,8 @@ export function FlagCard({
   const blocked = failed.length > 0;
   const locked = blocked && !f.enabled;
   const money = (FLAGS[f.key] as FlagDef).money === true;
+  // Who it reaches once on: a badge, so an insider-first rollout reads at a glance.
+  const audience = (FLAGS[f.key] as FlagDef).audience;
   return (
     <section
       id={f.key}
@@ -89,6 +93,14 @@ export function FlagCard({
         >
           <Chevron open={expanded} />
           <code className="font-mono text-sm break-all">{f.key}</code>
+          {audience && (
+            <span
+              data-audience={audience}
+              className="shrink-0 rounded border border-current px-1 text-xs opacity-70"
+            >
+              {AUDIENCE_LABELS[audience].zh}
+            </span>
+          )}
         </button>
         <SealSwitch
           data-flag-state={f.enabled ? "on" : "off"}
@@ -96,6 +108,7 @@ export function FlagCard({
           aria-label={f.key}
           aria-describedby={blocked ? `prereq-${f.key}` : undefined}
           disabled={busy || locked}
+          pending={busy}
           title={locked ? "条件未满足，不能打开" : undefined}
           onClick={onToggle}
         />

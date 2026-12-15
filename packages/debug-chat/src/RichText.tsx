@@ -4,10 +4,13 @@
  * text node. Colours in oklch(), through light-dark() for both themes.
  */
 import { type CSSProperties, createElement, type ReactNode, useRef, useState } from "react";
-import { linkClick, parseLinks, sameTab } from "./chat-links";
+import { linkClick, linkOpen, parseLinks } from "./chat-links";
 import type { Rich, RichNode, RichString } from "./rich-text";
 import { ChatLinkMenu } from "./ChatLinkMenu";
 import { linkDestinations } from "./link-destination";
+import { MessageWidget, type WidgetHost } from "./MessageWidget";
+import { HtmlInline } from "./HtmlInline";
+import { FillChip } from "./FillChip";
 
 const LINK_INK = "light-dark(oklch(0.46 0.187 22.3), oklch(0.8 0.132 22.3))";
 const CODE_BG = "light-dark(oklch(0.5 0.01 260 / 0.13), oklch(0.85 0.01 260 / 0.16))";
@@ -22,6 +25,7 @@ export type RichRead = {
 type OpenPage = (path: string) => void;
 
 const here = () => (typeof location === "undefined" ? undefined : location.hostname);
+const herePage = () => (typeof location === "undefined" ? undefined : location.href);
 
 /**
  * One link. At rest the history is click-through (log-engage.ts), so a link
@@ -33,10 +37,13 @@ export function ChatLink({
   href,
   children,
   onOpenPage,
+  embedded,
 }: {
   href: string;
   children: ReactNode;
   onOpenPage?: OpenPage;
+  /** 随身Li / the partner frame: every link is a new tab (chat-links.ts `linkOpen`). */
+  embedded?: boolean;
 }) {
   const down = useRef<{ x: number; y: number } | null>(null);
   const [menu, setMenu] = useState(false);
@@ -45,7 +52,7 @@ export function ChatLink({
     typeof location === "undefined"
       ? { href, prod: null, forceProd: false }
       : linkDestinations(href, location);
-  const stay = sameTab(destinations.href, here());
+  const stay = linkOpen(destinations.href, herePage(), { embedded }).to !== "tab";
   const close = () => {
     setMenu(false);
     anchor.current?.focus({ preventScroll: true });
@@ -64,7 +71,6 @@ export function ChatLink({
           down.current = { x: e.clientX, y: e.clientY };
         }}
         onClick={(e) => {
-          e.stopPropagation();
           const from = down.current;
           down.current = null;
           const did = linkClick({
@@ -74,6 +80,10 @@ export function ChatLink({
             modified: e.metaKey || e.ctrlKey || e.shiftKey || e.altKey,
             hasRouter: !!onOpenPage,
           });
+          // Keep browser new-tab/window shortcuts and the host's link guard.
+          // A drag still selects text, even while a modifier is held.
+          if (did.to !== "drag" && (e.metaKey || e.ctrlKey)) return;
+          e.stopPropagation();
           e.preventDefault();
           if (did.to !== "drag") setMenu(true);
         }}
@@ -89,7 +99,7 @@ export function ChatLink({
       >
         {children}
       </a>
-      {menu && <ChatLinkMenu {...destinations} onOpenPage={onOpenPage} onClose={close} />}
+      {menu && <ChatLinkMenu {...destinations} onOpenPage={onOpenPage} embedded={embedded} onClose={close} />}
     </>
   );
 }
@@ -132,7 +142,14 @@ const STYLE: Record<string, CSSProperties> = {
 
 function nodeEls(
   nodes: RichNode[],
-  o: { read?: RichRead; onOpenPage?: OpenPage; inPre?: boolean },
+  o: {
+    read?: RichRead;
+    onOpenPage?: OpenPage;
+    embedded?: boolean;
+    inPre?: boolean;
+    widgets?: WidgetHost;
+    lineId?: string;
+  },
   prefix = "",
 ): ReactNode[] {
   return nodes.map((n, i) => {
@@ -142,7 +159,7 @@ function nodeEls(
     const kids = () => nodeEls(n.children, { ...o, inPre: o.inPre || tag === "pre" }, `${key}.`);
     if (tag === "a")
       return (
-        <ChatLink key={key} href={attrs.href!} onOpenPage={o.onOpenPage}>
+        <ChatLink key={key} href={attrs.href!} onOpenPage={o.onOpenPage} embedded={o.embedded}>
           {kids()}
         </ChatLink>
       );
@@ -153,7 +170,20 @@ function nodeEls(
           <table className={CLASS.table}>{kids()}</table>
         </div>
       );
-    const { align, ...rest } = attrs;
+    const {
+      align,
+      "data-widget": widget,
+      "data-html-widget": htmlWidget,
+      "data-fill": fill,
+      ...rest
+    } = attrs;
+    // A message widget, where the host shows them; otherwise the code block it is.
+    if (widget !== undefined && o.widgets)
+      return <MessageWidget key={key} spec={widget} host={o.widgets} />;
+    if (htmlWidget !== undefined && o.widgets)
+      return <HtmlInline key={key} html={htmlWidget} host={o.widgets} lineId={o.lineId} />;
+    if (fill !== undefined && o.widgets && o.lineId)
+      return <FillChip key={key} spec={fill} patchId={`${o.lineId}:${key}`} host={o.widgets} />;
     // A code block's <code> takes its look from the <pre>.
     const plainCode = tag === "code" && o.inPre;
     const props = {
@@ -178,21 +208,38 @@ export function RichBody({
   rich,
   read,
   onOpenPage,
+  embedded,
+  widgets,
+  lineId,
 }: {
   rich: Rich;
   read?: RichRead;
   onOpenPage?: OpenPage;
+  /** 随身Li / the partner frame: links never navigate this page or frame. */
+  embedded?: boolean;
+  /** Message widgets (flag chat.message-widgets): where they put his reply, and their words. */
+  widgets?: WidgetHost;
+  /** The line's id: voice-fill patches name the form's line (widget-fill.ts). */
+  lineId?: string;
 }) {
-  return <>{nodeEls(rich.nodes, { read, onOpenPage })}</>;
+  return <>{nodeEls(rich.nodes, { read, onOpenPage, embedded, widgets, lineId })}</>;
 }
 
 /** A line in the one-line views (compact, floating): no blocks, the links still links. */
-export function RichLine({ rich, onOpenPage }: { rich: Rich; onOpenPage?: OpenPage }) {
+export function RichLine({
+  rich,
+  onOpenPage,
+  embedded,
+}: {
+  rich: Rich;
+  onOpenPage?: OpenPage;
+  embedded?: boolean;
+}) {
   return (
     <>
       {parseLinks(rich.shown).map((s, i) =>
         s.href ? (
-          <ChatLink key={i} href={s.href} onOpenPage={onOpenPage}>
+          <ChatLink key={i} href={s.href} onOpenPage={onOpenPage} embedded={embedded}>
             {s.text}
           </ChatLink>
         ) : (

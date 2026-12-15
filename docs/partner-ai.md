@@ -1,13 +1,92 @@
 # Learning Partner: AI replies for users
 
-Owner decision, 2026-11-03 22:30 JST: "做 DEEPSEEK". For every signed-in user
-**other than the owner**, the Learning Partner chat is answered server-side by
-DeepSeek on Cloudflare Workers AI. The owner's thread stays his Claude lanes;
-since 2026-11-15 the model fills the silence there too, behind its own flag
-(see "The owner's thread"). Media upload, the + menu and every other part of
-the chat are unchanged.
+The Learning Partner is answered server-side by DeepSeek on Cloudflare
+Workers AI. The shared flow below treats an account with development grants
+like any other account; the legacy owner-specific rules remain only while
+the new switch is off. Media upload and the + menu are unchanged.
 
 Ships dark behind the flag **`partner.ai-reply`** (default off, `/dev/flags`).
+
+## Shared conversation flow
+
+2026-11-27: **`partner.standard-flow`**, default off, also needs
+`partner.ai-reply`. The same `PartnerTurn` scheduler handles every account:
+typed messages start a turn immediately; speech waits for `partner.turnPauseMs`
+(default 8 seconds), bounded by 30 seconds or 12 lines. A newer line supersedes
+an unfinished model result and keeps its source references in the next batch.
+Known other/unknown voiceprint results keep their existing exclusion from
+automatic replies. Speech also honors `partner.spokenNeedsName` (default true):
+an address to Li (`partner.liNames`) or another assistant opens a speech turn,
+and follow-up fragments within its pending pause window join that turn without
+repeating the name. Neither a microphone left active nor `wakeReason: mic-on`
+opens a turn. A device without voiceprint support can explicitly address an
+assistant, but missing voiceprint data never enables an unaddressed new turn,
+even with `spokenNeedsName` off. That option permits unaddressed starts only
+with a verified `me` decision. Explicit `unknown`/`other` decisions cannot be
+overridden by a name or an open turn. Typed messages are unaffected. Skips log
+`partner.standard-skip` with a reason only; original messages still reach their
+existing listeners. This does not turn on a microphone or change permissions.
+
+Supplied proofs that fail verification are also unconfirmed, not absent.
+Friend and site-thread paths do not currently establish the owner's Mac key as
+that account's voice identity: speech carrying any unsupported proof stays
+silent there, even when named. This does not extend biometric trust to another
+account. A truly proof-free device can still explicitly address an assistant.
+
+**No speaker priority or waiting barrier.** The old rules that give development
+assistants priority, reject engineering questions or skip a reply because
+another assistant answered do not apply to this mode. The speech-intent guard
+above accepts an address to any assistant, rather than requiring Li's own name. Original
+messages still reach listeners immediately. Any assistant may listen, answer
+directly or remain silent; a model error, timeout, missing credits or cap never
+holds the original message back. There is no new execution queue or automatic
+tool authorization.
+
+One model call produces the visible reply and an advisory brief. A `<handoff>`
+section is parsed off before display; malformed summaries fall back to the
+original text. The hub stamps `coordination` on its own reply, with `sources`
+(original ids and bounded text), an advisory `summary`, deterministic `targets`
+from addresses in the original text, and `fromSeq`/`throughSeq` when available.
+The model cannot choose the source ids or recipients. This is a context update,
+not another user instruction; assistants compare source ids with work already
+received. The original messages remain authoritative and can be read through
+the existing token `op:read` / `lianki_chat_read` range (`afterSeq = fromSeq - 1`,
+`throughSeq`). These references cover the hub's retained history, not permanent
+retention of raw speech.
+
+The public token WebSocket, `lianki_chat_wait`, `lianki_chat_read`, and CLI
+`chat listen` expose the same metadata within the authenticated thread. The CLI
+bridge and `lane-listen --everyone` label it as an advisory context update and
+keep the original user/agent roles. No separate MCP subscription API is added.
+
+`chat read` reports `partnerStandardFlow` from the live shared-flow switch and
+omits advisory metadata while it is off; stored history and reply text remain.
+Before a busy local listener hands over each transport part of a buffered advisory, it rereads its
+authenticated thread and checks that switch, the reply's identity/sequence/time,
+and the canonical source IDs/text/sequence range. A newer user line, missing
+source, read failure or disabled switch discards the optional queued notice,
+passing its cursor without claiming it was delivered.
+If the target becomes busy during that read, the notice waits locally and
+reads again after the wait. A previous transport part's successful check is
+never reused for a later part.
+The advisory label and original IDs precede optional body text. Display text is
+bounded after the live read, including the transport header and rule lines.
+Original messages and direct assistant replies are sent first, without waiting
+for that check. Already-handed-over external messages cannot be recalled.
+
+All accounts use the existing credit reservation, settlement and caps. The
+main Worker rechecks both switches; development grants no longer exclude a
+normal reply in this mode. Only an account with a current `dev` permission
+gets a bounded, read-only snapshot of active state-tree tasks. That data comes
+from the service binding after the permission check, never from a request's
+claimed role or progress field. Chat-only third-party pages do not get it.
+Failure to read the state tree leaves the reply without that context.
+
+For deployment: ship the default-off code and verify the normal gates first.
+Changing current listeners is a separate operational handover: use each
+assistant's own existing token and the standard CLI, never pairing or an eval
+grant for chat. Do not stop another assistant's running listener as part of a
+code update. The legacy flow below remains a rollback while the switch is off.
 
 ## Flow
 
@@ -61,8 +140,13 @@ no third-party API key. Non-streaming in v1.
   the RPC looks the user up by id and refuses an account holding `dev`;
   and with no owner readable (none, or D1 failing) it refuses everyone (fail
   closed).
+- **A site's thread from the pill** (flag `ext.pill-chat-per-origin`,
+  docs/userscript-li-chat.md "Per-site threads"): `<base>~<hash>`, its own
+  history and prompt window (`ai:win:<thread>`), so Li on one site reads none
+  of the others. Metered and billed to the base account as its own thread;
+  in the owner's site threads the request carries `owner: true` as in his.
 
-## The owner's thread
+## The owner's thread (legacy flow)
 
 Owner, 2026-11-15: "你把 Li 也叫上来，但是不要中断你自己的监听". With
 **`partner.owner-thread`** on (default on, `audience: "owner"`; it needs
@@ -80,6 +164,16 @@ the owner's chat in `debug.ts`) lets the model answer a line of his when:
 - **no lane is talking with him**: no lane line (an agent line other than Li's and the
   hub's notices: ETA, spend, lane joins) in the last `partner.laneActiveMs` (default
   300,000 ms = 5 min; 0 = off). Owner, 2026-11-16: "他不应该回答我的这个问题，我已经要求他闭嘴了";
+- **it names no other agent and is no dev/ops request** (owner, 2026-11-26: "知道有别的
+  agent 在就先安静，让能处理的 agent 去处理"): config `partner.otherAgentNames` (吉米, claude,
+  mimiai, … on top of the lane table) and `partner.devWords` (部署, 代码, 计费, Cloudflare,
+  bug, PR, …), Latin entries as whole words. Even addressed to Li, such a line is the
+  agents': Li only polishes it (the hub's auto-polish), skip reasons `names-agent` /
+  `dev-request`. 2026-11-26: a line naming 吉米 about a voice-sync experiment and
+  Cloudflare billing got a reply listing what Li does not do; 吉米 was in no list;
+- **it is about study**, unless it starts with Li's name: config `partner.studyWords`
+  (今日目标, 单词, 复习, 到期, 语法, words, due, review, …). Any other line is polished
+  only (`off-topic`);
 - **a spoken line names Li**: a line heard by a microphone (`source: "stt"`) gets Li only
   when one of `partner.liNames` appears in it anywhere (Latin names as whole words), with
   config `partner.spokenNeedsName` on (default; off = treated like a typed line). Owner,
@@ -113,7 +207,7 @@ token ids (`packages/debug-chat/src/roster.ts` `rosterOf`). The main Worker
 accepts it only with `owner: true` and puts a `<roster>` block of at most 400
 characters into the system prompt (`rosterSection`): Li's own role, each one's
 name, mode and **role**, and the rule "On a roll call, answer that you are here
-and name who is present; never say you cannot." Roles are data: `role` in
+and name who is present. A line for one of them is theirs to answer." Roles are data: `role` in
 `voices.ts` LANES (coco 界面与前端开发, 杰咪 功能开发, 小克 聊天调度与发布, Li
 学习伙伴), overridden by a `chat.lanes` row's `role`.
 
@@ -124,10 +218,18 @@ Every decision is one log line in `wrangler tail lianki-push`: `partner.owner-sk
 live object runs, and never the line's text. After a deploy, a decision line without the
 new `rules` value means the hub object still runs the old code.
 
-The prompt also says Li speaks only in reply to a message: it cannot watch
-pages, wait for changes or message anyone later, so it never promises to
-(2026-11-16: "我来盯着这个页面……页面一有变化，我马上告诉你"), and it does not
-answer a message meant for someone else.
+The prompt also says Li speaks only in reply to a message, so it never
+promises to watch pages or follow up later (2026-11-16: "我来盯着这个页面……页面一有
+变化，我马上告诉你"), and it does not answer a message meant for someone else.
+
+**Never "can't"** (owner rule for every agent, 2026-11-26). Li's rules are config
+`partner.systemPrompt` (default `PARTNER_SYSTEM_PROMPT` in lib/partner-ai-config.ts,
+at most 6,000 characters). They tell Li it is one member of a shared chat (the
+developer and his agents read it; the roster says who is here), that it never lists its
+limits or turns a request down, and that outside language study it answers with the
+closest workable option or names who handles it, in one short line.
+`unit/partner-no-cant.test.ts` holds the default, the polish rule and the roster block to
+no refusal phrasing (cannot, 不能, 做不到, 不是我的活, …).
 
 **Speaking as itself** (`lib/partner-lines.ts`). Li never writes as another
 member or offers to build things (2026-11-17: an unaddressed request for a
@@ -147,10 +249,89 @@ listeners first; with nobody else, only its first clause, "Li 在"). The lane
 router also takes 全体 within a line's first 12 characters and 都有报数 as an
 all-hands call (lane-route.ts), so the lanes answer it too.
 
+## Prompt caching and the polish inside Li's call (2026-11-25)
+
+Owner, 2026-11-25: "polish step should be with lianki learning partner respond
+together so it reads whole chat"; "can u ensure the history stable? because if
+it changes any byte, we cost again on cache miss"; "摘要可以在过程中追加修改之类，
+换新 checkpoint 的时候合并（类似 nedb 的设计）". Workers AI prefix caching
+(developers.cloudflare.com/workers-ai/features/prompt-caching) matches exact
+bytes from the start of the prompt, on the instance the `x-session-affinity`
+header pins, and reports cached tokens in `usage`.
+
+**Done (the automatic polish, lib/chat-polish.ts).** It sends
+`x-session-affinity` = `lib/ai-affinity.ts` `chatAffinity(userId, "owner")`, a
+SHA-256 hash (`ses_…`), never the raw id. Its system prompt is static (no date,
+no per-call data). Its payload leads with the context, so more leading bytes
+repeat. It reads the earlier lines as read-only context
+(docs/dev-debug-widget.md, "Automatic polish"). `usage` `tokensIn` /
+`cachedIn` (`prompt_tokens_details.cached_tokens`) go into the hub's
+`debug.auto-polish` log, so the hit rate shows in `wrangler tail lianki-push`.
+Billing stays at the list input price for now.
+
+**Li's prompt in cache order (flag `partner.stable-prompt`, default on, for
+everyone; off = the old order, exactly as before).** Until 2026-11-25
+`buildMessages` put the roster, `user_data` (with `today` and due counts) and
+the page block into the one system message _before_ the history, and the
+history was a sliding window of current texts, so no two calls shared more
+than the rules. Now:
+
+1. **Order.** The static system message comes first: `SYSTEM_PROMPT`, plus in
+   his thread `POLISH_SECTION_RULE`, which is there whether or not the call has
+   lines to polish. It holds no date and no per-call data. Then the frozen
+   history. Then one last `system` message with the per-call parts: roster,
+   `user_data` (with `today`), page, `polish_lines`. The rules and the data
+   are the same as before; only the order changed (snapshot test).
+2. **Frozen history** (`lib/partner-window.ts`, kept by the hub as
+   `ai:win:<thread>`). A line enters the window once, as it read then, and
+   never changes there. A line changed later (a polish, a merge) gets an edit
+   entry appended, `(correction: the earlier line "…" now reads: …)`. Within a
+   call, edits come first and then the new lines, so his newest line stays last.
+3. **Checkpoints.** Over the bound (`HISTORY_LINES` entries or
+   `HISTORY_MAX_CHARS` characters), a new window starts from the newest lines
+   within config `partner.checkpointKeepPct` (50) percent of it. Lines before a
+   checkpoint never come back. That is one cache miss per checkpoint. Right
+   after a checkpoint Li reads at least half the old window, not all of it:
+   that is the price of the cache.
+4. **Polish inside Li's reply.** In his thread the hub sends his newest
+   spoken run that no polish has touched (`autoPolishPick`, flags
+   `voice.auto-polish` and `stt.polish`) as `polish`. Li answers and adds
+   `<polish>{"lines":[{"id","text"}]}</polish>` on its last line.
+   `splitPolish` takes the section off the reply and holds it to the ids
+   sent (each once, changed, at most `PARTNER_POLISH_LINE_CHARS`). The hub
+   applies it through `polishLine`, stamped `by: "auto"` (raw kept for undo,
+   read-back), only to a line that still reads as sent and that nothing
+   polished meanwhile. So a line is never polished twice: the hub's own polish
+   (1.5 s after he pauses) usually lands first, and then the line is not
+   offered again. A missing, malformed or unclosed section is dropped, and the
+   reply still posts. It is the same one call and one charge, and the lines
+   count toward the reservation. Logged `partner.polish` (counts only).
+5. **Cache pins and counts.** Every Li call sends `x-session-affinity`
+   (`chatAffinity(userId, "owner" | "friend")`, the same id as the polish in
+   his thread). `partner.reply` logs `stable`, `cachedIn` (Workers AI's cached
+   prompt tokens) and `polishLines`.
+
+Measured (`unit/partner-stable-prompt.test.ts`, a 60-line conversation with
+Li answering 30 lines, ~120-character lines, every fifth line of his polished
+later, the page and due counts changing every call):
+
+| order  | whole prompt repeated | after the rules                        | misses                                                         |
+| ------ | --------------------- | -------------------------------------- | -------------------------------------------------------------- |
+| stable | 85%                   | 57% (the rest is each call's new tail) | 5 of 29: the checkpoints; 92% of each previous prefix repeated |
+| old    | 60%                   | 0%                                     | 29 of 29                                                       |
+
+**Not built yet: the memory summary (nedb style).** Inside a checkpoint the
+summary would be an append-only log after the history, never rewritten. At a
+new checkpoint the old summary and its entries, later entries overriding
+earlier ones, would be compacted into one fresh summary at the top of the new
+window. The standalone polish (`lib/chat-polish.ts`) still has its own
+`POLISH_PROMPT` system message. Sharing Li's prefix too would need it to send
+Li's static prompt and window, a step for later.
+
 ## Memory and takeover
 
 - Memory is the thread's own stored history (the last `HISTORY_LINES` = 20 of
-  its `CHAT_HISTORY`): the user's lines as `user`, the AI's own as
+  its `CHAT_HISTORY`; with `partner.stable-prompt`, the frozen window above): the user's lines as `user`, the AI's own as
   `assistant`, any other agent line (a lane, a hub notice) as an attributed
   `user` line, "(agent NAME said: …)" (`lib/partner-lines.ts`).
 - **A human or lane reply wins.** The owner's lanes still hear every friend

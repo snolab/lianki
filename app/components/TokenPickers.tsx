@@ -4,12 +4,13 @@ import { useIntlayer } from "next-intlayer";
 import {
   EXPIRY_DAYS,
   MAX_EXPIRY_DAYS,
+  MIN_EXPIRY_MS,
   OWNER_SCOPES,
   SCOPES,
-  SCOPE_IDS,
+  cliTokenScopes,
   type ScopeId,
 } from "@/lib/api-tokens";
-import { isoDay } from "@/lib/dates";
+import { SCOPE_TEXT } from "./token-scope-text";
 
 /**
  * The permission and expiry pickers of a new API token (lib/api-tokens.ts):
@@ -19,17 +20,7 @@ import { isoDay } from "@/lib/dates";
  */
 export type Expiry = { days: number } | { date: string } | null;
 
-export const SCOPE_TEXT: Record<ScopeId, { label: string; hint: string }> = {
-  "apps:publish": { label: "scopeAppsPublish", hint: "scopeAppsPublishHint" },
-  study: { label: "scopeStudy", hint: "scopeStudyHint" },
-  "chat:read": { label: "scopeChatRead", hint: "scopeChatReadHint" },
-  "chat:write": { label: "scopeChatWrite", hint: "scopeChatWriteHint" },
-  "chat:ask": { label: "scopeChatAsk", hint: "scopeChatAskHint" },
-  "chat:play": { label: "scopeChatPlay", hint: "scopeChatPlayHint" },
-  eval: { label: "scopeEval", hint: "scopeEvalHint" },
-  progress: { label: "scopeProgress", hint: "scopeProgressHint" },
-  "recordings:read": { label: "scopeRecordingsRead", hint: "scopeRecordingsReadHint" },
-};
+export { SCOPE_TEXT };
 
 export function PermissionPicker(p: {
   value: ScopeId[];
@@ -37,13 +28,13 @@ export function PermissionPicker(p: {
   disabled?: boolean;
   /**
    * What the server offers this account (GET /api/token `scopes`): `eval` only
-   * to a site owner. Absent (the CLI login page): everything but OWNER_SCOPES.
+   * to a site owner. Absent: public permissions only, including while Settings is loading.
    */
   offered?: readonly ScopeId[];
 }) {
   const c = useIntlayer("api-tokens") as unknown as Record<string, unknown>;
   const s = (k: string) => textOf(c[k]);
-  const offered = p.offered ?? SCOPE_IDS.filter((id) => !OWNER_SCOPES.includes(id));
+  const offered = p.offered ?? cliTokenScopes();
   const owner = offered.some((id) => OWNER_SCOPES.includes(id));
   return (
     <fieldset data-token-picker="permissions" className="space-y-2" disabled={p.disabled}>
@@ -75,13 +66,16 @@ export function PermissionPicker(p: {
 export function ExpiryPicker(p: {
   value: Expiry;
   onChange: (v: Expiry) => void;
+  maxDays?: number;
   disabled?: boolean;
 }) {
   const c = useIntlayer("api-tokens") as unknown as Record<string, unknown>;
   const s = (k: string) => textOf(c[k]);
   const today = Date.now();
-  const min = isoDay(today + 86_400_000);
-  const max = isoDay(today + (MAX_EXPIRY_DAYS - 1) * 86_400_000);
+  const maxDays = p.maxDays ?? MAX_EXPIRY_DAYS;
+  // parseExpiry interprets each date as the last millisecond of that UTC day.
+  const min = new Date(today + MIN_EXPIRY_MS).toISOString().slice(0, 10);
+  const max = new Date(today + (maxDays - 1) * 86_400_000 + 1).toISOString().slice(0, 10);
   const isDate = p.value !== null && "date" in p.value;
   return (
     <fieldset data-token-picker="expiry" className="space-y-2" disabled={p.disabled}>
@@ -94,8 +88,9 @@ export function ExpiryPicker(p: {
               key={n}
               type="button"
               aria-pressed={on}
+              disabled={n > maxDays}
               onClick={() => p.onChange({ days: n })}
-              className={`px-3 py-1.5 rounded-full text-sm border ${
+              className={`px-3 py-1.5 rounded-full text-sm border disabled:opacity-45 ${
                 on
                   ? "bg-blue-600 border-blue-600 text-white"
                   : "border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-800"
@@ -129,7 +124,11 @@ export function ExpiryPicker(p: {
           aria-label={s("customDate")}
         />
       )}
-      <p className="text-xs opacity-70">{s("expiryHint")}</p>
+      <p className="text-xs opacity-70" aria-live="polite">
+        {maxDays < MAX_EXPIRY_DAYS
+          ? s("limitedExpiry").replace("{days}", String(maxDays))
+          : s("expiryHint")}
+      </p>
     </fieldset>
   );
 }

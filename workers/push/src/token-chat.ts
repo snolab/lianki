@@ -12,6 +12,9 @@ import { cleanAppRefs, miniAppsIn } from "../../../packages/debug-chat/src/mini-
  *        {op:"read-ack", lastReadSeq}              → {ok, thread, lastReadSeq} explicit consumption only
  *        {op:"avatar", svg: "<svg…>" | null}     → {ok, avatar, dropped}  (chat:write)
  *        {op:"lane", state: "reader" | "left"}   → {ok, lane, state}    (chat:read; lane-registry.ts)
+ *        {op:"attachment", id}                   → {ok, item, ticket, exp, path, header}  (chat:read)
+ *                                                  a file on a line of this thread, its account's own;
+ *                                                  the ticket is single use, 60 s (lib/inbox/thread-ticket.ts)
  *        {op:"lane", busy: boolean, stuck?}      → {ok, lane, state, busy}  the lanes manager: its agent
  *                                                  is mid-task (the page's turning ring)
  *   GET  /api/version/chat  (WebSocket) first message {type:"auth", token, history?, mode?, scope?};
@@ -30,7 +33,8 @@ import { cleanAppRefs, miniAppsIn } from "../../../packages/debug-chat/src/mini-
  * names the one thread the token may use: its account's own (the owner's
  * thread for the owner's account, else that user's Learning Partner thread).
  * Nothing in a request can name a thread, a node, a page or another user.
- * There is no eval, pairing, grant, inbox, clips or answer here: a token
+ * There is no eval, pairing, grant, inbox listing, clips or answer here (op
+ * "attachment" reads one file already on a line of the thread): a token
  * socket is not a controller and none of the controller's messages reach it.
  *
  * Lines. A token's line is an agent line (`from: "agent"`, never the owner's
@@ -76,6 +80,7 @@ import {
   threadFor,
 } from "../../../lib/dev-eval";
 import { laneOf, laneSpec, parseLineVoice } from "../../../packages/debug-chat/src/voices";
+import { childShownName } from "../../../packages/debug-chat/src/child-lane";
 import { type LaneRegistry, MUTED_REASON } from "./lane-registry";
 import {
   type LaneScope,
@@ -105,6 +110,8 @@ const MAX_BODY = 16_384;
 export const TOKEN_REFUSED = 4401;
 export const TOKEN_REPLACED = 4409;
 const TOKEN_RE = /^lk_[0-9a-f]{64}$/;
+/** A stored file's id (lib/inbox/keys.ts newInboxId). */
+const ATTACHMENT_ID = /^[0-9a-f]{20}$/;
 
 export type TokenSocket = {
   send(data: string): void;
@@ -167,6 +174,8 @@ export type ChatTokenRpc = {
   }): Promise<unknown>;
   /** `say --play` (lib/play-check.ts): chat:play, the flag, deny list, rate; audited. */
   playAudio?(req: Record<string, unknown>): Promise<unknown>;
+  /** op "attachment" (lib/inbox/thread-ticket.ts): a single-use ticket for a file of the thread's account. */
+  threadTicket?(req: { userId: string; owner: boolean; id: string }): Promise<unknown>;
 };
 
 export interface TokenHost {
@@ -175,6 +184,8 @@ export interface TokenHost {
   sockets(): TokenSocket[];
   post(m: ChatMessage & { thread: string }): Promise<void>;
   history(thread: string): Promise<ChatMessage[]>;
+  /** Current reply switch, not a permission grant. Failure disables advisory metadata. */
+  partnerStandardOn?(): Promise<boolean>;
   replay?(
     thread: string,
     afterSeq?: number,
@@ -252,7 +263,8 @@ type Verified = Extract<ChatTokenAnswer, { ok: true }>;
 export function laneShownName(lane: string, ownerName?: string): string {
   if (ownerName) return ownerName;
   const known = laneOf({ text: `【${lane}】` }).lane;
-  return (known && laneSpec(known).name) || lane;
+  // A lane's subagent (child token "claude·子1"): 「小克·子1」 (child-lane.ts).
+  return (known && laneSpec(known).name) || childShownName(lane);
 }
 const STATUS: Record<string, number> = {
   "bad request": 400,
@@ -325,7 +337,8 @@ export class TokenChat {
     return {
       id: crypto.randomUUID().slice(0, 8),
       from: "agent" as const,
-      label: lane,
+      // A child token's lines: its own name under its parent lane's, 「小克·子1」.
+      label: childShownName(lane),
       text,
       at: this.host.now(),
       thread,
@@ -528,12 +541,18 @@ export class TokenChat {
       op !== "read-ack" &&
       op !== "prepare" &&
       op !== "avatar" &&
-      op !== "lane"
+      op !== "lane" &&
+      op !== "attachment"
     )
       return json(
-        { ok: false, error: 'op must be "say", "ask", "read", "read-ack", "avatar" or "lane"' },
+        {
+          ok: false,
+          error: 'op must be "say", "ask", "read", "read-ack", "avatar", "lane" or "attachment"',
+        },
         400,
       );
+    if (op === "attachment" && !ATTACHMENT_ID.test(String(body.id ?? "")))
+      return json({ ok: false, error: "attachment: id must be a file id from a line" }, 400);
     if (
       (op === "read-ack" && !validSeq(body.lastReadSeq)) ||
       (op === "read" && !validReadWindow(body.afterSeq, body.throughSeq))
@@ -553,8 +572,9 @@ export class TokenChat {
     // `lianki mcp` names itself (x-lianki-client) for the audit log; the main
     // Worker keeps it only in its one known shape (lib/api-token-client.ts).
     const client = req.headers.get("x-lianki-client")?.slice(0, 100) || undefined;
+    // op "attachment" reads the thread: chat:read, as read/listen (never eval).
     const v = await this.check(
-      op === "lane" || op === "read-ack" ? "read" : op,
+      op === "lane" || op === "read-ack" || op === "attachment" ? "read" : op,
       { token: m[1] },
       client,
     );
@@ -563,6 +583,7 @@ export class TokenChat {
     if (!thread) return json({ ok: false, error: "blocked" }, 403);
     if (busyOp) return this.laneBusy(v, thread, body.busy as boolean, body.stuck === true);
     if (op === "lane") return this.laneOp(v, thread, body.state as "reader" | "left");
+    if (op === "attachment") return this.attachment(v, thread, String(body.id));
     if (op === "prepare") {
       const rpc = this.host.rpc();
       if (!rpc?.prepareChatTurn) return json({ ok: false, error: "unavailable" }, 503);
@@ -596,6 +617,15 @@ export class TokenChat {
       return json({ ok: true, thread: thread === OWNER_THREAD ? "owner" : "own", lastReadSeq });
     }
     if (op === "read") {
+      const partnerStandardFlow =
+        (await this.host.partnerStandardOn?.().catch(() => false)) ?? false;
+      const visible = (lines: ChatMessage[]) =>
+        lines.map((line) => {
+          const m = forLane(line, v.lane);
+          if (partnerStandardFlow) return m;
+          const { coordination: _coordination, ...plain } = m;
+          return plain;
+        });
       // A read is presence: it stays for the read window (chat.presenceReadMin).
       const r = await this.record(v, thread);
       if (r) {
@@ -622,7 +652,8 @@ export class TokenChat {
           ok: true,
           thread: thread === OWNER_THREAD ? "owner" : "own",
           lane: v.lane,
-          messages: range.messages.map((line) => forLane(line, v.lane)),
+          messages: visible(range.messages),
+          partnerStandardFlow,
         });
       }
       if (body.afterSeq !== undefined) return json({ ok: false, error: "unavailable" }, 503);
@@ -631,7 +662,8 @@ export class TokenChat {
         ok: true,
         thread: thread === OWNER_THREAD ? "owner" : "own",
         lane: v.lane,
-        messages: list.map((x) => forLane(x, v.lane)),
+        messages: visible(list),
+        partnerStandardFlow,
       });
     }
     const who = await this.who(v, thread, mcp);
@@ -645,6 +677,53 @@ export class TokenChat {
         "status" in out ? out.status : 400,
       );
     return json({ ok: true, lane: v.lane, ...out });
+  }
+
+  /**
+   * op "attachment" (`lianki chat attachment get <id>`): a single-use download
+   * ticket (60 s) for one file posted in the token's own thread. Only an id on
+   * a line of that thread (no listing, no other ids), and the main Worker
+   * checks the file is that thread's account's (lib/inbox/thread-ticket.ts).
+   * Every refusal reads the same, so it tells nothing about other ids.
+   */
+  private async attachment(v: Verified, thread: string, id: string): Promise<Response> {
+    const rpc = this.host.rpc();
+    if (!rpc?.threadTicket) return json({ ok: false, error: "unavailable" }, 503);
+    const none = () => json({ ok: false, error: "no such attachment in this chat" }, 404);
+    const lines = await this.host.history(thread);
+    if (!lines.some((l) => l.attachments?.some((a) => a.id === id))) return none();
+    let a: Record<string, unknown> | null;
+    try {
+      a = (await rpc.threadTicket({
+        userId: v.userId,
+        owner: thread === OWNER_THREAD,
+        id,
+      })) as Record<string, unknown> | null;
+    } catch (e) {
+      console.error(
+        JSON.stringify({ msg: "debug.token-attachment-failed", error: String(e).slice(0, 200) }),
+      );
+      return json({ ok: false, error: "unavailable" }, 503);
+    }
+    if (a?.ok !== true || typeof a.ticket !== "string")
+      return a?.error === "busy" ? json({ ok: false, error: "busy" }, 503) : none();
+    // Ids and the lane only: never the ticket, never a name.
+    console.log(
+      JSON.stringify({
+        msg: "debug.token-attachment",
+        lane: v.lane,
+        owner: thread === OWNER_THREAD,
+      }),
+    );
+    return json({
+      ok: true,
+      item: a.item,
+      ticket: a.ticket,
+      exp: a.exp,
+      // Fetch it here with the ticket in this header (never in the URL: URLs are logged).
+      path: `/api/my/inbox/${id}`,
+      header: "x-inbox-ticket",
+    });
   }
 
   /**
