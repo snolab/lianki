@@ -1,0 +1,55 @@
+{
+  "name": "lianki",
+  "version": "0.6.0",
+  "description": "Command-line client for Lianki (FSRS spaced repetition), made for agents: progressive help, --json, stable exit codes.",
+  "type": "module",
+  "bin": {
+    "lianki": "lianki.mjs"
+  },
+  "files": [
+    "lianki.mjs",
+    "cli.mjs",
+    "chat-bridge.mjs",
+    "chat-receiver.mjs",
+    "chat-polish.mjs",
+    "chat-inbox.mjs",
+    "chat-seq.mjs",
+    "auth.mjs",
+    "mcp.mjs",
+    "mcp-tools.mjs",
+    "progress.mjs",
+    "api.mjs",
+    "README.md",
+    "LICENSE",
+    "app-publish.mjs"
+  ],
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "yargs": "^17.7.2",
+    "zod": "^4.3.6"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "lianki",
+    "fsrs",
+    "spaced-repetition",
+    "cli",
+    "flashcards",
+    "anki",
+    "agent"
+  ],
+  "homepage": "https://lianki.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/snolab/lianki.git",
+    "directory": "packages/lianki-cli"
+  },
+  "bugs": {
+    "url": "https://github.com/snolab/lianki/issues"
+  },
+  "author": "snomiao <snomiao@gmail.com>",
+  "license": "MIT",
+  "scripts": {}
+}

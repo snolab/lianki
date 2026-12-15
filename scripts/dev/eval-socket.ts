@@ -7,17 +7,36 @@
  */
 import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { evalStep, grantFileBody, readGrantFile, GRANT_INVALID } from "./eval-grant";
+import {
+  evalStep,
+  freshenedGrantFile,
+  grantFileBody,
+  readGrantFile,
+  readGrantToken,
+  GRANT_INVALID,
+} from "./eval-grant";
 
 export const BASE = (process.env.LIANKI_URL ?? "https://lianki.com").replace(/\/+$/, "");
 /** How long to wait for the pages' results after sending. */
 export const RESULT_MS = 20_000;
+
+/**
+ * LIANKI_TOKEN, when it is an API token (lk_…): eval.ts then runs code with it
+ * (it must hold `eval`; docs/secrets-and-auth.md, "Eval tokens") instead of the
+ * saved grant or a pairing. Anything else in it is ignored here.
+ */
+export function evalApiToken(
+  raw: string | undefined = process.env.LIANKI_TOKEN,
+): string | undefined {
+  const t = raw?.trim();
+  return t && /^lk_[0-9a-f]{64}$/.test(t) ? t : undefined;
+}
 const PAIR_MS = 2 * 60_000;
 
 export type Msg = Record<string, unknown> & { type?: string };
 
 /** The main checkout's root, shared by every worktree: where the grant tokens live. */
-function mainRoot() {
+export function mainRoot() {
   const git = Bun.spawnSync(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], {
     cwd: import.meta.dir,
   });
@@ -28,7 +47,7 @@ const tokenFile = (name: string, env: string) =>
   process.env[env] ? resolve(process.env[env]) : join(mainRoot(), name);
 /** The chat grant (30 days, chat only). */
 export const TOKEN_FILE = tokenFile(".debug-chat-token.json", "LIANKI_CHAT_TOKEN_FILE");
-/** The eval grant (8 hours, eval and chat). */
+/** The eval grant (eval and chat; its length is live config, debug.evalGrantHours). */
 export const EVAL_TOKEN_FILE = tokenFile(".debug-eval-token.json", "LIANKI_EVAL_TOKEN_FILE");
 const loadFrom = (file: string) => {
   let text: string | undefined;
@@ -41,8 +60,43 @@ export const saveTo = (file: string, token: string, until: number) => {
   writeFileSync(file, grantFileBody(token, until), { mode: 0o600 });
   chmodSync(file, 0o600);
 };
+/** A renewal (or a resume's until) for the eval token this socket holds: rewrite its file. */
+const freshen = (token: string, data: string) => {
+  if (!data.includes('"renewed"') && !data.includes('"approved"')) return;
+  try {
+    let text: string | undefined;
+    try {
+      text = readFileSync(EVAL_TOKEN_FILE, "utf8");
+    } catch {}
+    const m = JSON.parse(data) as Msg;
+    const body = freshenedGrantFile(text, token, m);
+    if (!body) return;
+    writeFileSync(EVAL_TOKEN_FILE, body, { mode: 0o600 });
+    chmodSync(EVAL_TOKEN_FILE, 0o600);
+    if (m.type === "renewed")
+      console.error(`Eval grant renewed until ${new Date(Number(m.until)).toLocaleString()}.`);
+  } catch {}
+};
+/**
+ * The hub renews the eval grant on use (docs/monitoring.md, "Renewal"): keep
+ * the token file's `until` in step on every socket holding it — resumed, or
+ * just paired — so the next run resumes instead of pairing.
+ */
+export const keepFresh = (ws: Pick<WebSocket, "addEventListener">, token: string) =>
+  ws.addEventListener("message", (e) => freshen(token, String((e as MessageEvent).data)));
 export const loadToken = () => loadFrom(TOKEN_FILE);
-export const loadEvalToken = () => loadFrom(EVAL_TOKEN_FILE);
+/**
+ * The saved eval token, whatever its file's `until` says: that is only a hint
+ * (the hub may have renewed it while no socket was here to hear), so the hub
+ * decides — a lapsed one is refused with 4498, and only then do we pair.
+ */
+export const loadEvalToken = () => {
+  try {
+    return readGrantToken(readFileSync(EVAL_TOKEN_FILE, "utf8"));
+  } catch {
+    return undefined;
+  }
+};
 /** A grant that may chat: the chat grant, else the eval grant (eval implies chat). */
 export const chatGrant = () => {
   const chat = loadToken();
@@ -91,12 +145,14 @@ export function controller({ label, labelFlag, forEmail, noPair, node, agent }: 
     forEmail?: string,
     scope: "chat" | "eval" = "eval",
     beat = false,
-  ) =>
-    token
-      ? new WebSocket(controlUrl(token, forEmail, scope, beat), {
-          headers: { "x-debug-token": token },
-        } as unknown as string[])
-      : new WebSocket(controlUrl(undefined, undefined, scope));
+  ) => {
+    if (!token) return new WebSocket(controlUrl(undefined, undefined, scope));
+    const ws = new WebSocket(controlUrl(token, forEmail, scope, beat), {
+      headers: { "x-debug-token": token },
+    } as unknown as string[]);
+    keepFresh(ws, token);
+    return ws;
+  };
 
   /**
    * Open the controller socket and wait for the owner's answer — once: a
@@ -127,13 +183,16 @@ export function controller({ label, labelFlag, forEmail, noPair, node, agent }: 
           );
         else if (m.type === "pending")
           console.error(
-            `Pairing as "${label}" (code and chat, 8 hours). On the page, tap Allow if it shows code  ${m.code}`,
+            `Pairing as "${label}" (code and chat; the page says for how long). On the page, tap Allow if it shows code  ${m.code}`,
           );
         else if (m.type === "approved") {
           clearTimeout(give);
           ws.onmessage = null;
-          if (!forEmail && typeof m.token === "string")
+          if (!forEmail && typeof m.token === "string") {
             saveTo(EVAL_TOKEN_FILE, m.token, Number(m.until));
+            // This socket now holds the grant: follow its renewals too (a long `serve`).
+            keepFresh(ws, m.token);
+          }
           console.error(`Approved until ${new Date(Number(m.until)).toLocaleTimeString()}.`);
           resolve(ws);
         } else if (m.type === "error" || m.type === "denied" || m.type === "expired") {
@@ -182,6 +241,44 @@ export function controller({ label, labelFlag, forEmail, noPair, node, agent }: 
     });
   }
 
+  /**
+   * Connect with an eval token (docs/secrets-and-auth.md, "Eval tokens"): the
+   * hub asks lianki.com about it and approves without a tap, or refuses it
+   * (closed with GRANT_INVALID: `refused`). Anything else rejects.
+   */
+  function tokenEval(apiToken: string): Promise<{ ws: WebSocket } | { refused: string }> {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(controlUrl(undefined, undefined, "eval"), {
+        headers: { authorization: `Bearer ${apiToken}` },
+      } as unknown as string[]);
+      const give = setTimeout(() => {
+        ws.close();
+        reject(new Error("no answer from the hub within 15 s"));
+      }, 15_000);
+      ws.onmessage = (e) => {
+        const m = JSON.parse(String(e.data)) as Msg;
+        if (m.type === "error") console.error(String(m.error));
+        if (m.type !== "approved") return;
+        clearTimeout(give);
+        ws.onmessage = null;
+        ws.onclose = null;
+        console.error(
+          `Eval token accepted until ${new Date(Number(m.until)).toISOString()} (LIANKI_TOKEN).`,
+        );
+        resolve({ ws });
+      };
+      ws.onclose = (e) => {
+        clearTimeout(give);
+        const why = `${e.code}${e.reason ? ` ${e.reason}` : ""}`;
+        if (e.code === GRANT_INVALID)
+          resolve({
+            refused: `LIANKI_TOKEN is not an eval token (${why}): it needs the eval permission, the site owner's account, and not to be expired or revoked`,
+          });
+        else reject(new Error(`eval token: socket closed (${why})`));
+      };
+    });
+  }
+
   /** Whether this process has asked the owner already: it does so at most once. */
   let paired = false;
 
@@ -192,6 +289,14 @@ export function controller({ label, labelFlag, forEmail, noPair, node, agent }: 
    * it never falls back to prompting. (evalStep has the rules.)
    */
   async function evalSocket(): Promise<WebSocket> {
+    // An eval token (LIANKI_TOKEN with `eval`): no saved grant, no pairing. A
+    // lane's chat-only token is refused here; then the saved grant, as before.
+    const apiToken = forEmail ? undefined : evalApiToken();
+    if (apiToken) {
+      const r = await tokenEval(apiToken);
+      if ("ws" in r) return r.ws;
+      console.error(`${r.refused}; using the saved eval grant instead.`);
+    }
     const token = forEmail ? undefined : loadEvalToken();
     let step = evalStep({ token, noPair, paired });
     if (step.kind === "resume") {

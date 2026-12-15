@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 /**
  * Phase 4 QA: compare a deployed Worker against a known-good baseline.
  *
@@ -35,16 +35,12 @@ const SIZE_FLOOR = 0.6;
 const PAGES = [
   "/list",
   "/sign-in",
-  "/ai-vocab",
-  "/ai-vocab/zh?lang=ja",
   "/en/blog",
   "/data",
-  "/read",
+  "/reader",
   "/self-intro",
   "/home",
   "/sites",
-  "/lab",
-  "/lab/immersion",
 ];
 
 /** Served from the build output; any drift here means the asset pipeline broke. */

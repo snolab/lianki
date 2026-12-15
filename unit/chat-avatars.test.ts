@@ -1,5 +1,46 @@
 import { describe, expect, it } from "bun:test";
-import { avatarSrcs, avatarView, lineAvatar } from "@lianki/debug-chat/avatar-rules";
+import {
+  RUN_GAP_MS,
+  avatarSrcs,
+  avatarView,
+  lineAvatar,
+  runStarts,
+  runsOf,
+} from "@lianki/debug-chat/avatar-rules";
+import { VOICE_HUES, speakerAvatar } from "@lianki/debug-chat/speaker-avatar";
+import { AUTO_GLYPHS } from "@lianki/debug-chat/svg-avatar";
+
+describe("runStarts (avatar grouping)", () => {
+  const at = (min: number) => min * 60_000;
+  it("shows the avatar on the first line of each run of one sender", () => {
+    const lines = [
+      { seed: "agent", at: at(0) },
+      { seed: "agent", at: at(1) },
+      { seed: "owner", at: at(2) },
+      { seed: "owner", at: at(2) },
+      { seed: "agent", at: at(3) },
+    ];
+    expect(runStarts(lines)).toEqual([true, false, true, false, true]);
+  });
+
+  it("a new node, or a long pause, starts a new run", () => {
+    expect(
+      runStarts([
+        { seed: "a", node: "/words/x", at: 0 },
+        { seed: "a", node: "/words/y", at: 1 },
+        { seed: "a", node: "/words/y", at: 2 + RUN_GAP_MS },
+        { seed: "a", node: "/words/y", at: 3 + RUN_GAP_MS },
+      ]),
+    ).toEqual([true, true, true, false]);
+    expect(runStarts([])).toEqual([]);
+  });
+
+  it("runsOf: the runs as index lists, each rendered as one inline paragraph", () => {
+    expect(runsOf([true, false, true, false, false, true])).toEqual([[0, 1], [2, 3, 4], [5]]);
+    expect(runsOf([false, false])).toEqual([[0, 1]]); // a first line always opens a run
+    expect(runsOf([])).toEqual([]);
+  });
+});
 import {
   type ChatMessage,
   MAX_AVATAR_URL,
@@ -204,5 +245,144 @@ describe("lineAvatar", () => {
     );
     expect(a.src).toEqual(["https://example.com/app.png", "https://example.com/s.png"]);
     expect(a.name).toBe("Grace");
+  });
+});
+
+describe("speaker avatars (another voice on an owner's voice line)", () => {
+  const viewer = { id: "v1", name: "Ada", avatars: ["https://example.com/now.png"] };
+  const voiceAvatar = (voice: string) => `voice-svg:${voice}`;
+  it("speakerAvatar: the same id, the same disc; the first voices all differ; oklch only", () => {
+    const a = speakerAvatar("s1");
+    expect(speakerAvatar("s1")).toEqual(a);
+    expect(a.hue).toBe(22.3); // s1: the seal red
+    expect(a.bg).toBe("oklch(0.58 0.15 22.3)");
+    expect(a.fg).toStartWith("oklch(");
+    expect(a.paths).toBe(AUTO_GLYPHS[a.glyph]!);
+    const first = Array.from({ length: VOICE_HUES.length }, (_, i) => speakerAvatar(`s${i + 1}`));
+    expect(new Set(first.map((v) => v.hue)).size).toBe(VOICE_HUES.length);
+    // The ninth wraps to the first hue, but with another glyph.
+    const ninth = speakerAvatar(`s${VOICE_HUES.length + 1}`);
+    expect(ninth.hue).toBe(a.hue);
+    expect(ninth.glyph).not.toBe(a.glyph);
+    // Any other id still gets a stable disc, from its hash.
+    expect(speakerAvatar("guest-7")).toEqual(speakerAvatar("guest-7"));
+    expect(VOICE_HUES.every((h) => h >= 0 && h < 360)).toBe(true);
+  });
+  it("an owner line in another voice gets that voice's disc, its own seed and the localized name", () => {
+    const m = line({ source: "stt", speaker: { decision: "other", voice: "s2" } });
+    expect(lineAvatar(m, { viewer, voiceAvatar, otherVoice: "Another voice" })).toEqual({
+      src: "voice-svg:s2",
+      name: "Another voice",
+      initialFrom: "Another voice",
+      seed: "voice:s2",
+      mine: true,
+    });
+    // Without a host renderer: its initial on the seed's colour, named by default.
+    expect(lineAvatar(m, { viewer })).toMatchObject({ src: undefined, name: "another voice" });
+    // Two voices: two seeds, so runStarts splits their lines into runs of their own.
+    const s1 = lineAvatar(line({ speaker: { decision: "other", voice: "s1" } }), {
+      viewer,
+      voiceAvatar,
+    });
+    expect(s1.seed).not.toBe("voice:s2");
+    expect(
+      runStarts([
+        { seed: s1.seed, at: 0 },
+        { seed: "voice:s2", at: 1 },
+        { seed: "voice:s2", at: 2 },
+      ]),
+    ).toEqual([true, true, false]);
+  });
+  it("his own voice, no voice id (no voiceprint, unknown), a friend's or an agent's line: as before", () => {
+    const own = lineAvatar(line({ speaker: { decision: "me", voice: "me" } }), {
+      viewer,
+      voiceAvatar,
+    });
+    expect(own).toMatchObject({ src: viewer.avatars, name: "you", seed: "v1" });
+    expect(
+      lineAvatar(line({ speaker: { decision: "other" } }), { viewer, voiceAvatar }),
+    ).toMatchObject({
+      src: viewer.avatars,
+      seed: "v1",
+    });
+    expect(
+      lineAvatar(line({ speaker: { decision: "unknown", reason: "no-print" } }), {
+        viewer,
+        voiceAvatar,
+      }).seed,
+    ).toBe("v1");
+    // An unknown voice with a cluster id is still drawn as him, marked unsure; only "other" gets its own disc.
+    const unsure = lineAvatar(line({ speaker: { decision: "unknown", voice: "s9" } }), {
+      viewer,
+      voiceAvatar,
+    });
+    expect(unsure).toMatchObject({ src: viewer.avatars, seed: "v1", unsure: true });
+    expect(
+      lineAvatar(line({ speaker: { decision: "other", voice: "s9" } }), { viewer, voiceAvatar })
+        .seed,
+    ).toBe("voice:s9");
+    // Only the owner's voice lines carry a Mac-signed voice; a friend's or an agent's never does.
+    expect(
+      lineAvatar(
+        line({ from: "friend", thread: "f1", speaker: { decision: "other", voice: "s1" } }),
+        {
+          viewer,
+          voiceAvatar,
+        },
+      ).seed,
+    ).toBe("f1");
+    expect(
+      lineAvatar(
+        line({ from: "agent", label: "li", speaker: { decision: "other", voice: "s1" } }),
+        {
+          voiceAvatar,
+        },
+      ).seed,
+    ).toBe("agent:li");
+  });
+});
+
+import { FOLD_OTHERS_FLAG, isLineFolded, isOtherVoice } from "@lianki/debug-chat/avatar-rules";
+
+describe("isOtherVoice helper", () => {
+  it("true when from owner and speaker decision is other or voice is not me", () => {
+    expect(isOtherVoice({ from: "owner", speaker: { decision: "other" } })).toBe(true);
+    expect(isOtherVoice({ from: "owner", speaker: { decision: "other", voice: "s1" } })).toBe(true);
+    // "unknown" is not "someone else": a short or soft sentence of his own stays his.
+    expect(isOtherVoice({ from: "owner", speaker: { decision: "unknown", voice: "s2" } })).toBe(
+      false,
+    );
+    expect(isOtherVoice({ from: "owner", speaker: { decision: "me", voice: "me" } })).toBe(false);
+    expect(isOtherVoice({ from: "owner", speaker: { decision: "unknown" } })).toBe(false);
+    expect(isOtherVoice({ from: "owner" })).toBe(false);
+    // Never true for agent or friend lines
+    expect(isOtherVoice({ from: "agent", speaker: { decision: "other", voice: "s1" } })).toBe(
+      false,
+    );
+    expect(isOtherVoice({ from: "friend", speaker: { decision: "other", voice: "s1" } })).toBe(
+      false,
+    );
+  });
+});
+
+describe("isLineFolded (voice.fold-others flag control)", () => {
+  const otherMsg = { from: "owner" as const, speaker: { decision: "other" as const, voice: "s1" } };
+  const myMsg = { from: "owner" as const, speaker: { decision: "me" as const, voice: "me" } };
+
+  it("flag FOLD_OTHERS_FLAG is voice.fold-others", () => {
+    expect(FOLD_OTHERS_FLAG).toBe("voice.fold-others");
+  });
+
+  it("flag ON (default): folds other-voice lines unless expanded in tab session", () => {
+    expect(isLineFolded(otherMsg, new Set(), "msg1")).toBe(true);
+    expect(isLineFolded(otherMsg, new Set(), "msg1", true)).toBe(true);
+    expect(isLineFolded(otherMsg, new Set(["msg1"]), "msg1", true)).toBe(false);
+    expect(isLineFolded(myMsg, new Set(), "msg2", true)).toBe(false);
+  });
+
+  it("flag OFF: never folds even if speaker is other", () => {
+    expect(isLineFolded(otherMsg, new Set(), "msg1", false)).toBe(false);
+    expect(isLineFolded(otherMsg, new Set(["msg1"]), "msg1", false)).toBe(false);
+    expect(isLineFolded(myMsg, new Set(), "msg2", false)).toBe(false);
   });
 });

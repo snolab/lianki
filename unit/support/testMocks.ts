@@ -21,6 +21,8 @@ type Backend = "mongodb" | "d1";
 let notesCollection: unknown = null;
 let goalsCollection: unknown = null;
 let d1Database: unknown = null;
+let apiTokensCollection: unknown = null;
+let blobs: unknown = null;
 let backend: Backend = "mongodb";
 
 /** Point `getFSRSNotesCollection()` at this collection for the current file. */
@@ -36,6 +38,16 @@ export function useGoalsCollection(value: unknown) {
 /** Point `getD1()` at this database for the current file. */
 export function useD1(value: unknown) {
   d1Database = value;
+}
+
+/** Point `getBlobs()` (R2) at this stand-in for the current file; null throws. */
+export function useBlobs(value: unknown) {
+  blobs = value;
+}
+
+/** Point `getApiTokensCollection()` (the Mongo ApiTokens) at this collection. */
+export function useApiTokensCollection(value: unknown) {
+  apiTokensCollection = value;
 }
 
 /**
@@ -60,10 +72,19 @@ mock.module("@/app/getRoadmapGoalsCollection", () => ({
   getRoadmapGoalsCollection: () => goalsCollection,
 }));
 
+mock.module("@/lib/getApiTokensCollection", () => ({
+  getApiTokensCollection: () => apiTokensCollection,
+}));
+
 mock.module("@/lib/d1", () => ({
   dbBackend: () => backend,
   getD1: () => d1Database,
   getBlobs: () => {
+    if (blobs) return blobs;
     throw new Error("getBlobs() is not stubbed for unit tests");
   },
+  // Every export of lib/d1, as outside a Worker request: the mock is process-wide,
+  // so a file loaded after this one that imports a missing name fails to link.
+  cfRequestProps: () => undefined,
+  workerWaitUntil: () => false,
 }));

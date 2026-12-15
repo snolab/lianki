@@ -17,10 +17,18 @@
  */
 import type { UiStrings } from "./ui-strings";
 import { voice } from "./voice";
-import type { ChatMessage, VoiceTiming } from "./wire";
+import type { ChatMessage, SttTag, VoiceTiming } from "./wire";
 
-/** One utterance's marks while it is on its way (keyed by the mic's seq). */
-export type UttMarks = VoiceTiming & { dropped?: boolean };
+/**
+ * One utterance's marks while it is on its way (keyed by the mic's seq).
+ * `stt`: which recognizer made its final (MicButton), sent beside the line's timing.
+ */
+export type UttMarks = VoiceTiming & {
+  dropped?: boolean;
+  stt?: SttTag;
+  /** The repetition guard cut a loop off its final (stt-repeat.ts): noted on the line's SttTag. */
+  repeat?: "trimmed";
+};
 
 /** A voice line after it was sent, until its reply (and its first sound). */
 export type LatencyRecord = {
@@ -104,7 +112,7 @@ export function breakdown(r: Pick<LatencyRecord, "timing"> & Partial<LatencyReco
 export function pickTiming(
   marks: ReadonlyMap<number, UttMarks>,
   now: number,
-): { timing: VoiceTiming; used: number[] } | undefined {
+): { timing: VoiceTiming; used: number[]; stt?: SttTag } | undefined {
   let best: [number, UttMarks] | undefined;
   for (const e of marks) {
     const m = e[1];
@@ -114,8 +122,14 @@ export function pickTiming(
   if (!best) return undefined;
   const end = best[1].t_speechEnd as number;
   const used = [...marks].filter(([, m]) => (m.t_speechEnd ?? 0) <= end).map(([k]) => k);
-  const { dropped: _d, ...timing } = best[1];
-  return { timing: { ...timing, t_sent: now }, used };
+  const { dropped: _d, stt: tag, repeat: _r, ...timing } = best[1];
+  // Any utterance of the line had a loop cut off: the line's tag says so.
+  const cut = used.some((k) => marks.get(k)?.repeat === "trimmed");
+  const stt = tag && cut ? { ...tag, repeat: "trimmed" as const } : tag;
+  // A line joined from several utterances began when the first of them did.
+  const starts = used.flatMap((k) => marks.get(k)?.t_speechStart ?? []);
+  if (starts.length) timing.t_speechStart = Math.min(...starts);
+  return { timing: { ...timing, t_sent: now }, used, ...(stt ? { stt } : {}) };
 }
 
 /** Seconds with one decimal, for the menu. */
@@ -148,6 +162,97 @@ export function latencyRows(
     ...(b.totalMs !== undefined ? { total: secs(b.totalMs) } : {}),
     parts: parts.filter((p) => p[1] !== undefined).map(([k, v]) => [k, secs(v as number)]),
   };
+}
+
+/** The labels of the two-line latency readout (ui-strings.ts). */
+export type LatencyLineLabels = Pick<
+  UiStrings,
+  | "latSpeechLine"
+  | "latReplyLine"
+  | "latTotal"
+  | "latPause"
+  | "latRecog"
+  | "latLocal"
+  | "latCloud"
+  | "latSend"
+  | "latHub"
+  | "latToAgent"
+  | "latAgent"
+  | "latVoiceStart"
+  | "latOther"
+>;
+type Group = { total: string; parts: [string, string][] };
+/** An "other" part shows the rest once it reaches this (so the parts add up). */
+export const OTHER_MIN_MS = 50;
+
+/**
+ * The menu's latency, as two lines whose parts each add up to their total:
+ * - speech → text (sent): the pause detection, the recognition (local or
+ *   cloud), the page's own steps (encode, wait, send);
+ * - the reply: to the agent (its listener's busy beat, else the hub's copy
+ *   back), the agent's turn, the voice's start;
+ * and the overall total. Where the measured parts fall short of a line's
+ * span, an "other" part holds the rest. Pure: from one record.
+ */
+export function latencyLines(
+  r: Pick<LatencyRecord, "timing"> & Partial<LatencyRecord>,
+  l: LatencyLineLabels,
+  via?: "local" | "cloud",
+): { total?: string; speech?: Group; reply?: Group } {
+  const t = r.timing;
+  const start = t.t_lastVoice ?? t.t_speechEnd;
+  const end = r.t_audible ?? r.t_reply;
+  const group = (span: number | undefined, parts: [string, number | undefined][]) => {
+    if (span === undefined) return undefined;
+    const known = parts.filter((p): p is [string, number] => p[1] !== undefined);
+    const rest = span - known.reduce((a, p) => a + p[1], 0);
+    if (rest >= OTHER_MIN_MS) known.push([l.latOther, rest]);
+    return { total: secs(span), parts: known.map(([k, v]) => [k, secs(v)] as [string, string]) };
+  };
+  const own = [diff(t.t_speechEnd, t.t_uploadStart), diff(t.t_sttDone, t.t_shown), diff(t.t_shown ?? t.t_sttDone, t.t_sent)]
+    .filter((x) => x !== undefined) as number[];
+  const recog = via ? `${l.latRecog} (${via === "local" ? l.latLocal : l.latCloud})` : l.latRecog;
+  const speech = group(diff(start, t.t_sent), [
+    [l.latPause, diff(t.t_lastVoice, t.t_speechEnd)],
+    [recog, diff(t.t_uploadStart, t.t_sttDone)],
+    [l.latSend, own.length ? own.reduce((a, x) => a + x, 0) : undefined],
+  ]);
+  const heardAt = r.t_ack ?? r.t_echo;
+  const reply = group(diff(t.t_sent, end), [
+    [r.t_ack !== undefined ? l.latToAgent : l.latHub, diff(t.t_sent, heardAt)],
+    [l.latAgent, diff(heardAt ?? t.t_sent, r.t_reply)],
+    [l.latVoiceStart, diff(r.t_reply, r.t_audible)],
+  ]);
+  const total = diff(start, end);
+  return {
+    ...(total !== undefined ? { total: secs(total) } : {}),
+    ...(speech ? { speech } : {}),
+    ...(reply ? { reply } : {}),
+  };
+}
+
+/**
+ * Which recognizer made each final (MicButton): the owner's Mac (local) or
+ * the route (cloud), with when it finished, so the menu can say which one
+ * a record's text came from (matched by time: the wire's timing carries
+ * numbers only). On globalThis: kept across a hot swap.
+ */
+export function sttVia(): { at: number; via: "local" | "cloud" }[] {
+  const g = globalThis as { __lkSttVia?: { at: number; via: "local" | "cloud" }[] };
+  return (g.__lkSttVia ??= []);
+}
+export function noteSttVia(via: "local" | "cloud", at = Date.now()) {
+  const l = sttVia();
+  l.push({ at, via });
+  if (l.length > 20) l.shift();
+}
+/** The recognizer of the final that finished nearest `t` (within 2 s). */
+export function viaAt(t: number | undefined): "local" | "cloud" | undefined {
+  if (t === undefined) return undefined;
+  let best: { at: number; via: "local" | "cloud" } | undefined;
+  for (const e of sttVia())
+    if (Math.abs(e.at - t) <= 2000 && (!best || Math.abs(e.at - t) < Math.abs(best.at - t))) best = e;
+  return best?.via;
 }
 
 /** Marks older than this are forgotten (an utterance that never made it). */
@@ -187,6 +292,13 @@ export function createLatency(d: {
     });
     for (const f of subs) f();
   };
+  /** A voice line is about to go out: its timing and recognizer (empty if the mic left none). */
+  const takeLine = (): { timing?: VoiceTiming; stt?: SttTag } => {
+    const p = pickTiming(marks, now());
+    if (!p) return {};
+    for (const k of p.used) marks.delete(k);
+    return { timing: p.timing, ...(p.stt ? { stt: p.stt } : {}) };
+  };
   return {
     /**
      * The mic's marks for utterance `seq`. One with `t_speechEnd` starts the
@@ -206,12 +318,9 @@ export function createLatency(d: {
         if (!m.dropped && m.t_sttDone !== undefined && m.t_shown === undefined) m.t_shown = t;
     },
     /** A voice line is about to go out: its timing (undefined if the mic left none). */
-    take(): VoiceTiming | undefined {
-      const p = pickTiming(marks, now());
-      if (!p) return undefined;
-      for (const k of p.used) marks.delete(k);
-      return p.timing;
-    },
+    take: (): VoiceTiming | undefined => takeLine().timing,
+    /** The same, with the recognizer of that utterance (SttTag) when MicButton marked one. */
+    takeLine,
     /** The line went out with this id; an earlier record still open is closed as is. */
     sent(id: string, text: string, timing: VoiceTiming) {
       finish();
@@ -260,7 +369,7 @@ export function createLatency(d: {
 }
 
 const KEY = "__lkLatency";
-const V = 1;
+const V = 2;
 
 /**
  * The page's store, shared by every copy of this module (the deployed

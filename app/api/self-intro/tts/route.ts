@@ -1,3 +1,6 @@
+import { refusal } from "@/lib/payments/metered";
+import { paidSpeech } from "@/lib/payments/paid-calls";
+import { walletDb } from "@/lib/payments/wallet-db";
 import { NextRequest, NextResponse } from "next/server";
 import {
   isWorkersAiConfigured,
@@ -7,7 +10,8 @@ import {
 } from "@/lib/workers-ai";
 import { auth } from "@/auth";
 import { headers } from "next/headers";
-import { checkRateLimit } from "@/lib/rateLimit";
+import { routeLimit } from "@/lib/security/route-guard";
+import { accountKey } from "@/lib/security/throttle";
 import { logSanitizedError } from "@/lib/safeError";
 
 const MAX_TEXT_LENGTH = 500;
@@ -21,16 +25,16 @@ export async function POST(req: NextRequest) {
     const session = await auth.api.getSession({ headers: await headers() });
     const email = session?.user?.email;
     if (!email) {
-      return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+      return NextResponse.json({ error: "login-required" }, { status: 401 });
     }
 
-    const rateLimit = checkRateLimit(`self-intro-tts:${email}`, {
+    const rateLimit = await routeLimit(await accountKey("self-intro-tts", email), {
       windowMs: RATE_LIMIT_WINDOW_MS,
       max: RATE_LIMIT_MAX_REQUESTS,
     });
     if (!rateLimit.allowed) {
       return NextResponse.json(
-        { error: "Too many requests. Please retry later." },
+        { error: "rate-limited" },
         {
           status: 429,
           headers: {
@@ -44,19 +48,13 @@ export async function POST(req: NextRequest) {
 
     // Validate inputs
     if (typeof text !== "string" || text.length === 0 || text.length > MAX_TEXT_LENGTH) {
-      return NextResponse.json(
-        { error: `Text must be 1–${MAX_TEXT_LENGTH} characters` },
-        { status: 400 },
-      );
+      return NextResponse.json({ error: "invalid-text-length" }, { status: 400 });
     }
     if (!ALLOWED_VOICES.includes(voice)) {
-      return NextResponse.json(
-        { error: `Invalid voice. Allowed: ${ALLOWED_VOICES.join(", ")}` },
-        { status: 400 },
-      );
+      return NextResponse.json({ error: "invalid-voice" }, { status: 400 });
     }
     if (typeof speed !== "number" || speed < 0.25 || speed > 4.0) {
-      return NextResponse.json({ error: "Speed must be between 0.25 and 4.0" }, { status: 400 });
+      return NextResponse.json({ error: "invalid-speed" }, { status: 400 });
     }
 
     if (!isWorkersAiConfigured()) {
@@ -68,10 +66,14 @@ export async function POST(req: NextRequest) {
     // are accepted and ignored rather than rejected, which would break older
     // clients. `language` was already being sent and previously ignored; it is
     // what MeloTTS actually needs.
-    const { audio, contentType } = await workersAiSpeech({
+    const paid = await paidSpeech(
+      { userId: session!.user.id, email, db: walletDb() },
+      "self-intro.tts",
       text,
-      lang: resolveTtsLang(text, language),
-    });
+      () => workersAiSpeech({ text, lang: resolveTtsLang(text, language) }),
+    );
+    if (!paid.ok) return refusal(paid);
+    const { audio, contentType } = paid.value;
 
     // Extension follows the real container — MeloTTS returns WAV, not the MP3
     // Cloudflare documents.
@@ -84,6 +86,6 @@ export async function POST(req: NextRequest) {
     });
   } catch (error) {
     logSanitizedError("self-intro.tts", error);
-    return NextResponse.json({ error: "Failed to generate audio" }, { status: 500 });
+    return NextResponse.json({ error: "tts-failed" }, { status: 500 });
   }
 }

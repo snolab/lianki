@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { meaningLang, meaningText, prefetchOrder, sayParts } from "@/lib/words/say-parts";
-import { createSequencer } from "@/lib/words/sequence";
+import { createSequencer, rowReading } from "@/lib/words/sequence";
 
 describe("sayParts", () => {
-  test("word, then meaning, then example, each in its own language", () => {
+  test("word, then example, then meaning (the row's order), each in its own language", () => {
     expect(
       sayParts(
         { term: "maison", back: "house, home; household", ex: "Ma maison est grande." },
@@ -13,8 +13,8 @@ describe("sayParts", () => {
       ),
     ).toEqual([
       { kind: "word", text: "maison", lang: "fr" },
-      { kind: "meaning", text: "house", lang: "en" },
       { kind: "example", text: "Ma maison est grande.", lang: "fr" },
+      { kind: "meaning", text: "house", lang: "en" },
     ]);
   });
 
@@ -29,6 +29,113 @@ describe("sayParts", () => {
     ]);
   });
 
+  test("mixed-language example splits runs at every script switch with adjacent punctuation", () => {
+    expect(
+      sayParts(
+        { term: "islog", back: "记录日志", ex: "We log each event. (我们记录每个事件。)" },
+        "en",
+        false,
+        "zh",
+      ),
+    ).toEqual([
+      { kind: "word", text: "islog", lang: "en" },
+      { kind: "example", text: "We log each event.", lang: "en" },
+      { kind: "example", text: "我们记录每个事件。", lang: "zh" },
+      { kind: "meaning", text: "记录日志", lang: "zh" },
+    ]);
+
+    expect(
+      sayParts(
+        { term: "t", back: "", ex: "Use 中文 then continue in English." },
+        "en",
+        false,
+        "zh",
+      ).filter((p) => p.kind === "example"),
+    ).toEqual([
+      { kind: "example", text: "Use", lang: "en" },
+      { kind: "example", text: "中文", lang: "zh" },
+      { kind: "example", text: "then continue in English.", lang: "en" },
+    ]);
+
+    expect(
+      sayParts({ term: "t", back: "", ex: "我喜欢它。 I like it." }, "zh", false, "zh").filter(
+        (p) => p.kind === "example",
+      ),
+    ).toEqual([
+      { kind: "example", text: "我喜欢它。", lang: "zh" },
+      { kind: "example", text: "I like it.", lang: "en" },
+    ]);
+
+    expect(
+      sayParts({ term: "t", back: "", ex: "Say (hello 世界) now." }, "en", false, "zh").filter(
+        (p) => p.kind === "example",
+      ),
+    ).toEqual([
+      { kind: "example", text: "Say (hello", lang: "en" },
+      { kind: "example", text: "世界)", lang: "zh" },
+      { kind: "example", text: "now.", lang: "en" },
+    ]);
+
+    expect(
+      sayParts({ term: "t", back: "", ex: "I don't drink l'eau." }, "en", false, "zh").filter(
+        (p) => p.kind === "example",
+      ),
+    ).toEqual([{ kind: "example", text: "I don't drink l'eau.", lang: "en" }]);
+
+    expect(
+      sayParts({ term: "t", back: "", ex: "I don’t know." }, "en", false, "en").filter(
+        (p) => p.kind === "example",
+      ),
+    ).toEqual([{ kind: "example", text: "I don’t know.", lang: "en" }]);
+
+    expect(
+      sayParts(
+        { term: "t", back: "", ex: "Xin chào, tiếng Việt rất đẹp." },
+        "vi",
+        false,
+        "en",
+      ).filter((p) => p.kind === "example"),
+    ).toEqual([{ kind: "example", text: "Xin chào, tiếng Việt rất đẹp.", lang: "vi" }]);
+
+    expect(
+      sayParts(
+        { term: "t", back: "", ex: "tie\u0302\u0301ng Vie\u0323\u0302t" },
+        "vi",
+        false,
+        "en",
+      ).filter((p) => p.kind === "example"),
+    ).toEqual([{ kind: "example", text: "tie\u0302\u0301ng Vie\u0323\u0302t", lang: "vi" }]);
+
+    expect(
+      sayParts({ term: "t", back: "", ex: "مرحبا hello" }, "ar", false, "en").filter(
+        (p) => p.kind === "example",
+      ),
+    ).toEqual([
+      { kind: "example", text: "مرحبا", lang: "ar" },
+      { kind: "example", text: "hello", lang: "en" },
+    ]);
+
+    expect(
+      sayParts({ term: "t", back: "", ex: "Say مرحبا العالم now." }, "en", false, "en").filter(
+        (p) => p.kind === "example",
+      ),
+    ).toEqual([
+      { kind: "example", text: "Say", lang: "en" },
+      { kind: "example", text: "مرحبا العالم", lang: "ar" },
+      { kind: "example", text: "now.", lang: "en" },
+    ]);
+
+    expect(
+      sayParts({ term: "t", back: "", ex: "Say שלום now." }, "en", false, "en").filter(
+        (p) => p.kind === "example",
+      ),
+    ).toEqual([
+      { kind: "example", text: "Say", lang: "en" },
+      { kind: "example", text: "שלום", lang: "he" },
+      { kind: "example", text: "now.", lang: "en" },
+    ]);
+  });
+
   test("readingOnBack: the kana reading is the word; the meaning still follows", () => {
     expect(
       sayParts(
@@ -39,8 +146,8 @@ describe("sayParts", () => {
       ).map((p) => [p.kind, p.text, p.lang]),
     ).toEqual([
       ["word", "そと", "ja"],
-      ["meaning", "outside", "en"],
       ["example", "外は寒い。", "ja"],
+      ["meaning", "outside", "en"],
     ]);
   });
 
@@ -103,6 +210,33 @@ function rig() {
   };
   return { seq, said, pending, timers, tick, cancels: () => cancels };
 }
+
+describe("a shown row's reading (rowReading)", () => {
+  test("off (the default): the row's info is read once, then silence", () => {
+    const r = rig();
+    r.seq.play(["word", "meaning", "example"], rowReading(false));
+    expect(r.tick()).toBe(250);
+    for (let i = 0; i < 3; i++) {
+      r.pending[i](true);
+      if (i < 2) r.tick();
+    }
+    expect(r.said).toEqual(["word", "meaning", "example"]);
+    expect(r.timers).toHaveLength(0);
+  });
+
+  test("Read on a loop: it starts over until the next play or stop", () => {
+    const r = rig();
+    r.seq.play(["word", "meaning"], rowReading(true));
+    r.tick();
+    r.pending[0](true);
+    r.tick();
+    r.pending[1](true);
+    expect(r.tick()).toBe(1200);
+    expect(r.said).toEqual(["word", "meaning", "word"]);
+    r.seq.stop(); // graded or left
+    expect(r.timers).toHaveLength(0);
+  });
+});
 
 describe("sequencer", () => {
   test("plays the parts in order, 150 ms apart, once", () => {
@@ -193,4 +327,18 @@ describe("sequencer", () => {
     r.seq.stop();
     expect(r.seq.playing()).toBeNull();
   });
+});
+
+test("a fixed English example preserves parentheses and leaves the separate translation silent", () => {
+  const ex = "The package (A) arrived.";
+  const parts = sayParts(
+    { term: "package", back: "包裹", ex, exTr: "包裹到了。" },
+    "en",
+    false,
+    "zh",
+  );
+  expect(parts.filter((p) => p.kind === "example")).toEqual([
+    { kind: "example", lang: "en", text: ex },
+  ]);
+  expect(parts.some((p) => p.text === "包裹到了。")).toBe(false);
 });

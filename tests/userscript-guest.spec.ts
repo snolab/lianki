@@ -603,3 +603,35 @@ test.describe("Queue persistence across reviews", () => {
     expect(item.createdAt).toBeGreaterThan(0);
   });
 });
+
+// Review of #1193: the panel's key handler captures on the document, so it ran
+// before the focus editor's own and an "a" typed into the box rated the card.
+test.describe("Review focus editor", () => {
+  test("typing in the focus box edits the text and never rates the card", async ({ page }) => {
+    await setup(page, { status: 401 });
+    await openDialog(page);
+    const queueBefore = JSON.stringify((await gmJSON(page, "lk:queue")) ?? []);
+    const indexBefore = JSON.stringify(await gmJSON(page, "lk:card-index"));
+
+    // F opens the editor (dispatched: keyboard shortcuts are unreliable on about:blank).
+    await page.evaluate(() =>
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { code: "KeyF", key: "f", bubbles: true }),
+      ),
+    );
+    const input = page.locator("[data-lk-focus-input]");
+    await expect(input).toBeVisible();
+    await input.focus();
+    // A real keyboard into the real field: "a" is Again, "s" Hard, "d" Easy.
+    await page.keyboard.type("asd");
+    await expect(input).toHaveValue("asd");
+
+    expect(JSON.stringify((await gmJSON(page, "lk:queue")) ?? [])).toBe(queueBefore);
+    expect(JSON.stringify(await gmJSON(page, "lk:card-index"))).toBe(indexBefore);
+    await expect(input).toBeVisible(); // the dialog did not advance or close
+
+    await page.keyboard.press("Enter");
+    expect(await gmJSON(page, "lk:focus")).toMatchObject({ query: "asd" });
+    expect(JSON.stringify((await gmJSON(page, "lk:queue")) ?? [])).toBe(queueBefore);
+  });
+});

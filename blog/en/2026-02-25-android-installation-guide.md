@@ -20,7 +20,7 @@ tags:
 
 _Posted February 25, 2026 by [lianki.com](https://www.lianki.com)_
 
-Want to use Lianki's spaced repetition system on your Android phone or tablet? This comprehensive guide will show you how to install and use the Lianki userscript on Android devices.
+Want to use Lianki's spaced repetition system on your Android phone or tablet? This comprehensive guide will show you how to install and use the Lianki userscript on Android devices. The userscript brings **LiCards** to your browser — Lianki's way of turning any web page into a review card.
 
 ## Table of Contents
 
@@ -201,7 +201,7 @@ Regardless of browser/manager combination:
    Or use the keyboard shortcut: **Alt+F** (if your keyboard supports it)
 
 4. **Add the page**:
-   - Tap the floating **Lianki button** (if visible)
+   - Tap the floating **LiCards button** (🔖, if visible)
    - Or type `javascript:` in address bar and select Lianki
 
 5. **Confirm**:
@@ -210,17 +210,29 @@ Regardless of browser/manager combination:
 
 ### Reviewing Cards
 
-1. **Visit Lianki Dashboard**:
+With the userscript installed, a due card's own page opens with the LiCards review dialog — grade it there.
+
+Without it (or on a browser that can't run userscripts), review on the site:
+
+1. **Open the review page**:
 
    ```
-   https://www.lianki.com/list
+   https://lianki.com/review
    ```
 
-2. **Start Review**:
-   - Tap "**Next card**" button to begin reviewing
+   (also **Home → LiCards → Review**, or "**Next card**" on your card list)
 
-3. **Review with Touch**:
-   - Tap buttons: **Again** / **Hard** / **Good** / **Easy**
+2. **Tap "Open this card"**: the card's page opens in a new tab. You tap it yourself, so the browser doesn't block it as a pop-up. After the first card, grading opens the next card's tab for you.
+
+3. **Read it, then come back**: press **Back** or close the tab. The page asks **"How did this card feel?"** the moment you're back.
+
+4. **Grade with touch**:
+   - Tap **Again** / **Hard** / **Good** / **Easy** — each shows when the card comes back
+   - The next card loads on the same page; when none is left you'll see "**All reviews done for today**"
+
+The top of the review page shows these steps side by side with the userscript's (switch between iPhone and Android there, and fold it away once you know it).
+
+**Bookmarklet**: the review page also offers a bookmarklet. Copy its code, bookmark any page, edit the bookmark so its URL is the code, and name it "LiCards". On a card's page, type "LiCards" in the address bar and tap the bookmark: the card opens on lianki.com, ready to grade. It can't grade on the page itself — browsers don't send your Lianki sign-in to other websites — which is one reason the userscript is still the better experience.
 
 4. **Keyboard Shortcuts** (if you have a physical keyboard):
    - `H` or `4`: Easy
@@ -231,7 +243,7 @@ Regardless of browser/manager combination:
 
 ### Mobile-Friendly Tips
 
-- **Tap the floating button**: Lianki adds a floating action button for easy access
+- **Tap the floating button**: LiCards adds a floating action button for easy access
 - **Use landscape mode**: Better for reading long articles
 - **Enable dark mode**: Easier on the eyes (Firefox Settings → Theme)
 - **Pin Lianki tab**: Keep the `/list` page open for quick access

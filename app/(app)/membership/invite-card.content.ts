@@ -1,7 +1,8 @@
 import { t, type DeclarationContent } from "intlayer";
+import { describeKeys } from "@/lib/i18n-context";
 
 /** Strings for the invite card and gift-code box on /membership (lib/referrals). */
-const inviteCardContent = {
+const dictionary = {
   key: "invite-card",
   content: {
     title: t({
@@ -95,22 +96,22 @@ const inviteCardContent = {
       mr: "शेअर करा",
     }),
     shareText: t({
-      en: "Learn languages with spaced repetition on Lianki. This link gives you 30 extra days of trial:",
-      zh: "在 Lianki 用间隔重复学语言。用这个链接注册多送 30 天试用：",
-      ja: "Lianki で間隔反復を使って語学を学ぼう。このリンクから登録すると試用期間が 30 日延長されます：",
-      ko: "Lianki에서 간격 반복으로 언어를 배워 보세요. 이 링크로 가입하면 체험 기간이 30일 늘어납니다:",
-      hi: "Lianki पर स्पेस्ड रिपिटिशन से भाषाएँ सीखें। इस लिंक से 30 दिन का अतिरिक्त ट्रायल मिलेगा:",
-      es: "Aprende idiomas con repetición espaciada en Lianki. Este enlace te da 30 días extra de prueba:",
-      fr: "Apprenez des langues par répétition espacée sur Lianki. Ce lien vous offre 30 jours d'essai en plus :",
-      ar: "تعلّم اللغات بالتكرار المتباعد على Lianki. هذا الرابط يمنحك 30 يومًا إضافية من التجربة:",
-      bn: "Lianki-তে স্পেসড রিপিটিশনে ভাষা শিখুন। এই লিংকে ৩০ দিন অতিরিক্ত ট্রায়াল পাবেন:",
-      pt: "Aprenda idiomas com repetição espaçada no Lianki. Este link dá 30 dias extras de teste:",
-      ru: "Учите языки с интервальным повторением в Lianki. По этой ссылке — 30 дополнительных дней пробного периода:",
-      ur: "Lianki پر اسپیسڈ ریپیٹیشن سے زبانیں سیکھیں۔ اس لنک سے 30 اضافی ٹرائل دن ملیں گے:",
-      id: "Belajar bahasa dengan pengulangan berjarak di Lianki. Tautan ini memberi 30 hari uji coba tambahan:",
-      de: "Lerne Sprachen mit verteilter Wiederholung auf Lianki. Mit diesem Link bekommst du 30 zusätzliche Testtage:",
-      sw: "Jifunze lugha kwa marudio yaliyopangwa kwenye Lianki. Kiungo hiki kinakupa siku 30 za ziada za majaribio:",
-      mr: "Lianki वर स्पेस्ड रिपिटिशनने भाषा शिका. या लिंकने 30 दिवस अतिरिक्त ट्रायल मिळेल:",
+      en: "Learn languages on Lianki. This link gives you 30 extra days of trial:",
+      zh: "在 Lianki 学语言。用这个链接注册多送 30 天试用：",
+      ja: "Lianki で語学を学ぼう。このリンクから登録すると試用期間が 30 日延長されます：",
+      ko: "Lianki에서 언어를 배워 보세요. 이 링크로 가입하면 체험 기간이 30일 늘어납니다:",
+      hi: "Lianki पर भाषाएँ सीखें। इस लिंक से 30 दिन का अतिरिक्त ट्रायल मिलेगा:",
+      es: "Aprende idiomas en Lianki. Este enlace te da 30 días extra de prueba:",
+      fr: "Apprenez des langues sur Lianki. Ce lien vous offre 30 jours d'essai en plus :",
+      ar: "تعلّم اللغات على Lianki. هذا الرابط يمنحك 30 يومًا إضافية من التجربة:",
+      bn: "Lianki-তে ভাষা শিখুন। এই লিংকে ৩০ দিন অতিরিক্ত ট্রায়াল পাবেন:",
+      pt: "Aprenda idiomas no Lianki. Este link dá 30 dias extras de teste:",
+      ru: "Учите языки в Lianki. По этой ссылке — 30 дополнительных дней пробного периода:",
+      ur: "Lianki پر زبانیں سیکھیں۔ اس لنک سے 30 اضافی ٹرائل دن ملیں گے:",
+      id: "Belajar bahasa di Lianki. Tautan ini memberi 30 hari uji coba tambahan:",
+      de: "Lerne Sprachen auf Lianki. Mit diesem Link bekommst du 30 zusätzliche Testtage:",
+      sw: "Jifunze lugha kwenye Lianki. Kiungo hiki kinakupa siku 30 za ziada za majaribio:",
+      mr: "Lianki वर भाषा शिका. या लिंकने 30 दिवस अतिरिक्त ट्रायल मिळेल:",
     }),
     invited: t({
       en: "Invited",
@@ -256,6 +257,24 @@ const inviteCardContent = {
       sw: "Msimbo huo haufanyi kazi: huenda umekosewa, umeisha muda au umetumika wote.",
       mr: "हा कोड चालत नाही: चुकीचा टाइप, कालबाह्य किंवा संपलेला असू शकतो.",
     }),
+    giftCredits: t({
+      en: "Done: {credits} added to your balance.",
+      zh: "成功：余额已增加 {credits}。",
+      ja: "完了：残高に {credits} が追加されました。",
+      ko: "완료: 잔액에 {credits}이(가) 추가되었습니다.",
+      hi: "हो गया: आपके बैलेंस में जोड़ा गया — {credits}।",
+      es: "Listo: tu saldo recibió {credits}.",
+      fr: "C'est fait : votre solde a reçu {credits}.",
+      ar: "تمت إضافة {credits} إلى رصيدك.",
+      bn: "সম্পন্ন: আপনার ব্যালেন্সে {credits} যোগ হয়েছে।",
+      pt: "Pronto: seu saldo recebeu {credits}.",
+      ru: "Готово: на баланс зачислено {credits}.",
+      ur: "ہو گیا: آپ کے بیلنس میں شامل — {credits}۔",
+      id: "Selesai: {credits} ditambahkan ke saldomu.",
+      de: "Erledigt: deinem Guthaben gutgeschrieben – {credits}.",
+      sw: "Imekamilika: salio lako limeongezewa {credits}.",
+      mr: "झाले: तुमच्या शिलकीत जमा — {credits}.",
+    }),
     giftUsed: t({
       en: "You've already used this code.",
       zh: "你已经用过这个码了。",
@@ -275,6 +294,33 @@ const inviteCardContent = {
       mr: "तुम्ही हा कोड आधीच वापरला आहे.",
     }),
   },
-} satisfies DeclarationContent;
+};
 
-export default inviteCardContent;
+const I = "/membership, the invite card:";
+const context: Record<keyof typeof dictionary.content, string> = {
+  title: `${I} the card's heading (h2). Invites friends to Lianki with a personal link. Imperative phrase.`,
+  description: `${I} the line under the heading explaining the referral rewards: extra trial days for the friend, Pro days for the inviter. Keep the numbers.`,
+  copy: `${I} button that copies the personal invite link to the clipboard. Imperative verb phrase.`,
+  copied: `${I} the copy button's label for a moment after the link was copied. Past participle, one word.`,
+  share: `${I} button that opens the phone's share sheet with the invite link. Imperative verb, one word.`,
+  shareText: `${I} the message sent with the invite link through the share sheet; the link follows after the colon. Lianki is a product name.`,
+  invited: `${I} label of a small stat: how many people signed up through the link. Past participle used as a noun.`,
+  active: `${I} label of a small stat: how many invited friends became active learners. Adjective used as a noun.`,
+  earned: `${I} label of a small stat: Pro days the inviter earned in the last 12 months. Noun phrase.`,
+  giftTitle: `${I} heading of the gift code box below the invite stats. A short question.`,
+  giftPlaceholder: `${I} placeholder inside the field where a gift code is typed. Noun phrase.`,
+  redeem: `${I} button that redeems the typed gift code. Imperative verb, one word.`,
+  giftOk: `${I} success notice after a gift code that gives Pro days. {days} is a number; keep it.`,
+  giftBad: `${I} error notice when the gift code is invalid, expired or used up. Full sentence.`,
+  giftCredits: `${I} success notice after a gift code that gives wallet credits. {credits} is an amount already in credits with its unit, e.g. '1,200 credits' or '1 credit' — not money; do not add a currency or the word credits again, and word the sentence so it reads right for one credit and for many (no plural agreement on {credits}). Keep {credits}.`,
+  giftUsed: `${I} error notice when this user already redeemed the code. Full sentence.`,
+};
+
+export default {
+  ...dictionary,
+  title: "/membership — invite friends and gift codes",
+  description: describeKeys(
+    "The invite card on /membership: a personal referral link with its results, and a box to redeem gift codes (Pro days and/or wallet credits). Lianki is a product name, not translated.",
+    context,
+  ),
+} satisfies DeclarationContent;

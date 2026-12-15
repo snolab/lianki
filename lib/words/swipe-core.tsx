@@ -52,6 +52,8 @@ import {
 } from "./swipe-machine";
 import { followSwipe, releaseTrajectory, springStep, trajectoryEasing } from "./swipe-physics";
 import type { SwipeLevel, SwipeRating } from "./swipe";
+import { useLeaveGuard } from "@/lib/use-leave-guard";
+import { onPageLeave } from "@/lib/page-leave";
 
 /** Bump when a context value's shape or a hook's meaning changes (and the islands' contract versions). */
 export const SWIPE_CORE_IFACE = 1;
@@ -72,7 +74,8 @@ export const feelPrefsStore = createUiStore(
   "swipe-feel",
   1,
   { preset: DEFAULT_PREFS.preset, tweaks: DEFAULT_PREFS.tweaks },
-  { storage: "local", clean: cleanPrefs },
+  // Synced with the account (docs/prefs-sync.md): Heavy swipe and its tuning.
+  { storage: "account", clean: cleanPrefs },
 );
 /** The tuner panel open or not: UI state of this tab (sessionStorage, `lk:ui:swipe-tuner`). */
 export const tunerStore = createUiStore("swipe-tuner", 1, { open: false }, { storage: "session" });
@@ -276,6 +279,11 @@ export type GestureOptions = {
   holdMs: number;
   /** The list is (or just was) scrolling: a touch now only catches it. */
   scrolling?: () => boolean;
+  /**
+   * The slip may not slide or grade (it reads "↓ back": lib/words/requeue.ts).
+   * Asked as each gesture starts: the label flips on a timer, not a render.
+   */
+  locked?: () => boolean;
   onTap: (at: number) => void;
   onSwipe: (r: SwipeRating) => void;
   onSwipeStart?: () => void;
@@ -300,6 +308,8 @@ export function useSwipeGesture(opts: GestureOptions) {
   const o = useRef(opts);
   o.current = opts;
   const [phase, setPhase] = useState<SwipePhase>("idle");
+  // A card mid-gesture holds the deploy auto-reload (lib/page-dirty.ts), never the leave guard.
+  useLeaveGuard(phase !== "idle", ["reload"]);
   const g = useRef(IDLE);
   const el = useRef<HTMLElement | null>(null);
   const pos = useRef<(now: number) => number>(() => 0);
@@ -455,6 +465,22 @@ export function useSwipeGesture(opts: GestureOptions) {
     };
   }, []);
 
+  // The system can take the touch without a pointercancel reaching the card:
+  // Android's edge Back, an app switch, the shade (lib/page-leave.ts). The
+  // gesture ends as a cancel then: the slip goes home, nothing is graded.
+  useEffect(() => {
+    if (phase === "idle" || phase === "settling") return;
+    return onPageLeave(
+      () => {
+        const s = g.current.phase;
+        if (s === "idle" || s === "settling") return;
+        o.current.perf?.stop(s === "dragging" ? "swipe-cancel" : "scroll");
+        run({ type: "cancel" });
+      },
+      { blur: true },
+    );
+  }, [phase]);
+
   useEffect(
     () => () => {
       clearTimeout(holdTimer.current);
@@ -480,6 +506,7 @@ export function useSwipeGesture(opts: GestureOptions) {
         y: e.clientY,
         t: performance.now(),
         catching: o.current.scrolling?.() ?? false,
+        locked: o.current.locked?.() ?? false,
       });
     },
     onPointerMove: (e) => {

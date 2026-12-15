@@ -51,10 +51,18 @@ mic → Silero VAD (already on, 32 ms frames) → utterance Float32Array (onSpee
                                     └ hit ─▶ [speaker ok?] ─▶ cut audio after the keyword ─▶ upload rest; → active
 ```
 
+**With mic recordings on** (flag `voice.recordings`, owner 2026-11-14 03:38 JST,
+"包括被动模式"; [recordings.md](recordings.md)) a "no hit" utterance is no
+longer dropped on the phone: it goes to his own Mac's local STT for its text
+(never the cloud, never a public speech server) and, sealed, to his own
+account. It still never reaches the chat.
+
 - **Hook:** `createMic` gets an optional `gate(audio) → {pass, from?}`, called
   in `onSpeechEnd` before `d.upload`. In passive mode `d.stream()` returns
   undefined and partials are off, so nothing is streamed or uploaded while
   he is speaking. It stays pure and tested with fakes, as `mic.ts` is now.
+  The rest after "Linky" goes to the local STT (docs/local-stt.md) when its
+  socket is up, else to the cloud.
 - **Running per segment, not as a stream, saves the battery.** The VAD is
   already running all the time. KWS work is about 1 % of the speech time
   natively, maybe 3–5 % in WASM on an iPhone (to measure), and only while
@@ -167,13 +175,199 @@ Everything works on files. Nothing is played on the Mac.
 5. **Device cost:** load the WASM KWS on his iPhone and log ms per segment
    and the model load time with the existing latency record. Compare a
    30-minute passive session against VAD alone with the battery panel.
-6. **Shipping gate:** owner-only behind a localStorage flag (like
-   `lk:agent-local-stt`) until his real-recording FR is < 10 % in a café and
-   FA < 0.5/h.
+6. **Tuning gate:** the mic only goes passive after 3 rejections or when
+   the agent says so, and `lk:agent-wake` = `"0"` turns it off. Before
+   relying on it in a café, his real-recording FR should be < 10 % and FA
+   < 0.5/h.
 
-The offline scripts used for the first measurement (sherpa-onnx KWS over
-WAV/MP3, the babble mix, CAM++ scoring) go into `scripts/local-stt/` with
-the implementation PR.
+The offline scripts: `scripts/local-stt/wake-gen.py` (the synthetic set,
+Kokoro) and `scripts/local-stt/wake-eval.py` (sherpa-onnx KWS over it, his
+clips, the noisy copies and the agent's TTS). The CAM++ speaker check is
+on the Mac now, behind the KWS hit: [local-stt.md](local-stt.md), "Voiceprint".
+
+## Implementation (2026-10-31)
+
+| Piece                                                                                                                                                           | Where                                                                                                                 |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| State machine, the `LINKY` keyword (7 pronunciations), the cut after it                                                                                         | `packages/debug-chat/src/wake.ts`                                                                                     |
+| The spotter: a Blob Worker running `@sherpaw/kws@0.3.0` (sherpa-onnx WASM, Apache-2.0) with the zh-en 3M model (fp32, 13 MB, pinned Hugging Face commit)        | `packages/debug-chat/src/wake-kws.ts`                                                                                 |
+| The gate on each VAD segment, before upload, only in passive mode                                                                                               | `createMic` `wake` (`mic.ts`)                                                                                         |
+| Everyone's name as a wake word, names → tokens, clashes, the in-place reload (2026-11-14)                                                                       | `wake-names.ts`, `wake-tokens.ts`, `wake-lexicon.ts`; see "Names as wake words"                                       |
+| Mode, rejections, lazy load, never-deaf fallback, `__lkMic.wake(mode)`                                                                                          | `mic-session.ts`                                                                                                      |
+| The button: dashed violet ring (no text), zh/ja/en strings with translator context                                                                              | `MicButton.tsx`, `ui-strings.ts` (`wakeStrings`)                                                                      |
+| The chat lane: `{type: "wake", mode: "active" \| "passive" \| "ignored"}`, relayed to the thread's pages, not stored; each owner line carries `wake` (its mode) | `lib/dev-eval.ts`, `workers/push/src/debug.ts`, `app/components/DebugEval.tsx`, `bun scripts/dev/eval.ts wake <mode>` |
+| Browser end to end (fake mic from WAV files, nothing played)                                                                                                    | `bun scripts/dev/wake-word-qa.mjs --clip <wav> [--negative <wav>] [--save sent.wav]`                                  |
+
+- **Loading:** nothing loads until the mic first goes passive. Then about
+  12 MB of runtime (jsDelivr) and 13 MB of model (Hugging Face) are
+  fetched. Each file is checked against its SHA-256, including the glue JS,
+  which is imported from a Blob after the check, and kept in the Cache API
+  (`lk-wake-v1`). In Chromium the first load took 2.7–3.2 s on a fast line;
+  after a reload, 0.4 s from the cache.
+- **Cellular:** with nothing cached and `navigator.connection` saying
+  cellular or Save-Data, the download waits. The mic stays active and the
+  button notes "downloads on Wi-Fi". Safari has no `navigator.connection`,
+  so there it downloads.
+- **Cost:** 100–140 ms of Worker time per 3–5 s segment in headless
+  Chromium (RTF ≈ 0.03), only while someone talks in passive mode.
+- **The cut:** the words after "Linky" start at the last token's timestamp
+  (`KEYWORD_TAIL_S = 0`). +0.25 s lost "what's" of "Linky, what's next?"; 0
+  sent exactly "What's next?".
+- **Rejections** are empty and hallucinated finals, and the agent's
+  `ignored`. Echo drops (the agent's own voice) do not count.
+- **Switch (off by default since 2026-11-14):** the chat menu's **Wake word
+  (Linky)** sets localStorage `lk:agent-wake` = `"1"`; without it the mic is
+  never passive (no spotter, and the session refuses any move to passive,
+  rejects included). Turning it off while passive makes the mic active at
+  once. Owner: the mic kept going passive after lines that were not for the
+  agent (his humming, room talk), "给我默认关闭这个模式".
+- **Load timeout (2026-11-02):** `load()` gives up after `LOAD_TIMEOUT_MS`
+  (15 s): the spotter is "failed" (`{ev: "wake-kws", error: "load-timeout"}`),
+  the mic goes back to active (`kws-failed`), and an utterance that was
+  waiting on it is sent as an active one would be (`unchecked`). The Worker
+  keeps downloading; if it gets ready later, the next passive turn uses it.
+  The 15 s applies everywhere: on cellular nothing uncached is fetched
+  anyway. In `createMic`, a passive utterance never waits more than
+  `WAKE_GATE_MS` (30 s) for its verdict, so a stalled check cannot hold back
+  the transcripts after it in the ordered queue.
+- **The agents see the mode:** each owner line carries `wake` (`active` /
+  `passive`) and `wakeReason` (the WakeReason that put it there:
+  `wake-word`, `rejects`, `tap`, `agent`, `kws-failed`, `mic-on`), and
+  `eval.ts chat` prints both.
+
+## Tuning on his voice (2026-11-02)
+
+He reported "Linky" often not waking the mic (2026-11-01 23:53 JST,
+Android; STT heard "Lenky"). The first setting, 0.25 / 1.0 with five
+spellings, was tuned only on synthetic voices.
+
+**There are no real "Linky" recordings of him yet.** All 211 clips in
+`~/lianki-voice-clips` (the latest from 2026-10-31 23:26 JST) were checked by
+their sidecar transcripts: none has him saying "Linky". So recall on his
+own voice could not be measured. The positives below are the synthetic
+set (46 Kokoro English/accented + 12 Chinese-voice 林琪/林基). The
+negatives are his real clips, which is the set that decides false wakes.
+The sweep used the browser's fp32 model and the whole segment plus 1 s of
+silence, as `padForSpot` does. It ran on files only, with nothing played.
+
+| Setting                         | Positives (58) | +babble 10 dB | +babble 5 dB | **His clips (211)** | His noisy copies (48) | Adversarial (52) |
+| ------------------------------- | -------------- | ------------- | ------------ | ------------------- | --------------------- | ---------------- |
+| Before: 5 spellings, 0.25 / 1.0 | 46             | 43            | 39           | **0**               | 0                     | 9                |
+| After: 7 spellings, 0.15 / 1.5  | 47             | 44            | 41           | **0**               | 0                     | 12               |
+
+- The threshold barely matters on these sets. Across 0.05–0.30 × score
+  1.0–2.0, his clips gave **0 false wakes at every point**; positives moved
+  by at most 3. With 0 in 211, the 95 % upper bound is about 1.4 per 100
+  clips, so the ≤ 1 per 100 target cannot be told apart from zero yet.
+- **Added:** `L EH1 NG K IY0` ("Lenky") and `l ín k ī`. Neither changed a
+  synthetic hit; they are for how he actually says it.
+- **Not added: `l íng k ī`** (líng kī). With it, 2 of the 12 Chinese-voice
+  positives were lost and none gained, at every per-keyword boost tried
+  (0.5–2.5). It competes with the `l ín …` paths in the search.
+- The cost is near-misses: 3 more adversarial hits (12 of 52). Watch
+  `{ev: "wake-spot"}` for wakes he did not mean.
+- **Next:** record 30–50 real "Linky" utterances through the clip sink
+  (evaluation plan, step 2). Then rerun the sweep
+  (`scripts/local-stt/wake-eval.py`) with an equal number of his
+  non-Linky clips, and set the threshold from that.
+
+## Names as wake words (2026-11-14)
+
+Owner request (2026-11-14, about 05:20 JST): "Linky" should not be the only
+wake word. Everyone taking part is one: the agents' names and his own. The
+set follows renames during the chat, whether he renames an agent or the
+agent renames itself. Two names may not sound the same, but a rename is
+never refused.
+
+**The set** (`wake-names.ts`): LINKY first, then
+
+1. one entry per lane, under its name (coco, 杰咪, 小克), holding every other
+   way it is said: its aliases (`voices.ts` LANES: codex, agy, antigravity,
+   claude, 小可), lane-route's names, and the Chinese spellings STT makes of
+   them (可可, 扣扣, 杰米, 解密, 小客, 小课…; `laneSpellings`). Latin heard
+   spellings (gemini, codecs) are words of their own and stay out; "main"
+   and "chat" are words, not names;
+2. the main agent's name (the chat's `t.name`, "Learning Partner" by default,
+   or the localized name);
+3. the agents in the chat now (the presence list, `presence.ts`): the owner's
+   name for each, otherwise the token's own name;
+4. his own display name (the chat's `viewer.name`).
+
+`DebugChat` passes 2–4 to the page's one store (`wakeNames()`, on
+`globalThis`) whenever one of them changes. The store rebuilds the set and
+tells its listeners only when the keywords changed.
+
+**Names to tokens** (`wake-tokens.ts`, data in `wake-lexicon.ts`). The model
+takes keywords as its own tokens, never as text:
+
+- Chinese characters are written as a pinyin initial plus a toned final per
+  syllable (杰咪 → `j ié m ī`, 小克 → `x iǎo k è`), the same scheme as the
+  model's `keywords.txt`. The table has the most common reading of the 3,755
+  GB2312 level-1 characters plus a few that are common in given names. It
+  was made once with pinyin-pro, which is not a dependency. A polyphone gets
+  its most common reading.
+- Latin words: if the word is in the model's `en.phone` (CMU dict) entry for
+  our lanes or about 200 common given and agent names, that entry is used
+  (coco → `K OW1 K OW2`). An initialism (no vowel letter, or 2–4 capitals:
+  "mcp", "GPT") is spelled out letter by letter. Anything else goes through
+  small letter-to-sound rules (snomiao → `S N OW1 M IH0 AE0 OW0`). A wrong
+  guess only makes that name harder to wake on.
+- **Every tone** (`toneVariants`, 2026-11-14 fix): the model has one token
+  per toned final, so 杰咪 as `j ié m ī` alone missed him saying jié mǐ
+  (STT: 杰米) or jiě mì (解密), and coco as CMU phones missed 可可. Only 小克
+  woke, because 小客 and 小课 are `x iǎo k è` too. Each Chinese spelling now
+  wakes in every tone of each final (ü kept), up to 25 readings; a longer
+  name keeps its own tones only.
+- A name with any other character (kana, digits, emoji, a character missing
+  from the table) is skipped. Every token is checked against the model's
+  `tokens.txt`, because the spotter refuses an unknown one.
+
+**Clash rule.** A spelling or tone reading that clashes is left out of its
+name's entry; a name left with none is a clash. Two names clash when their tokens, ignoring stress and tone,
+are equal, when one is a prefix of the other ("Ann" / "Anna"), or, for names
+of at most 5 tokens, when they are one token apart ("coco" / "koko"). The
+name seen first keeps the sound, so a newcomer or a new name never takes it
+from one already there. Lanes come first, and LINKY's pronunciations come
+before everything. The clashing name stays the participant's name; it just
+is not a wake word. Skips and clashes are logged as
+`{ev: "wake-names", labels, skipped, clash}`.
+
+**Reload in place.** `createKws({keywords: wakeNames()})` starts the Worker
+with the set as it is at that moment. After that, each change is one
+`{type: "keywords"}` message, and the Worker calls the spotter's
+`setKeywords` (`@sherpaw/kws`). That call swaps the keywords atomically
+while the model stays loaded. The mic, the VAD and the Worker keep running.
+An unchanged set sends nothing. If a list is refused, the old one stays and
+`{ev: "wake-keywords", ok: false}` is logged.
+
+**Which name woke it.** Each detection carries its keyword's label (`LINKY`,
+`agent:<name>`, `owner:<name>`). It goes into the `wake-spot` log, into a
+`{ev: "wake-name"}` line and into the session's `wakeName`. When an
+agent's name wakes the mic, the words after it go up as "@coco …" or
+"@杰咪 …", so `lane-route.ts` sends the line to that lane and a token agent
+sees itself addressed. "Linky" and his own name only wake the mic, as
+before.
+
+**The @mention** (`polish.ts` `wakeMention`, owner 2026-11-14): every voice
+line that names a lane at its start, as STT wrote it ("小客，帮我…"), goes
+up as "@小克 帮我…", in active mode too. A wake word can take the wrong
+name, and the mention shows which one it took. Before, a name said again
+after the first wake (the mic active, the spotter not asked) reached the
+lane only as STT wrote it, and 小客 named no lane, so it looked as if the
+wake word worked once and then stopped. An agent's polish may make the same
+change (polish is unrestricted, 2026-11-14).
+
+**Thresholds.** Names use LINKY's tuned 1.5 / 0.15. The spotter's defaults
+(1.0 / 0.25), used at first, are the setting that missed "Linky" on his
+phone. On his 211 clips (the real fp32 model in WASM, files only, nothing
+played) the full set (124 sequences) gave 2 false wakes, both `x iǎo k è`
+(小票, 讲课); the first set (16 sequences, 1.0 / 0.25) gave 1, the same 讲课
+clip. There are still no recordings of him saying the names, so recall is
+not measured.
+
+A page that hot-swaps the widget keeps its old spotter (and Linky alone)
+until the next reload. The mic session version was not bumped, because the
+session's shape only gained the optional `wakeName`.
 
 ## Sources
 

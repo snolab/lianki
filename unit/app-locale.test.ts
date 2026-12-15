@@ -1,11 +1,46 @@
 import { describe, expect, it } from "bun:test";
-import { isAppRoute, localeFromAcceptLanguage, resolveLocale } from "@/lib/app-locale";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
+import { APP_ROUTES, isAppRoute, localeFromAcceptLanguage, resolveLocale } from "@/lib/app-locale";
+
+describe("APP_ROUTES", () => {
+  // A page under app/(app)/ missing from APP_ROUTES gets intlayer's /{locale}/
+  // prefix and 404s (/connections → /en/connections, owner, 2026-11-05).
+  it("lists every page directory under app/(app)/", () => {
+    const dir = join(import.meta.dir, "..", "app", "(app)");
+    const pages = readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => e.name)
+      // route groups "(x)", private folders "_x", dynamic segments "[x]"
+      .filter((name) => !/^[(_[]/.test(name));
+    expect(pages.length).toBeGreaterThan(0);
+    const missing = pages.filter((name) => !(APP_ROUTES as readonly string[]).includes(name));
+    expect(missing).toEqual([]);
+  });
+
+  // Same for a page directory at the top of app/: /auth/logout was missing, so
+  // the menu's Sign out went to /en/auth/logout, a 404 (owner, 2026-11-05).
+  it("lists every top-level page directory outside app/(app)/ and app/[locale]/", () => {
+    const dir = join(import.meta.dir, "..", "app");
+    const hasPage = (d: string): boolean =>
+      readdirSync(d, { withFileTypes: true }).some((e) =>
+        e.isDirectory() ? hasPage(join(d, e.name)) : /^(page|route)\.tsx?$/.test(e.name),
+      );
+    const pages = readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && !/^[(_[]/.test(e.name) && e.name !== "api")
+      .filter((e) => hasPage(join(dir, e.name)))
+      .map((e) => e.name);
+    expect(pages).toContain("auth");
+    const missing = pages.filter((name) => !(APP_ROUTES as readonly string[]).includes(name));
+    expect(missing).toEqual([]);
+  });
+});
 
 describe("isAppRoute", () => {
   it("matches app routes and their subpaths", () => {
     expect(isAppRoute("/list")).toBe(true);
-    expect(isAppRoute("/read/abc123")).toBe(true);
-    expect(isAppRoute("/ai-vocab/ja")).toBe(true);
+    expect(isAppRoute("/reader/abc123")).toBe(true);
+    expect(isAppRoute("/lab/ai-vocab/ja")).toBe(true);
     expect(isAppRoute("/dev/roadmap")).toBe(true);
   });
 
@@ -49,6 +84,6 @@ it("every sidebar page is an app route, so the locale middleware leaves it alone
 it("activeNavKey picks the longest matching sidebar href", async () => {
   const { activeNavKey } = await import("@/lib/app-nav");
   expect(activeNavKey("/words")).toBe("words");
-  expect(activeNavKey("/read/abc")).toBe("read");
+  expect(activeNavKey("/reader/abc")).toBe("read");
   expect(activeNavKey("/nowhere")).toBeNull();
 });

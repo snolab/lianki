@@ -31,11 +31,13 @@ export function hostModule(spec: string, keys: string[]): string {
       `export const jsxDEV = (type, props, key) => J.jsx(type, props, key);\n`
     );
   const obj = spec.startsWith("react-dom") ? "ReactDOM" : "React";
-  const list = names(keys);
-  return (
-    `${guard}const R = ${g}.${obj};\nexport default R;\n` +
-    (list.length ? `export const { ${list.join(", ")} } = R;\n` : "")
-  );
+  // A dependency that default-imports React from node_modules (zustand's
+  // `import React from "react"`) makes Bun wrap this module as CommonJS, and
+  // the wrapped ESM exports came out empty ("useState is not a function").
+  // So it is CommonJS to begin with: every importer, default or named, reads
+  // the page's object through Bun's interop. `keys` only document the shape.
+  void names(keys);
+  return `${guard}module.exports = ${g}.${obj};\n`;
 }
 
 /** Rewrites every `react`, `react-dom` and JSX-runtime import to hostModule(). */
@@ -74,6 +76,24 @@ export function themeBlock(css: string): string {
   return "";
 }
 
+/** Every top-level `@utility … { … }` of a stylesheet (the app's own utilities, e.g. `fs-*`). */
+export function utilityBlocks(css: string): string[] {
+  const out: string[] = [];
+  for (let at = css.indexOf("@utility"); at !== -1; at = css.indexOf("@utility", at + 1)) {
+    if (at > 0 && css[at - 1] !== "\n") continue;
+    let depth = 0;
+    for (let i = css.indexOf("{", at); i < css.length; i++) {
+      if (css[i] === "{") depth++;
+      else if (css[i] === "}" && --depth === 0) {
+        out.push(css.slice(at, i + 1));
+        at = i;
+        break;
+      }
+    }
+  }
+  return out;
+}
+
 /**
  * The Tailwind utilities `files` use, with the app's theme, in the page's own
  * `utilities` layer — so classes the production CSS has never seen still work.
@@ -87,6 +107,9 @@ export async function widgetCss(files: string[]): Promise<string> {
     themeBlock(globals),
     "@theme { --color-background: var(--background); --color-foreground: var(--foreground); }",
     '@import "tailwindcss/utilities.css" layer(utilities);',
+    // fs-<px> (text size, lib/text-size.ts): without --lk-fs-k, as on other
+    // sites, it falls back to the plain px size.
+    ...utilityBlocks(globals),
   ].join("\n");
   const c = await compile(input, {
     base: ROOT,
@@ -121,7 +144,10 @@ export async function buildWidget(entry = WIDGET_ENTRY): Promise<WidgetBuild> {
   const rev = Bun.hash(js + css)
     .toString(36)
     .slice(0, 8);
-  const code = `${js}\nexport const css = ${JSON.stringify(css)};\nexport const rev = ${JSON.stringify(rev)};\n`;
+  // Names no bundled module will use at its top level: a source file with its
+  // own top-level `css` or `rev` would otherwise be a redeclaration, and the
+  // whole module would fail to import (silently falling back to the built-in chat).
+  const code = `${js}\nconst __lkWidgetCss = ${JSON.stringify(css)};\nconst __lkWidgetRev = ${JSON.stringify(rev)};\nexport { __lkWidgetCss as css, __lkWidgetRev as rev };\n`;
   return { code, css, rev, inputs };
 }
 
@@ -137,13 +163,33 @@ export async function buildHarness(): Promise<string> {
   return out.outputs[0].text();
 }
 
-/** Whom /debug-chat.js and /events answer cross-origin: lianki.com, or a local page. */
-export function allowOrigin(origin: string | null): string {
+/**
+ * Extra page origins the dev servers answer, from LIANKI_DEV_ORIGINS (comma-separated,
+ * exact origins such as the whole-page dev server's tailnet origin, docs/dev-whole-page.md).
+ * Exact matches only: never a wildcard.
+ */
+export function devOrigins(raw: string | undefined = process.env.LIANKI_DEV_ORIGINS): string[] {
+  const out: string[] = [];
+  for (const part of (raw ?? "").split(",")) {
+    try {
+      const u = new URL(part.trim());
+      if (u.protocol === "https:") out.push(u.origin);
+    } catch {}
+  }
+  return out;
+}
+
+/**
+ * Whom /debug-chat.js, /events and /state-tree.md answer cross-origin: lianki.com, a local
+ * page, or one of LIANKI_DEV_ORIGINS.
+ */
+export function allowOrigin(origin: string | null, extra: string[] = devOrigins()): string {
   if (!origin) return "https://lianki.com";
   try {
     const u = new URL(origin);
     if (u.origin === "https://lianki.com") return origin;
     if (["localhost", "127.0.0.1", "[::1]"].includes(u.hostname)) return origin;
+    if (extra.includes(u.origin)) return u.origin;
   } catch {}
   return "https://lianki.com";
 }

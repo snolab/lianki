@@ -11,8 +11,12 @@ import {
 } from "@lianki/ui-state";
 import {
   anchorTop,
+  centredTop,
   cleanWordsUi,
+  migrateCollapsed,
   setAnchor,
+  setFocusKey,
+  toggleCollapsed,
   topIndex,
   wordsUiStore,
 } from "@/app/(app)/words/ui-store";
@@ -194,6 +198,8 @@ describe("/words UI store", () => {
       settingsOpen: true,
       helpOpen: false,
       anchors: { L1: "L1\u0000chat" },
+      collapsed: [],
+      focus: {},
     });
   });
 
@@ -212,12 +218,61 @@ describe("/words UI store", () => {
     setAnchor(w, "nope", null);
   });
 
+  it("a scoped review's focused card: kept per review, survives a refresh, capped at 20", () => {
+    browser();
+    const w = wordsUiStore("/words");
+    setFocusKey(w, "review:b:p3", "L\u0000dollar");
+    const before = w.getState();
+    setFocusKey(w, "review:b:p3", "L\u0000dollar");
+    expect(w.getState()).toBe(before);
+    setFocusKey(w, "review:b:p3", "L\u0000cent");
+    expect(w.getState().focus).toEqual({ "review:b:p3": "L\u0000cent" });
+    const kept = session.m.get("lk:ui:words")!;
+    resetUiStores();
+    browser({ "lk:ui:words": kept });
+    expect(wordsUiStore("/words").getState().focus).toEqual({ "review:b:p3": "L\u0000cent" });
+    const w2 = wordsUiStore("/words");
+    for (let i = 0; i < 25; i++) setFocusKey(w2, `r${i}`, `k${i}`);
+    expect(Object.keys(w2.getState().focus)).toHaveLength(20);
+    expect(w2.getState().focus.r24).toBe("k24");
+    expect(cleanWordsUi({ focus: { a: "k", b: 1 } })).toEqual({ focus: { a: "k" } });
+    expect(cleanWordsUi({ focus: ["k"] })).toEqual({});
+  });
+
   it("cleans what it reads", () => {
     expect(cleanWordsUi(null)).toEqual({});
     expect(
       cleanWordsUi({ listId: 3, settingsOpen: "y", helpOpen: true, anchors: { a: "k", b: 2 } }),
     ).toEqual({ helpOpen: true, anchors: { a: "k" } });
     expect(cleanWordsUi({ listId: null, anchors: [] })).toEqual({ listId: null });
+  });
+
+  it("folded groups: per tab, toggled, cleaned", () => {
+    browser();
+    const w = wordsUiStore("/words");
+    toggleCollapsed(w, "ja");
+    toggleCollapsed(w, "fr");
+    expect(w.getState().collapsed).toEqual(["ja", "fr"]);
+    toggleCollapsed(w, "ja");
+    expect(w.getState().collapsed).toEqual(["fr"]);
+    expect(cleanWordsUi({ collapsed: ["a", 3, "b"] })).toEqual({ collapsed: ["a", "b"] });
+    expect(cleanWordsUi({ collapsed: "a" })).toEqual({});
+  });
+
+  it("folded groups: the old per-device key is carried over once", () => {
+    browser();
+    const w = wordsUiStore("/words");
+    const local = fakeStorage({ "lk:words-collapsed:/words": '["g1","g2"]' });
+    migrateCollapsed(w, "/words", local as unknown as Storage);
+    expect(w.getState().collapsed).toEqual(["g1", "g2"]);
+    expect(local.m.has("lk:words-collapsed:/words")).toBe(false);
+    // A newer choice in this tab is never overwritten.
+    toggleCollapsed(w, "g1");
+    local.m.set("lk:words-collapsed:/words", '["x"]');
+    migrateCollapsed(w, "/words", local as unknown as Storage);
+    expect(w.getState().collapsed).toEqual(["g2"]);
+    migrateCollapsed(w, "/words", fakeStorage({ "lk:words-collapsed:/words": "{bad" }) as never);
+    expect(w.getState().collapsed).toEqual(["g2"]);
   });
 
   it("anchor ↔ scrollTop: the anchored word lands just under the toolbar", () => {
@@ -228,5 +283,14 @@ describe("/words UI store", () => {
     expect(anchorTop(5, { ...o, max: 300 })).toBe(300);
     expect(topIndex(420, o)).toBe(5);
     expect(topIndex(0, o)).toBe(0);
+  });
+
+  it("a list opens with its first card in the middle of the screen", () => {
+    // Over-scroll 0.8 × 700 above the first row: its centre at 350.
+    expect(centredTop({ pad: 560, rowH: 66, viewH: 700 })).toBe(243);
+    const top = centredTop({ pad: 560, rowH: 66, viewH: 700 });
+    expect(560 + 33 - top).toBe(350);
+    // Never above the top of the list.
+    expect(centredTop({ pad: 10, rowH: 44, viewH: 700 })).toBe(0);
   });
 });

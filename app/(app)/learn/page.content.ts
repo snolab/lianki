@@ -1,6 +1,7 @@
 import { t, type DeclarationContent } from "intlayer";
+import { describeKeys, flattenContext, type KeyContext } from "@/lib/i18n-context";
 
-const learnPageContent = {
+const dictionary = {
   key: "learn-page",
   content: {
     metadata: {
@@ -205,6 +206,60 @@ const learnPageContent = {
         de: "Materialien Ansehen →",
         sw: "Tazama Nyenzo →",
         mr: "साहित्य पहा →",
+      }),
+      reactorTitle: t({
+        en: "Language Reactor + Lianki workflow",
+        zh: "Language Reactor + Lianki 学习流程",
+        ja: "Language Reactor + Lianki の学習フロー",
+        ko: "Language Reactor + Lianki 학습 흐름",
+        hi: "Language Reactor + Lianki से सीखने का तरीका",
+        es: "Flujo de estudio con Language Reactor + Lianki",
+        fr: "Méthode d'étude Language Reactor + Lianki",
+        ar: "طريقة التعلم بـ Language Reactor و Lianki",
+        bn: "Language Reactor + Lianki দিয়ে শেখার পদ্ধতি",
+        pt: "Fluxo de estudo com Language Reactor + Lianki",
+        ru: "Учёба с Language Reactor + Lianki",
+        ur: "Language Reactor + Lianki کے ساتھ سیکھنے کا طریقہ",
+        id: "Alur belajar Language Reactor + Lianki",
+        de: "Lernablauf mit Language Reactor + Lianki",
+        sw: "Mtiririko wa kujifunza wa Language Reactor + Lianki",
+        mr: "Language Reactor + Lianki ने शिकण्याची पद्धत",
+      }),
+      reactorDescription: t({
+        en: "Turn YouTube and Netflix into your language school: learn any language through comprehensible input with dual subtitles and spaced repetition.",
+        zh: "把 YouTube 和 Netflix 变成你的语言学校：借助双语字幕和间隔重复，通过可理解输入学习任何语言。",
+        ja: "YouTube と Netflix をあなたの語学学校に。二言語字幕と間隔反復で、理解可能なインプットからどんな言語も学べます。",
+        ko: "YouTube와 Netflix를 나만의 어학원으로: 이중 자막과 간격 반복으로 이해 가능한 입력을 통해 어떤 언어든 배우세요.",
+        hi: "YouTube और Netflix को अपना भाषा स्कूल बनाएं: दोहरे सबटाइटल और अंतराल दोहराव के साथ समझ में आने वाले इनपुट से कोई भी भाषा सीखें।",
+        es: "Convierte YouTube y Netflix en tu escuela de idiomas: aprende cualquier idioma con input comprensible, subtítulos dobles y repetición espaciada.",
+        fr: "Faites de YouTube et Netflix votre école de langues : apprenez n'importe quelle langue par l'input compréhensible, avec double sous-titrage et répétition espacée.",
+        ar: "حوّل YouTube و Netflix إلى مدرستك للغات: تعلّم أي لغة عبر مدخلات مفهومة مع ترجمة مزدوجة وتكرار متباعد.",
+        bn: "YouTube ও Netflix-কে আপনার ভাষা শেখার স্কুল বানান: দ্বৈত সাবটাইটেল ও ব্যবধানযুক্ত পুনরাবৃত্তি দিয়ে বোধগম্য ইনপুটের মাধ্যমে যেকোনো ভাষা শিখুন।",
+        pt: "Transforme o YouTube e a Netflix na sua escola de idiomas: aprenda qualquer idioma com input compreensível, legendas duplas e repetição espaçada.",
+        ru: "Превратите YouTube и Netflix в свою языковую школу: учите любой язык через понятный ввод с двойными субтитрами и интервальным повторением.",
+        ur: "YouTube اور Netflix کو اپنا زبان کا اسکول بنائیں: دوہرے سب ٹائٹلز اور وقفے وقفے سے دہرائی کے ساتھ قابلِ فہم ان پٹ سے کوئی بھی زبان سیکھیں۔",
+        id: "Jadikan YouTube dan Netflix sekolah bahasamu: pelajari bahasa apa pun lewat input yang bisa dipahami, dengan subtitle ganda dan pengulangan berjarak.",
+        de: "Mach YouTube und Netflix zu deiner Sprachschule: Lerne jede Sprache durch verständlichen Input mit doppelten Untertiteln und verteilter Wiederholung.",
+        sw: "Geuza YouTube na Netflix kuwa shule yako ya lugha: jifunze lugha yoyote kupitia maudhui yanayoeleweka, manukuu mawili na marudio yaliyopangwa.",
+        mr: "YouTube आणि Netflix ला तुमची भाषा शाळा बनवा: दुहेरी सबटायटल आणि अंतराने उजळणी वापरून समजण्याजोग्या इनपुटमधून कोणतीही भाषा शिका.",
+      }),
+      workflowTag: t({
+        en: "Workflow",
+        zh: "学习流程",
+        ja: "学習フロー",
+        ko: "학습 흐름",
+        hi: "तरीका",
+        es: "Flujo de estudio",
+        fr: "Méthode",
+        ar: "طريقة",
+        bn: "পদ্ধতি",
+        pt: "Fluxo de estudo",
+        ru: "Метод",
+        ur: "طریقہ",
+        id: "Alur belajar",
+        de: "Lernablauf",
+        sw: "Mtiririko",
+        mr: "पद्धत",
       }),
     },
     customUrl: {
@@ -644,43 +699,115 @@ const learnPageContent = {
         sw: "Imeshindwa kuleta URL",
         mr: "URL आयात करण्यात अयशस्वी",
       }),
+      signInRequired: t({
+        en: "Sign in to import.",
+        zh: "登录后才能导入。",
+        ja: "取り込むにはログインしてください。",
+        ko: "가져오려면 로그인하세요.",
+        hi: "आयात करने के लिए साइन इन करें।",
+        es: "Inicia sesión para importar.",
+        fr: "Connectez-vous pour importer.",
+        ar: "سجّل الدخول للاستيراد.",
+        bn: "আমদানি করতে সাইন ইন করুন।",
+        pt: "Entre para importar.",
+        ru: "Войдите, чтобы импортировать.",
+        ur: "درآمد کرنے کے لیے سائن اِن کریں۔",
+        id: "Masuk untuk mengimpor.",
+        de: "Melde dich zum Importieren an.",
+        sw: "Ingia ili kuingiza.",
+        mr: "आयात करण्यासाठी साइन इन करा.",
+      }),
+      playlistEmpty: t({
+        en: "This playlist has no videos to add.",
+        zh: "这个播放列表里没有可添加的视频。",
+        ja: "この再生リストには追加できる動画がありません。",
+        ko: "이 재생목록에는 추가할 동영상이 없습니다.",
+        hi: "इस प्लेलिस्ट में जोड़ने के लिए कोई वीडियो नहीं है।",
+        es: "Esta lista de reproducción no tiene vídeos para añadir.",
+        fr: "Cette playlist ne contient aucune vidéo à ajouter.",
+        ar: "لا تحتوي قائمة التشغيل هذه على فيديوهات لإضافتها.",
+        bn: "এই প্লেলিস্টে যোগ করার মতো কোনো ভিডিও নেই।",
+        pt: "Esta playlist não tem vídeos para adicionar.",
+        ru: "В этом плейлисте нет видео для добавления.",
+        ur: "اس پلے لسٹ میں شامل کرنے کے لیے کوئی ویڈیو نہیں ہے۔",
+        id: "Playlist ini tidak berisi video untuk ditambahkan.",
+        de: "Diese Playlist enthält keine Videos zum Hinzufügen.",
+        sw: "Orodha hii ya kucheza haina video za kuongeza.",
+        mr: "या प्लेलिस्टमध्ये जोडण्यासाठी एकही व्हिडिओ नाही.",
+      }),
+      youtubeUnavailable: t({
+        en: "YouTube import isn't available right now.",
+        zh: "YouTube 导入暂时无法使用。",
+        ja: "YouTube からの取り込みは現在ご利用いただけません。",
+        ko: "지금은 YouTube 가져오기를 사용할 수 없습니다.",
+        hi: "YouTube आयात अभी उपलब्ध नहीं है।",
+        es: "La importación desde YouTube no está disponible ahora.",
+        fr: "L’import depuis YouTube n’est pas disponible pour le moment.",
+        ar: "الاستيراد من YouTube غير متاح حاليًا.",
+        bn: "YouTube থেকে আমদানি এখন পাওয়া যাচ্ছে না।",
+        pt: "A importação do YouTube não está disponível agora.",
+        ru: "Импорт из YouTube сейчас недоступен.",
+        ur: "YouTube سے درآمد ابھی دستیاب نہیں ہے۔",
+        id: "Impor dari YouTube sedang tidak tersedia.",
+        de: "Der YouTube-Import ist gerade nicht verfügbar.",
+        sw: "Kuingiza kutoka YouTube hakupatikani kwa sasa.",
+        mr: "YouTube वरून आयात सध्या उपलब्ध नाही.",
+      }),
+      youtubeNotAnswering: t({
+        en: "YouTube didn't answer. Please try again in a few minutes.",
+        zh: "YouTube 没有响应，请过几分钟再试。",
+        ja: "YouTube から応答がありませんでした。数分後にもう一度お試しください。",
+        ko: "YouTube가 응답하지 않았습니다. 몇 분 뒤에 다시 시도해 주세요.",
+        hi: "YouTube ने जवाब नहीं दिया। कृपया कुछ मिनट बाद फिर कोशिश करें।",
+        es: "YouTube no respondió. Inténtalo de nuevo en unos minutos.",
+        fr: "YouTube n’a pas répondu. Réessayez dans quelques minutes.",
+        ar: "لم يستجب YouTube. يُرجى المحاولة بعد بضع دقائق.",
+        bn: "YouTube সাড়া দেয়নি। কয়েক মিনিট পরে আবার চেষ্টা করুন।",
+        pt: "O YouTube não respondeu. Tente novamente em alguns minutos.",
+        ru: "YouTube не ответил. Попробуйте через несколько минут.",
+        ur: "YouTube نے جواب نہیں دیا۔ براہِ کرم چند منٹ بعد دوبارہ کوشش کریں۔",
+        id: "YouTube tidak merespons. Silakan coba lagi beberapa menit lagi.",
+        de: "YouTube hat nicht geantwortet. Bitte versuch es in ein paar Minuten noch einmal.",
+        sw: "YouTube haikujibu. Tafadhali jaribu tena baada ya dakika chache.",
+        mr: "YouTube ने प्रतिसाद दिला नाही. कृपया काही मिनिटांनी पुन्हा प्रयत्न करा.",
+      }),
     },
     success: {
       importedUrls: t({
-        en: "Successfully imported {count} URLs",
-        zh: "成功导入 {count} 个 URL",
-        ja: "{count} 個の URL をインポートしました",
-        ko: "{count}개의 URL을 가져왔습니다",
-        hi: "{count} URL सफलतापूर्वक आयात किए गए",
-        es: "Se importaron exitosamente {count} URLs",
-        fr: "{count} URLs importées avec succès",
-        ar: "تم استيراد {count} من URLs بنجاح",
-        bn: "{count}টি URL সফলভাবে আমদানি করা হয়েছে",
-        pt: "{count} URLs importadas com sucesso",
-        ru: "Успешно импортировано {count} URL",
-        ur: "{count} URL کامیابی سے درآمد کیے گئے",
-        id: "Berhasil mengimpor {count} URL",
-        de: "{count} URLs erfolgreich importiert",
-        sw: "Imefanikiwa kuleta URL {count}",
-        mr: "{count} URL यशस्वीरित्या आयात केले",
+        en: "Added to your cards: {count} pages",
+        zh: "已加入你的卡片：{count} 个网页",
+        ja: "カードに追加しました：{count} ページ",
+        ko: "카드에 추가했어요: 페이지 {count}개",
+        hi: "आपके कार्ड में जोड़े गए: {count} पेज",
+        es: "Añadidas a tus tarjetas: {count} páginas",
+        fr: "Ajoutées à vos cartes : {count} pages",
+        ar: "أُضيفت إلى بطاقاتك: {count} صفحة",
+        bn: "আপনার কার্ডে যোগ হয়েছে: {count}টি পেজ",
+        pt: "Adicionadas aos seus cartões: {count} páginas",
+        ru: "Добавлено в ваши карточки: страниц — {count}",
+        ur: "آپ کے کارڈز میں شامل: {count} صفحات",
+        id: "Ditambahkan ke kartu Anda: {count} halaman",
+        de: "Zu deinen Karten hinzugefügt: {count} Seiten",
+        sw: "Zimeongezwa kwenye kadi zako: kurasa {count}",
+        mr: "तुमच्या कार्डांमध्ये जोडली: {count} पाने",
       }),
       importedVideos: t({
-        en: "Successfully imported {count} videos from playlist",
-        zh: "成功从播放列表导入 {count} 个视频",
-        ja: "プレイリストから {count} 個の動画をインポートしました",
-        ko: "재생목록에서 {count}개의 동영상을 가져왔습니다",
-        hi: "प्लेलिस्ट से {count} वीडियो सफलतापूर्वक आयात किए गए",
-        es: "Se importaron exitosamente {count} videos de la lista",
-        fr: "{count} vidéos importées avec succès depuis la liste",
-        ar: "تم استيراد {count} من مقاطع الفيديو من القائمة بنجاح",
-        bn: "প্লেলিস্ট থেকে {count}টি ভিডিও সফলভাবে আমদানি করা হয়েছে",
-        pt: "{count} vídeos importados com sucesso da playlist",
-        ru: "Успешно импортировано {count} видео из плейлиста",
-        ur: "پلے لسٹ سے {count} ویڈیوز کامیابی سے درآمد کی گئیں",
-        id: "Berhasil mengimpor {count} video dari playlist",
-        de: "{count} Videos erfolgreich aus Playlist importiert",
-        sw: "Imefanikiwa kuleta video {count} kutoka orodha",
-        mr: "प्लेलिस्टमधून {count} व्हिडिओ यशस्वीरित्या आयात केले",
+        en: "Added to your cards: {count} videos from the playlist",
+        zh: "已加入你的卡片：播放列表里的 {count} 个视频",
+        ja: "カードに追加しました：再生リストの動画 {count} 本",
+        ko: "카드에 추가했어요: 재생목록의 동영상 {count}개",
+        hi: "आपके कार्ड में जोड़े गए: प्लेलिस्ट के {count} वीडियो",
+        es: "Añadidos a tus tarjetas: {count} vídeos de la lista",
+        fr: "Ajoutées à vos cartes : {count} vidéos de la playlist",
+        ar: "أُضيفت إلى بطاقاتك: {count} فيديو من قائمة التشغيل",
+        bn: "আপনার কার্ডে যোগ হয়েছে: প্লেলিস্টের {count}টি ভিডিও",
+        pt: "Adicionados aos seus cartões: {count} vídeos da playlist",
+        ru: "Добавлено в ваши карточки: видео из плейлиста — {count}",
+        ur: "آپ کے کارڈز میں شامل: پلے لسٹ کی {count} ویڈیوز",
+        id: "Ditambahkan ke kartu Anda: {count} video dari playlist",
+        de: "Zu deinen Karten hinzugefügt: {count} Videos aus der Playlist",
+        sw: "Zimeongezwa kwenye kadi zako: video {count} kutoka orodha ya kucheza",
+        mr: "तुमच्या कार्डांमध्ये जोडले: प्लेलिस्टमधील {count} व्हिडिओ",
       }),
     },
     ankiDecks: {
@@ -757,22 +884,22 @@ const learnPageContent = {
         mr: "डेक शब्दसूची म्हणून आयात करा →",
       }),
       importCardsLink: t({
-        en: "or as Lianki cards (keeps images)",
-        zh: "或导入为 Lianki 卡片（保留图片）",
-        ja: "または Lianki カードとして（画像も残ります）",
-        ko: "또는 Lianki 카드로 (이미지 유지)",
-        hi: "या Lianki कार्ड के रूप में (चित्र बने रहते हैं)",
-        es: "o como tarjetas de Lianki (conserva las imágenes)",
-        fr: "ou en cartes Lianki (garde les images)",
-        ar: "أو كبطاقات Lianki (تحتفظ بالصور)",
-        bn: "অথবা Lianki কার্ড হিসেবে (ছবি থাকে)",
-        pt: "ou como cartões do Lianki (mantém as imagens)",
-        ru: "или как карточки Lianki (с картинками)",
-        ur: "یا Lianki کارڈز کے طور پر (تصاویر برقرار رہتی ہیں)",
-        id: "atau sebagai kartu Lianki (gambar tetap ada)",
-        de: "oder als Lianki-Karten (mit Bildern)",
-        sw: "au kama kadi za Lianki (picha hubaki)",
-        mr: "किंवा Lianki कार्ड म्हणून (चित्रे राहतात)",
+        en: "or into LiCards (keeps images)",
+        zh: "或导入到链卡（保留图片）",
+        ja: "または LiCards に（画像も残ります）",
+        ko: "또는 LiCards로 (이미지 유지)",
+        hi: "या LiCards में (चित्र बने रहते हैं)",
+        es: "o a LiCards (conserva las imágenes)",
+        fr: "ou dans LiCards (garde les images)",
+        ar: "أو إلى LiCards (تحتفظ بالصور)",
+        bn: "অথবা LiCards-এ (ছবি থাকে)",
+        pt: "ou para o LiCards (mantém as imagens)",
+        ru: "или в LiCards (с картинками)",
+        ur: "یا LiCards میں (تصاویر برقرار رہتی ہیں)",
+        id: "atau ke LiCards (gambar tetap ada)",
+        de: "oder in LiCards (mit Bildern)",
+        sw: "au kwenye LiCards (picha hubaki)",
+        mr: "किंवा LiCards मध्ये (चित्रे राहतात)",
       }),
       browseAll: t({
         en: "Browse all shared decks",
@@ -794,6 +921,126 @@ const learnPageContent = {
       }),
     },
   },
-} satisfies DeclarationContent;
+};
 
-export default learnPageContent;
+const context: KeyContext<typeof dictionary.content> = {
+  metadata: {
+    title:
+      "Browser tab and search-result title of the /learn page. 'Learn' (a verb or noun) + ' - Lianki'; Lianki is the app name, never translated.",
+    description:
+      "Search-result description of the /learn page: import study materials from recommended lists, YouTube playlists or custom URL lists. Keep YouTube as is.",
+  },
+  heading: "Main heading of the /learn page, which imports study materials. Title-like phrase.",
+  subtitle:
+    "First part of the sentence under the /learn heading; continues with ', YouTube playlists,' (when shown) and ' or custom URL lists.' Keep the three parts one grammatical sentence.",
+  subtitleYoutube:
+    "Middle part of the sentence under the /learn heading, shown only when YouTube import is available; starts with a comma and space. Keep YouTube and the leading comma.",
+  subtitleEnd:
+    "Last part of the sentence under the /learn heading, after 'recommended lists' (and ', YouTube playlists,'). Starts with a space; ends the sentence.",
+  tabs: {
+    recommended:
+      "Tab on the /learn page that shows the curated lists of study materials. Short noun phrase.",
+    customUrl:
+      "Tab on the /learn page for importing a text file of URLs from a web address. Short noun phrase.",
+    youtube:
+      "Tab on the /learn page for importing every video of a YouTube playlist. Keep YouTube as is.",
+  },
+  recommended: {
+    heading: "Heading of the recommended-lists tab on the /learn page. Short noun phrase.",
+    viewButton:
+      "Button on each recommended list card on /learn that opens its materials (an article). Imperative phrase; keep the arrow.",
+    reactorTitle:
+      "Title of the recommended card on /learn that links to an article on using the Language Reactor browser extension with Lianki to study from YouTube and Netflix. Keep Language Reactor and Lianki as is; 'workflow' means a way of studying.",
+    reactorDescription:
+      "One-sentence description under that card's title on /learn. Comprehensible input is the language-learning term (Krashen); dual subtitles show the original and a translation together. Keep YouTube and Netflix as is.",
+    workflowTag:
+      "Small tag chip on that card on /learn, next to the chips Language Reactor, YouTube and Netflix: says the article describes a way of studying. One or two words.",
+  },
+  customUrl: {
+    heading: "Heading of the custom-URL-list tab on the /learn page. Short phrase.",
+    description:
+      "Instructions on the custom-URL tab of /learn: give the address of a .txt file with one URL per line; each is queued for learning. Keep .txt and URL.",
+    label: "Label of the input field for the .txt file's web address on /learn. Short noun phrase.",
+    placeholder:
+      "Placeholder inside the .txt address field on /learn. An example web address; keep it exactly as is.",
+    exampleLabel:
+      "Small label above a sample of the expected .txt file contents on /learn. Ends with a colon.",
+    importing:
+      "Text on the import button of the custom-URL tab on /learn while the import runs. Progressive verb with ellipsis.",
+    importButton:
+      "Button on the custom-URL tab of /learn that imports the URLs from the file. Imperative phrase; keep URLs.",
+  },
+  youtube: {
+    heading: "Heading of the YouTube-playlist tab on the /learn page. Keep YouTube as is.",
+    description:
+      "Instructions on the YouTube tab of /learn: paste a playlist link; every video in it is queued for learning. Keep YouTube as is.",
+    label: "Label of the input field for the YouTube playlist link on /learn. Keep YouTube.",
+    placeholder:
+      "Placeholder inside the YouTube playlist field on /learn. An example web address; keep it exactly as is.",
+    exampleLabel:
+      "Small label above a sample YouTube playlist link on /learn. One word with a colon.",
+    exampleNote:
+      "Note in parentheses after the sample playlist link on /learn, naming it. Keep JLPT N4 as is.",
+    importing:
+      "Text on the import button of the YouTube tab on /learn while the import runs. Progressive verb with ellipsis.",
+    importButton:
+      "Button on the YouTube tab of /learn that imports the playlist's videos. Imperative phrase.",
+  },
+  errors: {
+    pleaseEnterUrl:
+      "Error message on /learn when the custom-URL field is left empty and import is pressed. Polite request.",
+    failedToFetchUrlList:
+      "Error message on /learn when the .txt file of URLs could not be downloaded. Short sentence.",
+    noValidUrlsFound:
+      "Error message on /learn when the downloaded .txt file has no usable web addresses. Short sentence.",
+    failedToImportFromUrl:
+      "Error message on /learn when importing from the custom URL list failed for another reason. Short sentence.",
+    pleaseEnterYoutubeUrl:
+      "Error message on /learn when the YouTube playlist field is left empty and import is pressed. Keep YouTube.",
+    invalidYoutubeUrl:
+      "Error message on /learn when the pasted link is not a YouTube playlist link. Keep YouTube.",
+    failedToImportYoutubePlaylist:
+      "Error message on /learn when the server could not import the YouTube playlist. Keep YouTube.",
+    failedToImportFromYoutube:
+      "Error message on /learn when importing from YouTube failed for another reason. Keep YouTube.",
+    failedToImportUrls:
+      "Error message on /learn when adding the URLs of a recommended list failed. Short sentence.",
+    signInRequired:
+      "Error message on /learn when an import was refused because the user is signed out. Short imperative sentence.",
+    playlistEmpty:
+      "Error message on /learn when the YouTube playlist exists but has no videos that can be added. Short sentence; keep the platform's word for playlist.",
+    youtubeUnavailable:
+      "Error message on /learn when importing from YouTube is switched off or not set up on the server; no technical detail. Keep YouTube.",
+    youtubeNotAnswering:
+      "Error message on /learn when YouTube itself did not answer or refused the request; try again in a few minutes. Keep YouTube; no technical detail.",
+  },
+  success: {
+    importedUrls:
+      "Success line on /learn after importing a list of web addresses: each address became a card to review. {count} is the number of pages added; it comes after a colon so no plural form is needed. Keep {count}.",
+    importedVideos:
+      "Success line on /learn after importing a YouTube playlist: each video became a card to review. {count} is the number of videos added. Keep {count}.",
+  },
+  ankiDecks: {
+    heading:
+      "Heading of the box on /learn that points to the shared Anki decks on AnkiWeb. Keep Anki as is.",
+    description:
+      "Text in the shared-decks box on /learn: free decks made by learners; download one as an .apkg file, then import it. Keep .apkg.",
+    importNote:
+      "Sentence in the shared-decks box on /learn, before two import links: Lianki reads Anki's .apkg files directly. Keep Lianki, Anki and .apkg.",
+    importLink:
+      "First link after the import note on /learn: imports an Anki deck as a vocabulary word list. Imperative phrase; keep the arrow.",
+    importCardsLink:
+      "Second, quieter link right after 'Import a deck as a word list →' on /learn: imports the deck into LiCards instead, which keeps images. Continues that phrase ('or into …'). LiCards is a product name: never translate it; keep LiCards in every language except Chinese, which uses 链卡.",
+    browseAll:
+      "Link in the shared-decks box on /learn that opens the full list of shared decks on AnkiWeb. Imperative phrase.",
+  },
+};
+
+export default {
+  ...dictionary,
+  title: "/learn — import study materials",
+  description: describeKeys(
+    "The /learn page: import study materials from recommended lists, a .txt list of URLs or a YouTube playlist, plus a box pointing to shared Anki decks. Lianki and LiCards (zh: 链卡) are product names, not translated.",
+    flattenContext(context),
+  ),
+} satisfies DeclarationContent;

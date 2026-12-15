@@ -4,10 +4,13 @@ import { useEffect, useState } from "react";
 import { useIntlayer } from "next-intlayer";
 import { Icon } from "@/app/components/icons";
 import type { InviteSummary } from "@/lib/referrals/store";
+import { useCredits } from "./use-credits";
+import { EmailInviteBox } from "./EmailInviteBox";
 
 /** The invite link and its results, plus the gift-code box. Renders nothing off D1. */
 export function InviteCard({ onProChanged }: { onProChanged: () => void }) {
   const s = useIntlayer("invite-card");
+  const { credits } = useCredits();
   const [summary, setSummary] = useState<InviteSummary | null>(null);
   const [copied, setCopied] = useState(false);
   const [code, setCode] = useState("");
@@ -48,9 +51,18 @@ export function InviteCard({ onProChanged }: { onProChanged: () => void }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code }),
       });
-      const data = (await res.json()) as { status?: string; days?: number; reason?: string };
+      const data = (await res.json()) as {
+        status?: string;
+        days?: number;
+        credits?: number;
+        reason?: string;
+      };
       if (data.status === "redeemed") {
-        setGiftMsg({ ok: true, text: s.giftOk.value.replace("{days}", String(data.days)) });
+        const parts = [];
+        if (data.days) parts.push(s.giftOk.value.replace("{days}", String(data.days)));
+        if (data.credits)
+          parts.push(s.giftCredits.value.replace("{credits}", credits(data.credits)));
+        setGiftMsg({ ok: true, text: parts.join(" ") });
         setCode("");
         onProChanged();
       } else {
@@ -116,12 +128,14 @@ export function InviteCard({ onProChanged }: { onProChanged: () => void }) {
                   className={f.activated ? "text-green-600" : "opacity-50"}
                 />
                 <span className="font-mono">{f.email}</span>
-                {f.purchased && <Icon name="star" className="text-yellow-500" />}
+                {f.purchased && <Icon name="star" className="text-gold-600 dark:text-gold-300" />}
               </li>
             ))}
           </ul>
         )}
       </section>
+
+      <EmailInviteBox />
 
       <form
         onSubmit={redeem}
@@ -149,6 +163,7 @@ export function InviteCard({ onProChanged }: { onProChanged: () => void }) {
           <p
             className={`text-sm ${giftMsg.ok ? "text-green-700 dark:text-green-300" : "text-red-600 dark:text-red-400"}`}
           >
+            {!giftMsg.ok && <Icon name="warning" className="me-1.5" />}
             {giftMsg.text}
           </p>
         )}

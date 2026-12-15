@@ -8,42 +8,52 @@
  *   AudioContext and a GainNode — page audio, so the browser's echo canceller
  *   has it as its reference, and the gain ducks it; iOS ignores
  *   `element.volume`).
- * - `lk:voice-aec` (default on) opens the mic with echoCancellation,
+ * - `lk:voice-aec` (aec.ts; default on) opens the mic with echoCancellation,
  *   noiseSuppression and autoGainControl and keeps it open while the agent
- *   speaks. "0" brings back the old behaviour: capture is held while the
- *   agent speaks, with the old constraints.
+ *   speaks. "0" opens it with no processing at all, and capture is held
+ *   while anything plays (half-duplex).
  *
  * createCloudOut takes its browser pieces injected (fetch, the element, the
  * AudioContext), so it is tested with fakes in unit/voice-out.test.ts.
  */
+import { noteOpened } from "./aec";
 import { encodeWav } from "./mic";
-import type { CloudOut, PlayEvents, Playback } from "./voice";
+import type { CloudOut, LinePick, PlayEvents, Playback, ReadTiming } from "./voice";
+import { type HeardVoice, pickLocalVoice, pinnedLocalVoice } from "./voice-heard";
+import { CLONE_VOICE_NAME, cloneTimeoutMs, cloneTtsBase, cloneTtsUrl } from "./polish-readback";
+import { MELO_LANGS, VOICES, type VoiceId, cloudVoice } from "./voices";
+
+/** The route's X-Voice for a clip in a lane's own cloud speaker (lib/words-tts.ts). */
+export const AURA_VOICE = "aura-2";
 
 export const VOICE_OUT_KEY = "lk:voice-out";
-export const VOICE_AEC_KEY = "lk:voice-aec";
 export type OutMode = "speech" | "cloud";
-
-/** The mic with echo cancellation on (lk:voice-aec, the default). */
-export const AEC_CONSTRAINTS = {
-  echoCancellation: true,
-  noiseSuppression: true,
-  autoGainControl: true,
-  channelCount: 1,
-} as const;
-/** lk:voice-aec = "0": the constraints from before, used with capture held while the agent speaks. */
-export const LEGACY_CONSTRAINTS = {
-  echoCancellation: true,
-  noiseSuppression: true,
-  channelCount: 1,
-} as const;
+// The echo cancellation switch lives in aec.ts (small, so /words can show it).
+export {
+  AEC_CONSTRAINTS,
+  LEGACY_CONSTRAINTS,
+  RAW_CONSTRAINTS,
+  VOICE_AEC_KEY,
+  aecOn,
+  applyAec,
+  micAec,
+  micConstraints,
+  setAec,
+} from "./aec";
 
 /** /api/words/tts refuses text longer than this (its MAX_TEXT). */
 export const TTS_MAX_TEXT = 200;
 /** Languages the route can voice any text in (MeloTTS, lib/workers-ai.ts MELOTTS_LANGS). */
-export const CLOUD_LANGS: ReadonlySet<string> = new Set(["en", "es", "fr", "zh", "ja", "ko"]);
+export const CLOUD_LANGS: ReadonlySet<string> = new Set(MELO_LANGS);
 /** A clip resumed after an interruption starts this much before where it stopped. */
 export const RESUME_REWIND_S = 0.3;
 const ignore = () => {};
+/**
+ * How long a suspended AudioContext gets to resume before a clip: Chrome
+ * keeps resume() pending (not rejected) until the page has had a tap, and
+ * the element, routed through the context, would play into silence.
+ */
+export const CTX_RESUME_MS = 1_500;
 /** Clips (blob URLs) kept for replays and resumes. */
 const CLIP_CACHE = 64;
 
@@ -56,14 +66,25 @@ const read = (k: string): string | null => {
 };
 /** The output mode: "cloud" only when asked for. */
 export const outMode = (): OutMode => (read(VOICE_OUT_KEY) === "cloud" ? "cloud" : "speech");
-/** Echo-cancelled barge-in (default on; "0" = the old hold behaviour). */
-export const aecOn = (): boolean => read(VOICE_AEC_KEY) !== "0";
-export const micConstraints = (aec = aecOn()): MediaTrackConstraints =>
-  aec ? { ...AEC_CONSTRAINTS } : { ...LEGACY_CONSTRAINTS };
-
+/**
+ * speechSynthesis lists no voice at all (some Android Chromes, always): the
+ * replies go to the cloud (voice.ts), so its element is unlocked in a gesture.
+ */
+export const noSpeechVoices = (): boolean => {
+  try {
+    return typeof speechSynthesis === "undefined" || speechSynthesis.getVoices().length === 0;
+  } catch {
+    return true;
+  }
+};
 /** What the browser actually applied to the mic track, for the debug log. */
 let applied: Record<string, unknown> | null = null;
-export function noteTrack(stream: { getAudioTracks(): { getSettings?(): object }[] }) {
+export function noteTrack(
+  stream: { getAudioTracks(): { getSettings?(): object }[] },
+  aec?: boolean,
+) {
+  // The mode it was opened with (aec.ts micAec): the hold and the clips' `aec` go by it.
+  if (aec !== undefined) noteOpened(aec);
   try {
     const s = (stream.getAudioTracks()[0]?.getSettings?.() ?? {}) as Record<string, unknown>;
     const { echoCancellation, noiseSuppression, autoGainControl, sampleRate, channelCount } = s;
@@ -76,7 +97,7 @@ export const appliedSettings = () => applied;
 
 /**
  * The page's one AudioContext for voice: the energy fallback records through
- * it, the send tick plays on it, and cloud replies play through it. Made on
+ * it, the voice cues play on it, and cloud replies play through it. Made on
  * the mic tap (a gesture, which iOS needs).
  */
 let audio: AudioContext | null = null;
@@ -88,6 +109,21 @@ export function audioCtx(): AudioContext | null {
   return Ctx ? (audio = new Ctx()) : null;
 }
 export const existingCtx = () => audio;
+
+/**
+ * How long a clip has left to play (the chat's reading sweep): its seconds
+ * still to go over its speed, and the share already behind it (a resume by
+ * offset). Null while its length is unknown (no metadata yet, or a stream).
+ */
+export function clipTiming(
+  a: Pick<ElementLike, "duration" | "currentTime" | "playbackRate">,
+): ReadTiming | null {
+  const d = a.duration;
+  if (d === undefined || !Number.isFinite(d) || d <= 0) return null;
+  const at = Math.min(Math.max(0, a.currentTime || 0), d);
+  const rate = a.playbackRate && a.playbackRate > 0 ? a.playbackRate : 1;
+  return { ms: ((d - at) / rate) * 1000, done: at / d };
+}
 
 /** The slice of an HTMLAudioElement the cloud output uses. */
 export type ElementLike = {
@@ -102,6 +138,8 @@ export type ElementLike = {
   /** Keep the voice's pitch at any speed (and Safari's prefixed name). */
   preservesPitch?: boolean;
   webkitPreservesPitch?: boolean;
+  /** Seconds, once the metadata is in (NaN before; Infinity for a stream). */
+  duration?: number;
   onended: (() => void) | null;
   onerror: (() => void) | null;
   onloadedmetadata: (() => void) | null;
@@ -127,9 +165,56 @@ export type CtxLike = {
   createMediaElementSource(el: unknown): { connect(n: unknown): unknown };
 };
 
-/** The route's URL for one sentence. */
-export const ttsUrl = (text: string, lang: string) =>
-  `/api/words/tts?lang=${encodeURIComponent(lang)}&text=${encodeURIComponent(text)}`;
+/**
+ * The route's URL for one sentence. `store=0`: a chat line is never asked for
+ * again, so the route does not keep it in R2 and sends it `no-store`; a
+ * replay comes from `clips` below (blob URLs in memory), not the HTTP cache.
+ */
+export const ttsUrl = (text: string, lang: string, speaker?: string) =>
+  `/api/words/tts?lang=${encodeURIComponent(lang)}&text=${encodeURIComponent(text)}&store=0${
+    speaker ? `&speaker=${encodeURIComponent(speaker)}` : ""
+  }`;
+
+/**
+ * A provider voice's URL for one sentence (lib/cloud-voices-handler.ts):
+ * synthesized on the server, never kept (`no-store`), paid from credits.
+ */
+export const providerTtsUrl = (voice: string, text: string) =>
+  `/api/voice/tts?voice=${encodeURIComponent(voice)}&text=${encodeURIComponent(text)}`;
+
+export const LOCAL_TTS_KEY = "lk:agent-local-tts";
+/** The owner's Mac-local Kokoro server, from the build's environment (never the repository); "" = none. */
+export const DEFAULT_LOCAL_TTS_BASE =
+  (typeof process !== "undefined" && process.env.NEXT_PUBLIC_LIANKI_LOCAL_TTS_BASE) || "";
+
+let nekoTurnIdx = 0;
+
+/**
+ * A Mac-local Kokoro clip's URL, and the concrete voice it asks for:
+ * `neko-cycle` is the voice pinned on this device (voice-heard.ts), else the
+ * rotation's next turn (one per clip).
+ */
+export const localTts = (voice: string, text: string): { url: string; heard: HeardVoice } => {
+  const base = (read(LOCAL_TTS_KEY) || DEFAULT_LOCAL_TTS_BASE).replace(/\/+$/, "");
+  const pinned = voice === "neko-cycle" ? pinnedLocalVoice() : null;
+  const heard = pickLocalVoice(voice, nekoTurnIdx, pinned);
+  if (voice === "neko-cycle" && !pinned) nekoTurnIdx++;
+  return {
+    url: `${base}/tts?voice=${encodeURIComponent(heard.name)}&text=${encodeURIComponent(text)}`,
+    heard,
+  };
+};
+export const localTtsUrl = (voice: string, text: string) => localTts(voice, text).url;
+
+/** The provider id of the owner's cloned voice (polish-readback.ts). */
+export const CLONE_PROVIDER = "clone";
+
+/** Why a provider voice cannot be asked for a sentence (null: ask it). Any language. */
+export function providerSkip(text: string): string | null {
+  if (!text.trim()) return "empty";
+  if (text.length > TTS_MAX_TEXT) return "long";
+  return null;
+}
 
 /** Why a sentence cannot be fetched at all (null: try the route). */
 export function cloudSkip(text: string, lang: string): string | null {
@@ -148,13 +233,42 @@ export function cloudSkip(text: string, lang: string): string | null {
 export function createCloudOut(d: {
   fetch: (url: string) => Promise<{ ok: boolean; status: number; headers: { get(k: string): string | null }; blob(): Promise<Blob> }>;
   element: () => ElementLike;
+  /** A second element, never routed through the context: ElevenLabs previews (absent: none play). */
+  plain?: () => ElementLike;
   ctx: () => CtxLike | null;
   toUrl?: (b: Blob) => string;
   revoke?: (u: string) => void;
+  setTimer?: (f: () => void, ms: number) => unknown;
+  /** The clone server's base URL (null: off on this device); absent: polish-readback.ts cloneTtsBase. */
+  cloneBase?: () => string | null;
+  /** How long a clone clip may take (ms); absent: polish-readback.ts cloneTimeoutMs. */
+  cloneTimeout?: () => number;
 }): CloudOut & { unlock(): void; gain(): GainLike | null } {
   const toUrl = d.toUrl ?? ((b) => URL.createObjectURL(b));
   const revoke = d.revoke ?? ((u) => URL.revokeObjectURL(u));
+  const setTimer = d.setTimer ?? ((f, ms) => setTimeout(f, ms));
+  const cloneBase = d.cloneBase ?? cloneTtsBase;
+  const cloneTimeout = d.cloneTimeout ?? cloneTimeoutMs;
+  /**
+   * The context the element plays through, running: null when it is (or
+   * there is none, or the element is not routed through it), else the state
+   * it is stuck in after CTX_RESUME_MS.
+   */
+  const ctxReady = (): Promise<string | null> => {
+    const ctx = d.ctx();
+    if (!ctx || !gain || !ctx.resume || ctx.state === undefined || ctx.state === "running")
+      return Promise.resolve(null);
+    return new Promise((done) => {
+      const check = () => done(ctx.state === "running" ? null : String(ctx.state));
+      setTimer(check, CTX_RESUME_MS);
+      ctx.resume!().then(check, check);
+    });
+  };
   const clips = new Map<string, Promise<string>>();
+  /** Clips that came back in the route's one voice though a speaker was asked for. */
+  const fellBack = new Set<string>();
+  /** The concrete voice of each clip (blob URL): a rotated Kokoro name, a provider id, aura:/melo:. */
+  const clipVoice = new Map<string, HeardVoice>();
   let el: ElementLike | null = null;
   let gain: GainLike | null = null;
   let wired = false;
@@ -184,20 +298,67 @@ export function createCloudOut(d: {
     return el;
   };
 
-  const fetchClip = (text: string, lang: string): Promise<string> => {
-    const key = `${lang}\n${text}`;
+  /** `speaker`: a lane's own cloud voice (voices.ts cloudVoice); absent = the language's one voice. */
+  /** `provider`: a provider voice id (google:, azure:), fetched from its own route. */
+  const fetchClip = (
+    text: string,
+    lang: string,
+    speaker?: string,
+    provider?: string,
+  ): Promise<string> => {
+    // A pin changes what `neko-cycle` asks for: a clip fetched before it is not reused.
+    const pin = provider === "local:neko-cycle" ? pinnedLocalVoice() : null;
+    const key = `${provider ?? lang}${pin ? `@${pin}` : ""}\n${speaker ?? ""}\n${text}`;
     const have = clips.get(key);
     if (have) return have;
-    const p = d.fetch(ttsUrl(text, lang.split(/[-_]/)[0])).then(async (r) => {
+    const base = lang.split(/[-_]/)[0]!;
+    const local = provider?.startsWith("local:") ? localTts(provider.slice(6), text) : null;
+    const clone = provider === CLONE_PROVIDER;
+    const cloneAt = clone ? cloneBase() : null;
+    if (clone && !cloneAt) return Promise.reject(new Error("clone off"));
+    const url = local
+      ? local.url
+      : cloneAt
+        ? cloneTtsUrl(cloneAt, text)
+        : provider
+          ? providerTtsUrl(provider, text)
+          : ttsUrl(text, base, speaker);
+    // The clone takes seconds per sentence on his Mac: one that never answers is given up on.
+    const got = clone
+      ? new Promise<Awaited<ReturnType<typeof d.fetch>>>((ok, no) => {
+          const ms = cloneTimeout();
+          setTimer(() => no(new Error(`clone timeout ${ms} ms`)), ms);
+          d.fetch(url).then(ok, no);
+        })
+      : d.fetch(url);
+    const p = got.then(async (r) => {
       if (!r.ok) throw new Error(`http ${r.status}${r.headers.get("X-Voice") ? ` ${r.headers.get("X-Voice")}` : ""}`);
-      return toUrl(await r.blob());
+      const url = toUrl(await r.blob());
+      // The speaker was asked for but the route answered with its one voice (it fell back).
+      // No X-Voice at all (hidden by CORS): the route did not say, so it is not taken as one.
+      const said = r.headers.get("X-Voice");
+      if (speaker && said !== null && said !== AURA_VOICE) fellBack.add(url);
+      // The voice this clip is in, for the line's details (voice-heard.ts).
+      clipVoice.set(
+        url,
+        local
+          ? local.heard
+          : clone
+            ? { name: CLONE_VOICE_NAME }
+            : { name: provider ?? (speaker && !fellBack.has(url) ? `aura:${speaker}` : `melo:${base}`) },
+      );
+      return url;
     });
     clips.set(key, p);
     p.catch(() => clips.delete(key));
     if (clips.size > CLIP_CACHE) {
       const [k, old] = clips.entries().next().value as [string, Promise<string>];
       clips.delete(k);
-      old.then(revoke, ignore);
+      old.then((u) => {
+        fellBack.delete(u);
+        clipVoice.delete(u);
+        revoke(u);
+      }, ignore);
     }
     return p;
   };
@@ -211,6 +372,91 @@ export function createCloudOut(d: {
       gain.gain.linearRampToValueAtTime(level, now + ms / 1000);
     } else if (el) el.volume = level;
   };
+  /** What a sentence asks the route for: the line's own melo/aura voice, else its lane's. */
+  const wanted = (
+    lang: string,
+    voice?: VoiceId,
+    pick?: LinePick,
+  ): { lang: string; speaker?: string; provider?: string; shift: number } => {
+    if (pick?.kind === "google" || pick?.kind === "azure")
+      return { lang, provider: pick.id, shift: 1 };
+    if (pick?.kind === "local")
+      return { lang, provider: `local:${pick.name}`, shift: 1 };
+    if (pick?.kind === "clone") return { lang, provider: CLONE_PROVIDER, shift: 1 };
+    if (voice === "bright" && read(LOCAL_TTS_KEY) !== "off")
+      return { lang, provider: "local:neko-cycle", shift: 1 };
+    // The calm lanes (codex, 小克) get a Mac-local voice of their own for Chinese
+    // (yunxi is a Mandarin voice), so they never sound like the baby voice beside
+    // them (owner, 2026-11-14 "听起来一模一样"); other languages keep the cloud's.
+    if (voice === "calm" && /^zh/i.test(lang) && read(LOCAL_TTS_KEY) !== "off")
+      return { lang, provider: "local:yunxi", shift: 1 };
+    if (pick?.kind === "melo") return { lang: pick.lang, shift: 1 };
+    if (pick?.kind === "aura") return { lang: pick.lang, speaker: pick.speaker, shift: 1 };
+    return { lang, ...cloudVoice(voice ?? "main", lang) };
+  };
+
+  /**
+   * An ElevenLabs preview clip (voices.ts ELEVEN_PREVIEWS), straight from
+   * ElevenLabs. On its own element, not through the voice context: their
+   * storage sends no CORS headers, and a context plays such media as silence.
+   * Any failure (refused before a tap, gone, blocked) is onfail: the session
+   * then reads the line in its lane's voice.
+   */
+  let plainEl: ElementLike | null = null;
+  const plain = () => (plainEl ??= d.plain?.() ?? null);
+  const preview = (
+    url: string,
+    id: string,
+    volume: number,
+    live: () => boolean,
+    ev: PlayEvents,
+  ): Playback => {
+    const a = plain();
+    const fail = (why: string) => void Promise.resolve().then(() => live() && ev.onfail?.(why));
+    const pb: Playback = {
+      route: "audio",
+      stop() {
+        if (!live()) return {};
+        turn++;
+        a?.pause();
+        return {};
+      },
+      volume: (level) => {
+        if (live() && a) a.volume = level;
+      },
+    };
+    if (!a) {
+      fail("no element for a preview");
+      return pb;
+    }
+    a.volume = volume;
+    ev.onvoice?.({ name: `eleven:${id}` });
+    a.onended = () => live() && ev.onend();
+    a.onerror = () => live() && ev.onfail?.("preview error");
+    // Its length may come after it started (no load() first): told then.
+    let started = false;
+    const tell = () => {
+      const t = clipTiming(a);
+      if (t) ev.ontiming?.(t);
+    };
+    a.onloadedmetadata = () => {
+      if (!live()) return;
+      a.onloadedmetadata = null;
+      if (started) tell();
+    };
+    a.src = url;
+    a.play().then(
+      () => {
+        if (!live()) return;
+        started = true;
+        ev.onstart?.();
+        tell();
+      },
+      (e: unknown) => live() && ev.onfail?.(`play ${(e as Error)?.name ?? "error"}`),
+    );
+    return pb;
+  };
+
   const setLevel = (level: number) => {
     const ctx = d.ctx();
     if (gain && ctx) {
@@ -225,16 +471,30 @@ export function createCloudOut(d: {
       const a = element();
       if (!a.paused) return;
       a.src = silentWav();
-      a.play().then(() => a.pause(), ignore);
+      const me = turn;
+      // A reply that started meanwhile is not paused by this late settle.
+      a.play().then(() => me === turn && a.src === silent && a.pause(), ignore);
+      // The preview element too, so a preview may play later without a tap (iOS).
+      const b = plain();
+      if (b && b.paused) {
+        b.src = silentWav();
+        b.play().then(() => me === turn && b.src === silent && b.pause(), ignore);
+      }
     },
     gain: () => gain,
-    prepare(text, lang) {
-      if (!cloudSkip(text, lang)) fetchClip(text, lang).catch(ignore);
+    prepare(text, lang, voice, pick, written) {
+      if (pick?.kind === "eleven") return;
+      const w = wanted(lang, voice, pick);
+      if (w.provider) {
+        const said = written ?? text;
+        if (!providerSkip(said)) fetchClip(said, w.lang, undefined, w.provider).catch(ignore);
+      } else if (!cloudSkip(text, w.lang)) fetchClip(text, w.lang, w.speaker).catch(ignore);
     },
     play(s, ev: PlayEvents): Playback {
       const me = ++turn;
       const live = () => me === turn;
       const fail = (why: string) => void Promise.resolve().then(() => live() && ev.onfail?.(why));
+      if (s.pick?.kind === "eleven") return preview(s.pick.preview, s.pick.id, s.volume, live, ev);
       const pb: Playback = {
         route: "audio",
         stop() {
@@ -247,16 +507,48 @@ export function createCloudOut(d: {
         },
         volume: (level, ms) => live() && ramp(level, ms),
       };
-      const skip = cloudSkip(s.text, s.lang);
-      if (skip) {
-        fail(skip);
-        return pb;
+      // The line's own cloud voice (melo:, aura:), else its lane's: its own speaker where
+      // the engine has several, else the one voice at its own speed.
+      const lane = wanted(s.lang, s.voice, s.pick);
+      // A provider voice (google:, azure:) the server cannot voice (no key, an error, out
+      // of credits): the lane's own cloud voice reads the spoken text instead.
+      const base = lane.provider ? wanted(s.lang, s.voice) : lane;
+      let used = lane;
+      const ownVoice = () => {
+        used = base;
+        const skip = cloudSkip(s.text, base.lang);
+        return skip ? Promise.reject(new Error(skip)) : fetchClip(s.text, base.lang, base.speaker);
+      };
+      let clip: Promise<string>;
+      if (lane.provider === CLONE_PROVIDER) {
+        // His own voice or nothing: a failure is onfail (voice.ts skips the sentence).
+        const skip = providerSkip(s.text);
+        clip = skip ? Promise.reject(new Error(skip)) : fetchClip(s.text, lane.lang, undefined, lane.provider);
+      } else if (lane.provider) {
+        const said = s.written ?? s.text;
+        clip = providerSkip(said)
+          ? ownVoice()
+          : fetchClip(said, lane.lang, undefined, lane.provider).catch(ownVoice);
+      } else {
+        const skip = cloudSkip(s.text, lane.lang);
+        if (skip) {
+          fail(skip);
+          return pb;
+        }
+        clip = fetchClip(s.text, lane.lang, lane.speaker);
       }
-      fetchClip(s.text, s.lang).then(
+      clip.then(
         (url) => {
           if (!live()) return;
           const a = element();
-          d.ctx()?.resume?.().catch(ignore);
+          return ctxReady().then((stuck) => {
+          if (!live()) return;
+          // Routed through a context the browser will not run (no tap yet): it would be silent.
+          // A closed one never runs again: not a tap's matter, that clip fails outright.
+          if (stuck === "closed") return ev.onfail?.("audio context closed");
+          if (stuck) return ev.onfail?.(`play NotAllowedError (audio context ${stuck})`);
+          const heard = clipVoice.get(url);
+          if (heard) ev.onvoice?.(heard);
           setLevel(s.volume);
           a.onended = () => live() && ev.onend();
           a.onerror = () => live() && ev.onerror();
@@ -266,13 +558,25 @@ export function createCloudOut(d: {
             // Resume by offset: where the interrupted clip stopped (else its start).
             a.currentTime = s.at;
             // The speed, pitch kept (a resume after a duck keeps it: it is per play).
-            const rate = s.rate ?? 1;
+            // A lane with no voice of its own here: its own speed, pitch still kept —
+            // a pitch-free clip stalls mid-word on iOS (voices.ts, "Cloud voices").
+            const shift =
+              fellBack.has(url) && (!s.pick || used !== lane)
+                ? VOICES[s.voice ?? "main"].shift
+                : used.shift;
+            const rate = (s.rate ?? 1) * shift;
             a.defaultPlaybackRate = rate;
             a.playbackRate = rate;
             a.preservesPitch = true;
             a.webkitPreservesPitch = true;
             a.play().then(
-              () => live() && ev.onstart?.(),
+              () => {
+                if (!live()) return;
+                ev.onstart?.();
+                // The metadata is in: the clip's own length, at its speed.
+                const t = clipTiming(a);
+                if (t) ev.ontiming?.(t);
+              },
               (e: unknown) => {
                 if (live()) ev.onfail?.(`play ${(e as Error)?.name ?? "error"}`);
               },
@@ -280,6 +584,7 @@ export function createCloudOut(d: {
           };
           a.src = url;
           a.load();
+          });
         },
         (e: unknown) => live() && ev.onfail?.(String((e as Error)?.message ?? e)),
       );
@@ -305,7 +610,8 @@ export function cloudOut() {
   browserCloud = createCloudOut({
     fetch: (u) => fetch(u),
     element: () => new Audio() as unknown as ElementLike,
-    ctx: () => existingCtx() as unknown as CtxLike | null,
+    plain: () => new Audio() as unknown as ElementLike,
+    ctx:() => existingCtx() as unknown as CtxLike | null,
   });
   return browserCloud;
 }
