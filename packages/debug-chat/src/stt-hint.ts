@@ -10,6 +10,27 @@ export const STT_HINT_KEY = "lk:agent:stt-hint";
 export type SttHint = "zh" | "ja" | "en";
 const HINTS: readonly string[] = ["zh", "ja", "en"];
 
+/**
+ * whisper-large-v3-turbo's `initial_prompt` with no hint, or a ja / en one
+ * (lib/stt.ts sttPrompt, which the route sends). Here, not in lib/, so the
+ * mic can strip an echo of it from a transcript (cleanTranscript, mic.ts).
+ */
+export const STT_PROMPT = "日本語、English、中文が混ざります。";
+/** The `?hint=zh` prompt: simplified Chinese leads. */
+export const STT_PROMPT_ZH = "我说中文，有时夹杂日本語和English。";
+/** Every prompt the route may send: what cloud Whisper can read back as speech. */
+export const STT_PROMPTS: readonly string[] = [STT_PROMPT_ZH, STT_PROMPT];
+
+/**
+ * Format STT prompt with optional hotword list appended for Whisper initial_prompt.
+ */
+export function formatSttPrompt(basePrompt: string, hotwords?: readonly string[]): string {
+  if (!hotwords || hotwords.length === 0) return basePrompt;
+  const filtered = hotwords.filter((w) => w.trim().length > 0);
+  if (filtered.length === 0) return basePrompt;
+  return `${basePrompt} 热词: ${filtered.join(", ")}。`;
+}
+
 /** A line's language by its script: any kana is Japanese, else Han is Chinese, else Latin is English. */
 export function scriptLang(text: string): SttHint | undefined {
   if (/[\p{sc=Hiragana}\p{sc=Katakana}]/u.test(text)) return "ja";

@@ -9,7 +9,7 @@ summary: "Step-by-step guide to install Lianki on iPhone and iPad using Userscri
 
 _Posted February 23, 2025 by [lianki.com](https://www.lianki.com)_
 
-Lianki works on iPhone and iPad through userscript managers — apps that run userscripts in Safari or other browsers. This guide shows you the easiest way to get started.
+**LiCards** is Lianki's way of turning any web page into a review card: save a page, and Lianki brings it back when it is due. On iPhone and iPad it runs through userscript managers — apps that run userscripts in Safari or other browsers. This guide shows you the easiest way to get started.
 
 **Recommended for most users**: The **Userscripts** app (free, open source, actively maintained).
 
@@ -126,7 +126,7 @@ Let's make sure everything works.
 
 2. **Visit any HTTPS website** (for example: https://en.wikipedia.org)
 
-3. **Look for the Lianki floating button**
+3. **Look for the LiCards floating button** (🔖)
    - You should see a small circular button in the bottom-right corner
    - It may take a second to appear after the page loads
 
@@ -135,10 +135,10 @@ Let's make sure everything works.
    - This confirms the script is running
 
 5. **Press and hold the button** (or try tapping it)
-   - The Lianki dialog should open
+   - The LiCards dialog should open
    - If you're not logged in, you'll see a login prompt
 
-**If you see the floating button**: ✅ Success! Lianki is installed and working.
+**If you see the floating button**: ✅ Success! LiCards is installed and working.
 
 **If you don't see it**: Skip to [Troubleshooting](#troubleshooting) below.
 
@@ -169,7 +169,7 @@ Now you're ready to start using Lianki on iOS.
 1. **Visit a webpage you want to remember**
    - For example, an article, tutorial, or video
 
-2. **Tap the Lianki floating button**
+2. **Tap the LiCards floating button**
 
 3. **The title and URL are auto-filled**
 
@@ -194,6 +194,29 @@ When a card is due for review:
    - **Easy** (4) — Too easy
 
 4. **The next review date is calculated automatically** using the FSRS algorithm
+
+---
+
+## Reviewing Without the Userscript
+
+Can't install a userscript on this iPhone, or just want to try Lianki first? The site has its own review page: [lianki.com/review](https://lianki.com/review) (also **Home → LiCards → Review**).
+
+1. **Tap "Open this card"** — Safari opens the card's page in a new tab. Because you tap it yourself, Safari never blocks it. After the first card, grading opens the next card's tab for you.
+2. **Read it, then come back** — close the tab, or tap the tabs button (two squares) and pick the Lianki tab. The page asks **"How did this card feel?"** the moment you're back.
+3. **Tap Again, Hard, Good or Easy** — each button shows when the card will come back. The next card loads on the same page.
+
+When nothing is left, the page says **"All reviews done for today"**. The top of the review page shows these steps side by side with the userscript's; fold it away once you know it.
+
+**Grading from the card's page: the bookmarklet.** The review page also offers a small bookmarklet. Save it once, and on any card's page it opens that card on lianki.com, ready to grade:
+
+1. On [lianki.com/review](https://lianki.com/review), open **"Grade from the card's page"** and tap **Copy code**.
+2. Bookmark any page: tap **Share** (the square with an arrow) → **Add Bookmark** → **Save**.
+3. Open **Bookmarks**, tap **Edit**, tap that bookmark, name it **LiCards**, and paste the code over its address.
+4. On a card's page, open Bookmarks and tap **LiCards** (or type "LiCards" in the address bar and tap the bookmark).
+
+Why doesn't it grade right there on the page? Safari never sends your Lianki sign-in to other websites, so a bookmarklet can't talk to Lianki from someone else's page. It opens the Lianki review page for that page instead. The userscript has no such limit — it grades on the page itself, with no tab switching — which is why it remains the better experience.
+
+The original plain review page is still there too, linked at the bottom of the review page.
 
 ---
 
@@ -444,7 +467,7 @@ Still deciding between Userscripts (Safari extension) and Gear Browser (standalo
 
 Now that Lianki is installed on your iPhone/iPad:
 
-- **Check your review queue**: Visit [lianki.com/list](https://www.lianki.com/list) in Safari
+- **Check your review queue**: Visit [lianki.com/list](https://www.lianki.com/list) in Safari, or review in the browser at [lianki.com/review](https://lianki.com/review)
 - **Learn the algorithm**: Read [Understanding the FSRS Algorithm](/blog/2025-01-15-fsrs-algorithm)
 - **Install on desktop too**: Follow the [Desktop Browser Installation Guide](/blog/2025-02-22-browser-installation-guide)
 

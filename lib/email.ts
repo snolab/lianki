@@ -23,6 +23,32 @@ export type SendEmailInput = {
   subject: string;
   text: string;
   html?: string;
+  /** Extra mail headers (Resend `headers`), e.g. List-Unsubscribe. */
+  headers?: Record<string, string>;
+  /**
+   * Resend tags: echoed back in its webhook events, so a bounce or complaint
+   * can name the mail it is about (lib/resend-webhook.ts). Names and values:
+   * ASCII letters, digits, `_` and `-` only.
+   */
+  tags?: { name: string; value: string }[];
+  /**
+   * What the send log records (lib/mail-log, docs/mail-templates.md, "Send
+   * log"): never sent to the provider. `vars` must already be filtered with
+   * lib/mail-log/vars.ts `storedVars` — the logger filters again anyway.
+   */
+  log?: MailLogMeta;
+};
+
+export type MailLogMeta = {
+  template: string;
+  /** The stored version sent; 0 = the built-in, -1 = an editor test send. */
+  version: number;
+  locale: string;
+  vars?: Record<string, string> | null;
+  userId?: string | null;
+  inviterId?: string | null;
+  inviteLogId?: string | null;
+  resendOf?: string | null;
 };
 
 /**
@@ -45,6 +71,8 @@ export async function sendEmail(input: SendEmailInput): Promise<{ id: string }> 
       subject: input.subject,
       text: input.text,
       ...(input.html ? { html: input.html } : {}),
+      ...(input.headers && Object.keys(input.headers).length ? { headers: input.headers } : {}),
+      ...(input.tags?.length ? { tags: input.tags } : {}),
     }),
   });
 

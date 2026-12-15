@@ -1,5 +1,8 @@
 // ==UserScript==
 // @name        Lianki
+// @name:en     Lianki LiCards
+// @name:zh     链卡 Lianki
+// @name:zh-CN  链卡 Lianki
 // @namespace   Violentmonkey Scripts
 // @match       *://*/*
 // @grant       GM_xmlhttpRequest
@@ -7,15 +10,25 @@
 // @grant       GM_getValue
 // @grant       GM_deleteValue
 // @grant       GM_info
-// @version     2.24.20
+// @grant       unsafeWindow
+// @grant       GM_registerMenuCommand
+// @version     2.24.38
 // @author      lianki.com
-// @description Lianki spaced repetition — offline-first with IndexedDB sync. Press , or . (or media keys) to control video speed with difficulty markers.
+// @description LiCards by Lianki: turn any web page into a spaced-repetition card and review it right on the page (Alt+F). Offline-first with IndexedDB sync. Press , or . (or media keys) to control video speed with difficulty markers.
+// @description:zh    链卡（Lianki）：把任意网页变成间隔重复卡片，直接在网页上复习（Alt+F）。离线优先，IndexedDB 同步。按 , 或 .（或媒体键）调节视频速度，并标记难度。
+// @description:zh-CN 链卡（Lianki）：把任意网页变成间隔重复卡片，直接在网页上复习（Alt+F）。离线优先，IndexedDB 同步。按 , 或 .（或媒体键）调节视频速度，并标记难度。
 // @run-at      document-end
 // @downloadURL https://lianki.com/lianki.user.js
 // @updateURL   https://lianki.com/lianki.meta.js
 // @connect     lianki.com
 // @connect     www.lianki.com
 // ==/UserScript==
+
+// The feature is named LiCards (zh: 链卡) — docs/i18n.md, "Product names". The
+// bare @name stays "Lianki": a script manager identifies an installed script by
+// @name + @namespace, so renaming it would make a fresh install from lianki.com
+// a second copy beside the old one. The localized @name:* lines change only
+// what the manager displays.
 
 import { fsrs, generatorParameters, Rating } from "ts-fsrs";
 // Watch-time accounting is a grow-only CRDT whose merge rules the server relies
@@ -36,14 +49,42 @@ import {
   sanitizeWatchStats,
   COV_BUCKET_S,
 } from "@lianki/core/watchStats";
+import {
+  describeFocus,
+  makeFocus,
+  parseFocus,
+  serializeFocus,
+  focusMatches,
+  FOCUS_INBOX_KEY,
+  parseFocusInbox,
+} from "@lianki/core/reviewFocus";
 import { heatmapBuckets, rateColor, videoDifficulty } from "@lianki/core/difficulty";
 import { dueWindow, isProvablyDeleted } from "@lianki/core/duePrune";
+import { activeTitleRules, cleanTitle } from "@lianki/core/titleClean";
+import { startGdocStream } from "./gdoc-stream";
+import { USERSCRIPT_CONTROL_ATTRIBUTE, publishUserscriptVersion } from "../lib/userscript-install";
+import { mirrorPartnerSwitch, startPartner } from "./partner";
+import { mirrorPillChatFlag, pillChat } from "./pill-chat";
+import { fillUs, friendlyError, userscriptStrings } from "./userscript-strings";
+
+/** The userscript's own strings in the browser's language (userscript-strings.ts). */
+const US = userscriptStrings();
+import {
+  REVIEW_FILTERS_EVENT,
+  REVIEW_FILTERS_KEY,
+  deviceFilters,
+  mirrorReviewFilters,
+} from "../lib/review-filters";
 
 declare const GM_xmlhttpRequest: Function;
 declare const GM_setValue: (key: string, value: any) => void;
 declare const GM_getValue: (key: string, defaultValue?: any) => any;
 declare const GM_deleteValue: (key: string) => void;
 declare const GM_info: { script: { version: string } };
+/** Missing on a manager that does not grant it: the sites list is then reached from the prompt only. */
+declare const GM_registerMenuCommand: ((name: string, fn: () => void) => unknown) | undefined;
+/** Set by the dev loader's server only: where it serves the partner's script. */
+declare const __LK_PARTNER_SRC__: string | undefined;
 
 if (window.self === window.top) {
   globalThis.unload_Lianki?.();
@@ -570,20 +611,46 @@ class GMCardStorage {
    * Both must match the server, or the next card would change depending on
    * whether you happened to be online.
    */
-  getDueCards(limit = 10, preferOrigin = null, order = "newest") {
+  /**
+   * Due cards, best first.
+   *
+   * `focus` is the per-device review filter (see @lianki/core/reviewFocus).
+   * Applying it needs the card's TITLE, which the index does not carry — it
+   * holds only url/due/hash/del — so matching reads card records. That is why
+   * the read moved inside the walk: it stops as soon as `limit` cards match,
+   * instead of slicing first and reading a fixed window that a filter might
+   * empty out.
+   */
+  getDueCards(limit = 10, preferOrigin = null, order = "newest", focus = null) {
     const now = new Date();
     const onOrigin = (e) => (preferOrigin !== null && originOf(e.url) === preferOrigin ? 1 : 0);
     // `!e.del` skips tombstones: a deleted card must not come back as due.
     const dir = order === "newest" ? -1 : 1;
-    return this._index()
+    const candidates = this._index()
       .filter((e) => !e.del && new Date(e.due) <= now)
-      .sort((a, b) => onOrigin(b) - onOrigin(a) || dir * (new Date(a.due) - new Date(b.due)))
-      .slice(0, limit)
-      .map((e) => {
-        const raw = GM_getValue(CARD_PREFIX + e.hash, "");
-        return raw ? { url: e.url, ...JSON.parse(raw) } : null;
-      })
-      .filter(Boolean);
+      .sort((a, b) => onOrigin(b) - onOrigin(a) || dir * (new Date(a.due) - new Date(b.due)));
+
+    const out = [];
+    for (const e of candidates) {
+      if (out.length >= limit) break;
+      const raw = GM_getValue(CARD_PREFIX + e.hash, "");
+      if (!raw) continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+      const card = { url: e.url, ...parsed };
+      // A focused url matches on url or title, exactly as the server's
+      // ?include= does — the two must agree or the cloud hands you a card the
+      // local deck just filtered out.
+      if (focus && !focusMatches(focus, { url: e.url, title: card.note?.title ?? card.title })) {
+        continue;
+      }
+      out.push(card);
+    }
+    return out;
   }
 }
 
@@ -641,6 +708,49 @@ class GMQueueStorage {
  * still be handed the same card back, because syncToSiteDB rebuilds that mirror
  * from here.
  */
+// ── Review focus ───────────────────────────────────────────────────────────
+// "Only piano cards, on this device, for now." Per-device on purpose: the
+// preferences table syncs everywhere, and a mood is the opposite of that.
+// GM storage is the one source of truth. lianki.com gets a read-only copy and
+// changes it only through an explicit inbox message (@lianki/core/reviewFocus).
+const FOCUS_GM_KEY = "lk:focus";
+
+function readFocus() {
+  try {
+    return parseFocus(GM_getValue(FOCUS_GM_KEY, ""));
+  } catch {
+    return null;
+  }
+}
+
+/** Userscript storage only: the panel runs on other people's sites. */
+function writeFocus(focus) {
+  try {
+    if (focus) GM_setValue(FOCUS_GM_KEY, serializeFocus(focus));
+    else GM_deleteValue(FOCUS_GM_KEY);
+  } catch (e) {
+    console.error("[Lianki] could not store the review focus:", e);
+  }
+}
+
+/**
+ * On lianki.com: apply the site's message, if it left one, then publish the
+ * current focus as the site's read-only copy. A missing message changes
+ * nothing, so an empty or stale copy can never clear a focus.
+ */
+function drainFocusInbox() {
+  try {
+    const msg = parseFocusInbox(localStorage.getItem(FOCUS_INBOX_KEY));
+    localStorage.removeItem(FOCUS_INBOX_KEY);
+    if (msg) writeFocus(msg.focus);
+    const now = readFocus();
+    if (now) localStorage.setItem(FOCUS_GM_KEY, serializeFocus(now));
+    else localStorage.removeItem(FOCUS_GM_KEY);
+  } catch {
+    // Blocked site data: GM storage is unchanged, which is what matters.
+  }
+}
+
 function drainPurgeQueue(cs) {
   let req;
   try {
@@ -676,6 +786,10 @@ function drainPurgeQueue(cs) {
 async function syncToSiteDB() {
   const cs = new GMCardStorage();
   drainPurgeQueue(cs);
+  // Same hand-off, other direction of intent: lianki.com cannot write GM
+  // storage, so a focus set in the site's "this browser only" section arrives
+  // through localStorage and is adopted here.
+  drainFocusInbox();
   // Retention sweep. A tombstone older than the window can no longer be
   // outvoting anything useful; keeping it forever would grow GM storage without
   // bound against the 2000-card cap.
@@ -928,11 +1042,40 @@ function main() {
   }
 
   // On the Lianki site itself: sync GM cards to IndexedDB for offline display, then exit.
-  // Match www too — it 308s to apex, but a stale tab can still be sitting on it.
+  // Match www too — it 308s to apex, but a stale tab can still be sitting on it —
+  // and the preview build (same data), so its /data page sees this script too.
   const originHost = new URL(ORIGIN).hostname;
-  if (location.hostname === originHost || location.hostname === "www." + originHost) {
-    setTimeout(() => syncToSiteDB(), 500);
-    return () => {};
+  if (
+    location.hostname === originHost ||
+    location.hostname === "www." + originHost ||
+    location.hostname === "preview." + originHost
+  ) {
+    // Site mode shows no floating control, so /troubleshooting sees this script by
+    // its version on <html>: published on lianki.com's own origins only.
+    const clearPresence = publishUserscriptVersion(
+      document.documentElement,
+      location.origin,
+      GM_info?.script?.version,
+    );
+    // This browser's debug-mode switch is the partner's opt-in on other sites.
+    mirrorPartnerSwitch(localStorage, GM_setValue);
+    // Li chat from the pill (docs/userscript-li-chat.md): this account's flag, kept for other sites.
+    void mirrorPillChatFlag({
+      origin: ORIGIN,
+      gmFetch,
+      getValue: GM_getValue,
+      setValue: GM_setValue,
+    }).catch(() => {});
+    // This device's review filters, read on other sites (lib/review-filters.ts).
+    const mirrorFilters = () => mirrorReviewFilters(localStorage, GM_setValue);
+    mirrorFilters();
+    window.addEventListener(REVIEW_FILTERS_EVENT, mirrorFilters);
+    const syncTimer = setTimeout(() => syncToSiteDB(), 500);
+    return () => {
+      clearPresence();
+      clearTimeout(syncTimer);
+      window.removeEventListener(REVIEW_FILTERS_EVENT, mirrorFilters);
+    };
   }
 
   const ac = new AbortController();
@@ -982,6 +1125,17 @@ function main() {
    */
   const watchTrackingOn = () => userPreferences?.watchTracking !== false;
 
+  /**
+   * A title without its notification prefix, by the account's rules, which reach
+   * this page through the preferences cache (docs/title-clean.md). Those rules
+   * are untrusted here, on any site: they run through a matcher with no RegExp
+   * and no backtracking, and a bad one is skipped.
+   */
+  const cleanedTitle = (title, url) =>
+    cleanTitle(title, { url, rules: activeTitleRules(userPreferences?.titleRules) });
+  /** This page's title, as it is saved and shown. */
+  const pageTitle = () => cleanedTitle(document.title, location.href);
+
   async function loadPreferences() {
     try {
       const cached = GM_getValue("lk:preferences", "");
@@ -1014,6 +1168,15 @@ function main() {
     notesSynced: true,
   };
   let fab = null;
+  // Li chat from the pill (docs/userscript-li-chat.md): flag-gated, asks per site first.
+  const liChat = pillChat({
+    origin: ORIGIN,
+    gmFetch,
+    getValue: GM_getValue,
+    setValue: GM_setValue,
+    info: GM_info,
+    report: (what, detail) => console.debug(`[Lianki] ${what}: ${detail}`),
+  });
   let dialog = null;
   let prefetchedNextUrl = null; // populated while user reads current card
   let prefetchLink = null; // <link rel="prefetch"> element for next page
@@ -1105,13 +1268,13 @@ function main() {
    * means it answered 401/403 (guest), `offline` means it never answered.
    */
   function storeBadge(store) {
-    if (store === "cloud") return { icon: "\u2601\uFE0F", title: "Synced to your Lianki account" };
+    if (store === "cloud") return { icon: "\u2601\uFE0F", title: US.syncedCloud };
     if (store === "offline") {
-      return { icon: "\uD83D\uDCF4", title: "Offline — saved in this browser, will sync later" };
+      return { icon: "\uD83D\uDCF4", title: US.savedOffline };
     }
     return {
       icon: "\uD83D\uDCBE",
-      title: "Saved in this browser only — sign in to sync (it is free)",
+      title: US.savedLocal,
     };
   }
 
@@ -1235,6 +1398,12 @@ function main() {
       }),
     );
 
+  /** `&include=` for the server, so a cloud-picked card honours the focus. */
+  const buildFocusParam = () => {
+    const focus = readFocus();
+    return focus ? `&include=${encodeURIComponent(focus.query)}` : "";
+  };
+
   // Build the excludeDomains query param used to filter the next card.
   //
   // The server matches these as plain substrings of the card URL, so `domain`
@@ -1243,8 +1412,11 @@ function main() {
   // so they are skipped here rather than sent and silently mismatched. See the
   // Backlog entry in TODO.md for carrying the full pattern set.
   const buildExcludeDomainsParam = () => {
-    if (!isMobile) return "";
-    const patterns = userPreferences.mobileExcludePatterns || [];
+    const patterns = deviceFilters(
+      GM_getValue(REVIEW_FILTERS_KEY, ""),
+      isMobile,
+      userPreferences.mobileExcludePatterns,
+    );
     const values = patterns
       .filter((p) => p && p.enabled !== false && !p.isRegex)
       .filter((p) => p.type === "domain" || p.type === "url")
@@ -1263,7 +1435,10 @@ function main() {
     });
   const getOptions = (id) => api(`/api/fsrs/options?id=${encodeURIComponent(id)}`);
   const submitReview = (id, rating) =>
-    api(`/api/fsrs/review/${rating}/?id=${encodeURIComponent(id)}${buildExcludeDomainsParam()}`);
+    api(
+      `/api/fsrs/review/${rating}/?id=${encodeURIComponent(id)}` +
+        `${buildExcludeDomainsParam()}${buildFocusParam()}`,
+    );
   /** Explicit restore: the only write allowed to revive a deleted url. */
   const restoreNote = (url, title) =>
     api("/api/fsrs/add", {
@@ -1282,7 +1457,9 @@ function main() {
     );
   const getNextUrl = () => {
     const excludeUrl = `&excludeUrl=${encodeURIComponent(normalizeUrl(location.href))}`;
-    return api(`/api/fsrs/next-url?${buildExcludeDomainsParam().slice(1)}${excludeUrl}`);
+    return api(
+      `/api/fsrs/next-url?${buildExcludeDomainsParam().slice(1)}${excludeUrl}${buildFocusParam()}`,
+    );
   };
 
   // ── Helpers ────────────────────────────────────────────────────────────────
@@ -1356,11 +1533,11 @@ function main() {
       return b;
     };
 
-    const slowerBtn = makeBtn("⏪", "Slower (,/v)", () => pardon(-3, 0.7));
-    const liankiBtn = makeBtn("🔖", "Lianki (Alt+F)", () =>
-      dialog ? closeDialog() : openDialog(),
-    );
-    const fasterBtn = makeBtn("⏩", "Faster (./b)", () => pardon(0, 1.2));
+    const slowerBtn = makeBtn("⏪", US.slower, () => pardon(-3, 0.7));
+    const liankiBtn = makeBtn("🔖", US.liCards, () => (dialog ? closeDialog() : openDialog()));
+    // A stable marker for /troubleshooting: the icon changes (🔖, 📗, a rating), this does not.
+    liankiBtn.setAttribute(USERSCRIPT_CONTROL_ATTRIBUTE, "card");
+    const fasterBtn = makeBtn("⏩", US.faster, () => pardon(0, 1.2));
 
     // Add separators between buttons
     const makeSeparator = () => {
@@ -1371,6 +1548,44 @@ function main() {
     };
 
     container.append(slowerBtn, makeSeparator(), liankiBtn, makeSeparator(), fasterBtn);
+
+    // Li chat (docs/userscript-li-chat.md): shown only with the flag on for this
+    // account and not on a "never" site. A trusted tap only: the page cannot
+    // open it by script (el.click() or a dispatched event is not trusted).
+    const liSep = makeSeparator();
+    const liBtn = document.createElement("button");
+    liBtn.type = "button";
+    liBtn.textContent = "Li";
+    liBtn.title = liChat.strings.liTitle;
+    liBtn.setAttribute("aria-label", liChat.strings.liTitle);
+    liBtn.style.cssText = BTN_BASE;
+    liBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (isDragged || !e.isTrusted) return;
+      void liChat
+        .open()
+        .then(updateLiEntry)
+        .catch((err) => console.error("[Lianki] Li chat failed:", err));
+    });
+    const updateLiEntry = () => {
+      const show = liChat.entry() !== "hidden" ? "" : "none";
+      liSep.style.display = show;
+      liBtn.style.display = show;
+    };
+    updateLiEntry();
+    // Another tab may have changed the flag or a site's decision.
+    document.addEventListener(
+      "visibilitychange",
+      () => document.visibilityState === "visible" && updateLiEntry(),
+      { signal },
+    );
+    container.append(liSep, liBtn);
+    if (liChat.flagOn() && typeof GM_registerMenuCommand === "function")
+      GM_registerMenuCommand(liChat.strings.sitesMenu, () => {
+        const m = liChat.manage(() => updateLiEntry());
+        void m.closed.then(updateLiEntry);
+      });
 
     // 🔖 means "add this page"; 📗 means it already has a card. Checked on a
     // timer rather than hooked into every add/delete/sync/SPA-navigation path:
@@ -1386,7 +1601,7 @@ function main() {
       const icon = hasCard ? "📗" : "🔖";
       if (liankiBtn.textContent !== icon) {
         liankiBtn.textContent = icon;
-        liankiBtn.title = hasCard ? "Review this card (Alt+F)" : "Add to Lianki (Alt+F)";
+        liankiBtn.title = hasCard ? US.reviewCard : US.addCard;
       }
     };
     addInterval(updateLiankiIcon, 1000);
@@ -1479,7 +1694,7 @@ function main() {
     const SWIPE_MIN = 40;
     const SWIPE_UP = -1;
     const SWIPE_RATINGS = { left: 1, down: 2, right: 4, up: SWIPE_UP };
-    const RATING_LABELS = { 1: "Again", 2: "Hard", 4: "Easy", [SWIPE_UP]: "Open" };
+    const RATING_LABELS = { 1: US.again, 2: US.hard, 4: US.easy, [SWIPE_UP]: US.open };
     let swiping = false;
     let swipeRating = 0;
     const swipeDirection = (dx, dy) => {
@@ -1749,7 +1964,7 @@ function main() {
     });
     const titleSpan = document.createElement("span");
     Object.assign(titleSpan.style, { fontWeight: "700", fontSize: "16px" });
-    titleSpan.textContent = "🔖 Lianki";
+    titleSpan.textContent = "🔖 LiCards";
 
     // Where the cards live, and how many are waiting. Both were invisible: the
     // panel looked the same signed in or out, and the only way to see the queue
@@ -1757,8 +1972,21 @@ function main() {
     const badge = document.createElement("span");
     const { icon, title } = storeBadge(cardStore);
     const due = offlineReady ? dueCountFromIndex(cardStorage._index(), new Date()) : null;
-    badge.textContent = due === null ? icon : `${icon} ${due} due`;
-    badge.title = due === null ? title : `${title} · ${due} card(s) due`;
+    const activeFocus = readFocus();
+    const focusText = activeFocus ? ` · 🎯 ${activeFocus.query}` : "";
+    badge.textContent = (due === null ? icon : `${icon} ${fillUs(US.due, { n: due })}`) + focusText;
+    badge.title =
+      (due === null ? title : `${title} · ${fillUs(US.due, { n: due })}`) +
+      (activeFocus
+        ? ` · ${fillUs(US.focusActive, {
+            focus: describeFocus(activeFocus, Date.now(), {
+              off: "",
+              untilCleared: US.focusUntilCleared,
+              minsLeft: US.focusMinsLeft,
+              hoursLeft: US.focusHoursLeft,
+            }),
+          })}`
+        : "");
     Object.assign(badge.style, {
       marginLeft: "8px",
       fontSize: "12px",
@@ -1795,7 +2023,7 @@ function main() {
       const spinner = document.createElement("span");
       spinner.className = "lk-spinner";
       spinRow.appendChild(spinner);
-      spinRow.appendChild(document.createTextNode("Adding note\u2026"));
+      spinRow.appendChild(document.createTextNode(US.adding));
       const urlDiv = document.createElement("div");
       Object.assign(urlDiv.style, {
         color: "var(--lk-muted)",
@@ -1809,19 +2037,9 @@ function main() {
     } else if (phase === "error") {
       const errDiv = document.createElement("div");
       errDiv.style.color = "var(--lk-error)";
-      errDiv.textContent = `Error: ${error}`;
+      // One plain line; the status, endpoint and error id stay in "Copy error details".
+      errDiv.textContent = friendlyError(error, US);
       dialog.appendChild(errDiv);
-      if (state.errorDetails) {
-        const detailDiv = document.createElement("div");
-        Object.assign(detailDiv.style, {
-          fontSize: "11px",
-          color: "var(--lk-muted)",
-          marginTop: "4px",
-          wordBreak: "break-all",
-        });
-        detailDiv.textContent = state.errorDetails;
-        dialog.appendChild(detailDiv);
-      }
 
       const btnRow = document.createElement("div");
       Object.assign(btnRow.style, {
@@ -1833,13 +2051,13 @@ function main() {
 
       const loginBtn = document.createElement("button");
       loginBtn.setAttribute("style", btn("#2a5f8f"));
-      loginBtn.textContent = "Login to Lianki";
+      loginBtn.textContent = US.signIn;
       loginBtn.addEventListener("click", () => window.open(ORIGIN, "_blank"));
       btnRow.appendChild(loginBtn);
 
       const copyBtn = document.createElement("button");
       copyBtn.setAttribute("style", btn("#444"));
-      copyBtn.textContent = "Copy error";
+      copyBtn.textContent = US.copyError;
       copyBtn.addEventListener("click", () => {
         const parts = [
           `Error: ${error}`,
@@ -1858,9 +2076,9 @@ function main() {
           document.execCommand("copy");
           ta.remove();
         });
-        copyBtn.textContent = "Copied!";
+        copyBtn.textContent = US.copied;
         setTimeout(() => {
-          copyBtn.textContent = "Copy error";
+          copyBtn.textContent = US.copyError;
         }, 2000);
       });
       btnRow.appendChild(copyBtn);
@@ -1874,7 +2092,7 @@ function main() {
         opacity: ".8",
       });
       const bold = document.createElement("b");
-      bold.textContent = document.title || location.href;
+      bold.textContent = pageTitle() || location.href;
       titleDiv.appendChild(bold);
       dialog.appendChild(titleDiv);
 
@@ -1888,27 +2106,32 @@ function main() {
       for (const o of options) {
         const b = document.createElement("button");
         b.setAttribute("style", btn("#2a5f8f"));
-        b.appendChild(document.createTextNode(o.label));
+        b.appendChild(
+          document.createTextNode(
+            [US.again, US.hard, US.good, US.easy][Number(o.rating) - 1] ?? o.label,
+          ),
+        );
         b.appendChild(document.createElement("br"));
         const small = document.createElement("small");
         Object.assign(small.style, { color: "rgba(255,255,255,0.9)", fontSize: "11px" });
         small.textContent = o.due;
         b.appendChild(small);
-        b.addEventListener("click", () => doReview(Number(o.rating)));
+        b.setAttribute(CHOICE_ATTR, String(o.rating));
+        b.addEventListener("click", () => rate(Number(o.rating)));
         btnRow.appendChild(b);
       }
       dialog.appendChild(btnRow);
 
       const deleteBtn = document.createElement("button");
       deleteBtn.setAttribute("style", btn("#7a2a2a"));
-      deleteBtn.textContent = "Delete";
-      deleteBtn.addEventListener("click", doDelete);
+      deleteBtn.textContent = US.delete;
+      deleteBtn.setAttribute(CHOICE_ATTR, "delete");
+      deleteBtn.addEventListener("click", () => chooseDelete());
       dialog.appendChild(deleteBtn);
 
       const hints = document.createElement("div");
       Object.assign(hints.style, { marginTop: "14px", opacity: ".6", fontSize: "11px" });
-      hints.textContent =
-        "A/H=Again \u00b7 S/J=Hard \u00b7 W/K=Good \u00b7 D/L=Easy \u00b7 T/M=Delete \u00b7 Esc=Close";
+      hints.textContent = US.hints;
       dialog.appendChild(hints);
 
       // Notes input
@@ -1918,7 +2141,7 @@ function main() {
       const notesInput = document.createElement("input");
       notesInput.type = "text";
       notesInput.maxLength = 128;
-      notesInput.placeholder = "Notes\u2026";
+      notesInput.placeholder = US.notes;
       notesInput.value = state.notes;
       notesInput.tabIndex = -1; // Don't auto-focus (preserve hotkeys)
       Object.assign(notesInput.style, {
@@ -1976,9 +2199,13 @@ function main() {
       dialog.appendChild(msgDiv);
 
       const restoreBtn = document.createElement("button");
-      restoreBtn.textContent = "Restore it (R)";
+      restoreBtn.textContent = US.restore;
       restoreBtn.setAttribute("style", btn("#2d6a4f"));
-      restoreBtn.addEventListener("click", doRestore);
+      restoreBtn.setAttribute(CHOICE_ATTR, "restore");
+      restoreBtn.addEventListener("click", () => {
+        flashChoice("restore");
+        void doRestore();
+      });
       dialog.appendChild(restoreBtn);
 
       const hint = document.createElement("div");
@@ -1987,7 +2214,7 @@ function main() {
         color: "var(--lk-muted)",
         marginTop: "8px",
       });
-      hint.textContent = "Restoring keeps its review history.";
+      hint.textContent = US.restoreHint;
       dialog.appendChild(hint);
     } else if (phase === "reviewed") {
       const msgDiv = document.createElement("div");
@@ -2010,8 +2237,8 @@ function main() {
         gap: "4px",
       });
       const queue = queueStorage.getQueue();
-      if (!navigator.onLine) indicator.textContent = "📴 Offline";
-      else if (syncInProgress) indicator.textContent = "🔄 Syncing...";
+      if (!navigator.onLine) indicator.textContent = `📴 ${US.offline}`;
+      else if (syncInProgress) indicator.textContent = `🔄 ${US.syncing}`;
       else if (queue.length > 0) indicator.textContent = `⏳ ${queue.length}`;
       else indicator.textContent = "✓";
       dialog.appendChild(indicator);
@@ -2029,7 +2256,7 @@ function main() {
     keepFocusInDialog();
 
     const url = normalizeUrl(location.href);
-    addNote(url, document.title)
+    addNote(url, pageTitle())
       .then((note) => {
         state.noteId = note._id;
         state.notes = note.notes ?? "";
@@ -2115,7 +2342,7 @@ function main() {
       prefetchedNextUrl = result.nextUrl ?? null;
       if (result.nextUrl) prefetchNextPage(result.nextUrl);
       const opt = state.options.find((o) => Number(o.rating) === rating);
-      await afterReview(`Reviewed! Next due: ${opt?.due ?? "?"}`);
+      await afterReview(fillUs(US.reviewed, { due: opt?.due ?? "?" }));
     } catch (err) {
       state.phase = "error";
       state.error = err.message;
@@ -2137,7 +2364,7 @@ function main() {
     try {
       if (offlineReady) cardStorage.restoreCard(url);
       gmCacheInvalidate(noteKey(url));
-      await restoreNote(url, document.title);
+      await restoreNote(url, pageTitle());
       closeDialog();
       setTimeout(openDialog, 0);
     } catch (err) {
@@ -2164,7 +2391,7 @@ function main() {
       // Find next card from local cache before server call
       if (offlineReady) {
         try {
-          const dueCards = cardStorage.getDueCards(2, location.origin, reviewOrder());
+          const dueCards = cardStorage.getDueCards(2, location.origin, reviewOrder(), readFocus());
           const nextCard = dueCards.find((c) => c.url !== url);
           prefetchedNextUrl = nextCard?.url ?? null;
           if (prefetchedNextUrl) prefetchNextPage(prefetchedNextUrl);
@@ -2191,7 +2418,7 @@ function main() {
         queueStorage.addToQueue("delete", { url, noteId: state.noteId }, newHLC(deviceId));
       }
 
-      await afterReview("Deleted!");
+      await afterReview(US.deleted);
     } catch (err) {
       state.phase = "error";
       state.error = err.message;
@@ -2257,14 +2484,16 @@ function main() {
     prefetchedNextUrl = null;
 
     if (!nextUrl) {
-      state.message = "Loading next card\u2026";
+      state.message = US.loadingNext;
       renderDialog();
       const data = await getNextUrl().catch(() => ({ url: null, title: null }));
       nextUrl = data.url;
       nextTitle = data.title;
       if (nextUrl) {
         prefetchNextPage(nextUrl);
-        state.message = `Redirecting to:\n${nextTitle || nextUrl}`;
+        state.message = fillUs(US.opening, {
+          title: (nextTitle && cleanedTitle(nextTitle, nextUrl)) || nextUrl,
+        });
         renderDialog();
       }
     }
@@ -2280,7 +2509,7 @@ function main() {
       if (!probe.ok) {
         console.warn("[Lianki] Next card is unreachable, skipping:", nextUrl);
         markUnreachable(nextUrl);
-        state.message = `Skipped an unreachable page:\n${nextUrl}`;
+        state.message = fillUs(US.skipped, { url: nextUrl });
         renderDialog();
         prefetchedNextUrl = null;
         const again = await getNextUrl().catch(() => ({ url: null }));
@@ -2289,7 +2518,7 @@ function main() {
           location.href = again.url;
           return;
         }
-        state.message = "Skipped an unreachable page — nothing else is due.";
+        state.message = US.skippedNone;
         renderDialog();
         setTimeout(closeDialog, 3000);
         return;
@@ -2325,24 +2554,132 @@ function main() {
   }
 
   // ── Keyboard ───────────────────────────────────────────────────────────────
+  /**
+   * Set or clear the review focus from the dialog.
+   *
+   * An inline input rather than `prompt()`: the dialog already owns the
+   * keyboard here (see the frame relay), and a native prompt is blocked
+   * outright in some embedded contexts.
+   */
+  function promptForFocus() {
+    if (!dialog || dialog.querySelector("[data-lk-focus-input]")) return;
+    const current = readFocus();
+
+    const row = document.createElement("div");
+    Object.assign(row.style, { display: "flex", gap: "6px", margin: "8px 0" });
+
+    const input = document.createElement("input");
+    input.setAttribute("data-lk-focus-input", "1");
+    input.placeholder = US.focusPlaceholder;
+    input.value = current?.query ?? "";
+    Object.assign(input.style, {
+      flex: "1",
+      padding: "6px 8px",
+      fontSize: "13px",
+      borderRadius: "6px",
+      border: "1px solid var(--lk-muted)",
+      background: "rgba(0,0,0,0.25)",
+      color: "inherit",
+    });
+
+    const apply = () => {
+      const next = makeFocus(input.value);
+      writeFocus(next);
+      row.remove();
+      // Re-render so the chip and the due count reflect the new filter.
+      renderDialog();
+    };
+
+    input.addEventListener("keydown", (e) => {
+      // Stop the dialog's own handler from treating these as ratings.
+      e.stopPropagation();
+      if (e.key === "Enter") apply();
+      if (e.key === "Escape") row.remove();
+    });
+
+    const ok = document.createElement("button");
+    ok.textContent = US.focusApply;
+    ok.setAttribute("style", btn("#2a5f8f"));
+    ok.addEventListener("click", apply);
+
+    row.appendChild(input);
+    row.appendChild(ok);
+    // Below the header, above the ratings, so it reads as a filter on them.
+    dialog.insertBefore(row, dialog.children[1] ?? null);
+    input.focus();
+    input.select();
+  }
+
+  const CHOICE_ATTR = "data-lk-choice";
+
+  /**
+   * Flash the button a choice came from, then hold it looking chosen.
+   *
+   * Rating by keyboard gave no visual feedback at all: the same keypress that
+   * submitted a review left the four buttons identical, so there was no way to
+   * tell which rating landed — or whether the key had registered.
+   *
+   * It settles into a held "selected" look rather than reverting, because the
+   * dialog is waiting on the server at that point and "which one did I press?"
+   * is exactly the question to answer while it waits.
+   */
+  function flashChoice(choice) {
+    if (!dialog) return;
+    const el = dialog.querySelector(`[${CHOICE_ATTR}="${choice}"]`);
+    if (!el) return;
+    el.setAttribute("aria-pressed", "true");
+    Object.assign(el.style, {
+      transition: "transform 90ms ease, box-shadow 140ms ease, filter 140ms ease",
+      boxShadow: "0 0 0 3px rgba(255,255,255,0.9)",
+      filter: "brightness(1.45)",
+      transform: "scale(0.95)",
+    });
+    setTimeout(() => {
+      // isConnected: the dialog may already have advanced to the next card.
+      if (!el.isConnected) return;
+      Object.assign(el.style, { transform: "scale(1)", filter: "brightness(1.15)" });
+    }, 140);
+  }
+
+  /**
+   * Every rating goes through here — keyboard (including keys relayed out of a
+   * sandboxed frame), dialog clicks, anything added later. `doReview` itself
+   * cannot carry the flash: it is reassigned to `doReviewOffline` once offline
+   * storage is ready, so a flash inside either copy would miss the other path.
+   */
+  function rate(rating) {
+    flashChoice(rating);
+    return doReview(rating);
+  }
+
+  function chooseDelete() {
+    flashChoice("delete");
+    return doDelete();
+  }
+
   const KEYS = {
     // Same directions as the pill swipe: ← Again, ↓ Hard, → Easy; ↑ is Good.
-    Digit1: () => doReview(1),
-    KeyA: () => doReview(1),
-    KeyH: () => doReview(1),
-    Digit2: () => doReview(2),
-    KeyS: () => doReview(2),
-    KeyJ: () => doReview(2),
-    Digit3: () => doReview(3),
-    KeyW: () => doReview(3),
-    KeyK: () => doReview(3),
-    Digit4: () => doReview(4),
-    KeyD: () => doReview(4),
-    KeyL: () => doReview(4),
-    KeyR: () => (state.phase === "deleted" ? doRestore() : undefined),
-    Digit5: () => doDelete(),
-    KeyT: () => doDelete(),
-    KeyM: () => doDelete(),
+    Digit1: () => rate(1),
+    KeyA: () => rate(1),
+    KeyH: () => rate(1),
+    Digit2: () => rate(2),
+    KeyS: () => rate(2),
+    KeyJ: () => rate(2),
+    Digit3: () => rate(3),
+    KeyW: () => rate(3),
+    KeyK: () => rate(3),
+    Digit4: () => rate(4),
+    KeyD: () => rate(4),
+    KeyL: () => rate(4),
+    KeyF: () => promptForFocus(),
+    KeyR: () => {
+      if (state.phase !== "deleted") return undefined;
+      flashChoice("restore");
+      return doRestore();
+    },
+    Digit5: () => chooseDelete(),
+    KeyT: () => chooseDelete(),
+    KeyM: () => chooseDelete(),
     Escape: () => closeDialog(),
   };
 
@@ -2362,9 +2699,33 @@ function main() {
     return KEYS[k.code] ?? null;
   }
 
+  /**
+   * The text field a key is typed into, if any. The panel lives in a shadow
+   * root, so at the document `e.target` is only its host: the real element is
+   * the first entry of the composed path.
+   */
+  function typingField(e) {
+    const el = (e.composedPath?.()[0] ?? e.target) || null;
+    if (!el || el.nodeType !== 1) return null;
+    const tag = el.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable
+      ? el
+      : null;
+  }
+
   document.addEventListener(
     "keydown",
     (e) => {
+      // Typing belongs to the field. This listener captures, so it runs before
+      // the field's own: without this, an "a" typed into the focus box (or the
+      // notes) rated the card. Alt+F still toggles the panel; Escape still
+      // closes it, except in the focus box, which uses Escape to cancel itself.
+      const field = typingField(e);
+      if (field) {
+        const toggle = e.altKey && e.code === "KeyF";
+        const close = e.code === "Escape" && !field.hasAttribute("data-lk-focus-input");
+        if (!toggle && !close) return;
+      }
       const action = keyAction(e);
       if (!action) return;
       e.preventDefault();
@@ -2480,11 +2841,7 @@ function main() {
       console.log("[Lianki] Redirect detected:", intendedUrl, "→", actualUrl);
 
       // Ask user if they want to update the card URL
-      const confirmed = confirm(
-        `This page redirected from:\n${intendedUrl}\n\n` +
-          `To:\n${actualUrl}\n\n` +
-          `Update the card to point to the new URL?`,
-      );
+      const confirmed = confirm(fillUs(US.redirectConfirm, { from: intendedUrl, to: actualUrl }));
 
       if (!confirmed) {
         console.log("[Lianki] User declined URL update");
@@ -2878,7 +3235,7 @@ function main() {
     // Re-read the title here rather than at accumulator creation: YouTube swaps
     // the URL before it swaps document.title, so capturing it up front would
     // label a video with the name of the one before it.
-    acc.title = document.title || acc.title;
+    acc.title = pageTitle() || acc.title;
     saveLocalWatch(acc.url, watchSnapshot(acc), acc.dirty);
     if (acc.dirty) watchDirtyAdd(acc.url);
     // Once per accumulator, not per save: the index walk is O(WATCH_MAX_CACHED)
@@ -2984,7 +3341,7 @@ function main() {
     watchAcc = {
       url,
       base: stats,
-      title: document.title,
+      title: pageTitle(),
       wall: mine.wall ?? 0,
       media: mine.media ?? 0,
       sessions: mine.sessions ?? 0,
@@ -3257,7 +3614,7 @@ function main() {
       pill.style.color = rateColor(score);
       pill.style.opacity = "1";
     } else {
-      pill.textContent = "unrated · , slower · . faster";
+      pill.textContent = US.speedUnrated;
       pill.style.color = "#cbd5e1";
       pill.style.opacity = "0.75";
     }
@@ -3322,7 +3679,7 @@ function main() {
       GM_setValue("lk:heatmap", heatEnabled() ? "0" : "1");
       if (heatEnabled()) paintHeatmap(heatVideo ?? $$("video,audio")[0]);
       else hideHeatmap();
-      centerTooltip(`Difficulty overlay ${heatEnabled() ? "on" : "off"}`);
+      centerTooltip(heatEnabled() ? US.heatOn : US.heatOff);
     },
     { capture: true, signal },
   );
@@ -3445,7 +3802,7 @@ function main() {
     // say so and add nothing.
     if (offlineReady && cardStorage.isDeleted(url)) {
       state.phase = "deleted";
-      state.message = "You deleted this card.";
+      state.message = US.youDeleted;
       renderDialog();
       return;
     }
@@ -3484,7 +3841,7 @@ function main() {
     }
 
     // Fallback: Original online behavior
-    addNote(url, document.title)
+    addNote(url, pageTitle())
       .then(async (note) => {
         state.noteId = note._id;
         state.notes = note.notes ?? "";
@@ -3536,13 +3893,13 @@ function main() {
           const localNote = {
             _id: "local:" + hashUrl(url),
             url,
-            title: document.title,
+            title: pageTitle(),
             card: localFSRS.newCard(),
             notes: "",
             hlc: newHLC(deviceId, null),
           };
           cardStorage.setCard(url, localNote, localNote.hlc, true);
-          queueStorage.addToQueue("add", { url, title: document.title }, localNote.hlc);
+          queueStorage.addToQueue("add", { url, title: pageTitle() }, localNote.hlc);
           state.noteId = localNote._id;
           state.notes = "";
           state.notesSynced = false;
@@ -3600,7 +3957,12 @@ function main() {
           // Must set prefetchedNextUrl BEFORE afterReview(), because the server
           // hasn't received this review yet and would return the same card.
           try {
-            const dueCards = cardStorage.getDueCards(2, location.origin, reviewOrder());
+            const dueCards = cardStorage.getDueCards(
+              2,
+              location.origin,
+              reviewOrder(),
+              readFocus(),
+            );
             const normalizedCurrent = normalizeUrl(location.href);
             const nextCard = dueCards.find((c) => c.url !== url && c.url !== normalizedCurrent);
             prefetchedNextUrl = nextCard?.url ?? null;
@@ -3611,7 +3973,7 @@ function main() {
 
           // Instant feedback!
           const opt = state.options.find((o) => Number(o.rating) === rating);
-          await afterReview(`Reviewed! Next due: ${opt?.due ?? "?"}`);
+          await afterReview(fillUs(US.reviewed, { due: opt?.due ?? "?" }));
 
           // Background sync
           tryBackgroundSync();
@@ -3647,7 +4009,7 @@ function main() {
       if (result.nextUrl) prefetchNextPage(result.nextUrl);
 
       const opt = state.options.find((o) => Number(o.rating) === rating);
-      await afterReview(`Reviewed! Next due: ${opt?.due ?? "?"}`);
+      await afterReview(fillUs(US.reviewed, { due: opt?.due ?? "?" }));
     } catch (err) {
       state.phase = "error";
       state.error = err.message;
@@ -3893,7 +4255,7 @@ function main() {
     if (!offlineReady) return;
 
     try {
-      const dueCards = cardStorage.getDueCards(2, location.origin, reviewOrder());
+      const dueCards = cardStorage.getDueCards(2, location.origin, reviewOrder(), readFocus());
       const normalizedCurrent = normalizeUrl(location.href);
       const nextCard = dueCards.find((c) => c.url !== normalizedCurrent);
       if (nextCard) {
@@ -3910,7 +4272,35 @@ function main() {
     initOfflineStorage();
   }, 100);
 
+  // ── Learning Partner on every site (docs/dev-debug-widget.md, "On every site") ──
+  // The owner's only, opt-in (debug mode on lianki.com); a no-op for everyone else.
+  let stopPartner = () => {};
+  if (location.hostname === "docs.google.com") {
+    startGdocStream({ origin: ORIGIN, gmFetch, getValue: GM_getValue, setValue: GM_setValue });
+  }
+
+  startPartner({
+    origin: ORIGIN,
+    src: typeof __LK_PARTNER_SRC__ === "string" ? __LK_PARTNER_SRC__ : `${ORIGIN}/partner-embed.js`,
+    gmFetch,
+    getValue: GM_getValue,
+    setValue: GM_setValue,
+    deleteValue: GM_deleteValue,
+    info: GM_info,
+    report: (what, detail) =>
+      what === "partner-mode" && detail.startsWith("isolated")
+        ? console.debug(`[Lianki] ${what}: ${detail}`)
+        : console.error(`[Lianki] ${what}: ${detail}`),
+  })
+    .then((stop) => {
+      if (signal.aborted) stop();
+      else stopPartner = stop;
+    })
+    .catch((err) => console.error("[Lianki] partner failed:", err));
+
   return () => {
+    stopPartner();
+    liChat.close();
     ac.abort();
     for (const id of intervals) clearInterval(id);
     intervals.length = 0;

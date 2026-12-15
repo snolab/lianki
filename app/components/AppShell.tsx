@@ -1,18 +1,31 @@
 "use client";
 
-import Image from "next/image";
 import { BrandName } from "./BrandName";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
-import { APP_NAV, NAV_GROUPS, activeNavKey, type NavGroup } from "@/lib/app-nav";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { NAV_GROUPS, activeNavKey, railNav, type NavGroup, type NavItem } from "@/lib/app-nav";
 import { LanguageSwitcher } from "./LanguageSwitcher";
 import { FirstRunChoice, type FirstRunLabels } from "./FirstRunChoice";
 import { Icon, SealIcon } from "./icons";
-import { useDebugToggle } from "./useDebugToggle";
-import { useIntlayer } from "next-intlayer";
+import { useUi } from "@lianki/ui-state";
+import { island } from "@/lib/islands/Island";
+import { navUi, setDrawerOpen } from "@/lib/nav/ui-store";
+import { adoptLegacyCollapsed, railUi, toggleRail } from "@/lib/nav/rail-store";
+import { BottomIsland } from "@/lib/nav/islands/BottomIsland";
+import { NavRows } from "@/lib/nav/islands/NavRows";
+import type { DevSwitch } from "./DevSwitchItem";
+import { LiveViewBoot, type LiveViewShell } from "./LiveView";
+import { LevelChip } from "./LevelChip";
+import { useShellUser } from "./BoxApiBridge";
+import { ProfileMenu } from "./ProfileMenu";
+import { edgeFade, useRailFit } from "./useRailFit";
 
-const SIDEBAR_KEY = "lk:sidebar";
+/** The bottom island and the nav's extra rows (docs/bottom-nav.md): hot-swappable slots. */
+const BottomNavIsland = island("nav.bottom", BottomIsland);
+const NavDrawerIsland = island("nav.drawer", NavRows);
+/** The wordmark, the same island as the Header's (lib/brand.ts). */
+const BrandIsland = island("header.brand", BrandName);
 
 export type ShellUser = {
   name: string;
@@ -22,7 +35,7 @@ export type ShellUser = {
 
 export type ShellLabels = Record<string, string> & {
   groups: Record<NavGroup, string>;
-  ui: { menu: string; collapse: string; expand: string; closeMenu: string };
+  ui: { menu: string; collapse: string; expand: string; closeMenu: string; more: string };
 };
 
 interface AppShellProps {
@@ -32,55 +45,94 @@ interface AppShellProps {
   user: ShellUser;
   /** Absent only if a caller has no content for it; the prompt then stays off. */
   firstRun?: FirstRunLabels;
+  /** The owner's dev-server switch: set by the server for the owner only (lib/dev-server-switch.ts). */
+  devSwitch?: DevSwitch;
+  /** Live view (docs/live-view.md): set by the server for the owner only. */
+  liveView?: LiveViewShell;
+  /** Flag-gated nav items this viewer gets (lib/app-nav.ts `flag`), decided by the server. */
+  navShown?: string[];
+  /** Learner levels shown to this viewer (lib/level-progress.ts `levelsOn`), decided by the server. */
+  levels?: boolean;
   children: React.ReactNode;
 }
 
-export function AppShell({ locale, appName, labels, user, firstRun, children }: AppShellProps) {
+export function AppShell({
+  locale,
+  appName,
+  labels,
+  user: serverUser,
+  firstRun,
+  devSwitch,
+  liveView,
+  navShown,
+  levels,
+  children,
+}: AppShellProps) {
   const pathname = usePathname();
-  const [collapsed, setCollapsed] = useState(false);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [isProfileOpen, setIsProfileOpen] = useState(false);
-  const [debug, debugTap] = useDebugToggle(undefined, 10);
-  /** The debug chat's user-facing name ("Learning Partner"), shown while it is on. */
-  const partner = useIntlayer("learning-partner");
+  // On a box, the account lianki.com named for its token (BoxApiBridge).
+  const user = useShellUser(serverUser);
+  // The rail's fold (lib/nav/rail-store.ts, local `lk:pref:sidebar`): folded,
+  // the rail is gone and the content takes the whole width.
+  const collapsed = useUi(railUi, (s) => s.collapsed);
+  // The nav store (lib/nav/ui-store.ts): the bottom island opens the drawer too.
+  const drawerOpen = useUi(navUi, (s) => s.drawerOpen);
+  /** The top bar is in view; while it is scrolled away the rail's foot carries the account menu. */
+  const [headerShown, setHeaderShown] = useState(true);
 
-  // Read the persisted collapse state after mount — reading localStorage during
-  // render would desync SSR and hydration.
+  // The first shell's `lk:sidebar`, carried over once (after mount: the
+  // server never reads storage).
   useEffect(() => {
     try {
-      setCollapsed(localStorage.getItem(SIDEBAR_KEY) === "1");
+      adoptLegacyCollapsed(localStorage);
     } catch {
-      // private mode / blocked storage — keep the expanded default
+      // private mode / blocked storage: keep the store's value
     }
   }, []);
 
-  const profileRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
+  const shellRef = useRef<HTMLDivElement>(null);
+  const railRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLElement>(null);
+  const rowsRef = useRef<HTMLDivElement>(null);
+  const listFade = useCallback((el: HTMLElement | null) => {
+    listRef.current = el;
+    return edgeFade(el);
+  }, []);
 
-  // Route change closes the mobile drawer and the profile menu; they are
-  // overlays, not destinations.
+  // Route change closes the mobile drawer; it is an overlay, not a destination.
   useEffect(() => {
     setDrawerOpen(false);
-    setIsProfileOpen(false);
   }, [pathname]);
 
-  // The profile menu closes on a press outside it and on Escape. Blur alone is
-  // not enough: iOS Safari does not focus a button on tap, so the trigger never
-  // blurs there. Presses inside (the trigger, the 10-tap name row) are ignored.
+  // The top bar scrolls away with the page. Its visible height drives the
+  // sticky rail's (--lk-head-vis, .lk-rail) and the fold handle's place, and
+  // once it is gone the rail's foot shows the account menu, so that is never
+  // out of reach.
   useEffect(() => {
-    if (!isProfileOpen) return;
-    const onDown = (e: PointerEvent) => {
-      if (!profileRef.current?.contains(e.target as Node)) setIsProfileOpen(false);
+    const header = headerRef.current;
+    const shell = shellRef.current;
+    if (!header || !shell) return;
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      const shown = Math.max(0, header.getBoundingClientRect().bottom);
+      shell.style.setProperty("--lk-head-vis", `${shown}px`);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setIsProfileOpen(false);
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(update);
     };
-    document.addEventListener("pointerdown", onDown);
-    document.addEventListener("keydown", onKey);
+    update();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll);
+    const io = new IntersectionObserver(([e]) => setHeaderShown(e.isIntersecting));
+    io.observe(header);
     return () => {
-      document.removeEventListener("pointerdown", onDown);
-      document.removeEventListener("keydown", onKey);
+      if (frame) cancelAnimationFrame(frame);
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+      io.disconnect();
     };
-  }, [isProfileOpen]);
+  }, []);
 
   // Escape closes the mobile drawer, as it would any modal dialog.
   useEffect(() => {
@@ -92,82 +144,98 @@ export function AppShell({ locale, appName, labels, user, firstRun, children }: 
     return () => document.removeEventListener("keydown", onKey);
   }, [drawerOpen]);
 
-  function toggleCollapsed() {
-    setCollapsed((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem(SIDEBAR_KEY, next ? "1" : "0");
-      } catch {}
-      return next;
-    });
-  }
-
   const active = activeNavKey(pathname);
 
-  const sidebar = (
-    <nav
-      aria-label={labels.ui.menu}
-      className={`flex flex-col gap-6 py-4 ${collapsed ? "px-2" : "px-3"}`}
-    >
-      {NAV_GROUPS.map((group) => {
-        const items = APP_NAV.filter((item) => item.group === group);
-        if (!items.length) return null;
-        return (
-          <div key={group}>
-            {!collapsed && (
-              <h2 className="px-3 mb-1 text-xs font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500">
+  // The rail's links: the first group always stays; when the window is too
+  // short, links from the end move into "⋯" (useRailFit).
+  const items = railNav(navShown);
+  const movable = items.filter((i) => i.group !== NAV_GROUPS[0]);
+  const hidden = useRailFit({
+    rail: railRef,
+    list: listRef,
+    rows: rowsRef,
+    header: headerRef,
+    movable: movable.length,
+    enabled: !collapsed,
+    resetKey: items.map((i) => i.key).join(),
+  });
+  const overflow = hidden ? movable.slice(-hidden) : [];
+
+  const links = (place: "drawer" | "sidebar") => {
+    const out = place === "sidebar" ? new Set(overflow.map((i) => i.key)) : new Set<string>();
+    return (
+      <>
+        <div ref={place === "sidebar" ? rowsRef : undefined} className="empty:hidden">
+          <NavDrawerIsland place={place} collapsed={false} />
+        </div>
+        {NAV_GROUPS.map((group) => {
+          const shown = items.filter((item) => item.group === group && !out.has(item.key));
+          if (!shown.length) return null;
+          return (
+            <div key={group}>
+              {/* The page-card group is headed by the brand LiCards, which an
+                  uppercase transform would turn into LICARDS. */}
+              <h2
+                className={`px-3 mb-1 text-xs font-semibold tracking-wide text-gray-400 dark:text-gray-500 ${group === "advanced" ? "" : "uppercase"}`}
+              >
                 {labels.groups[group]}
               </h2>
-            )}
-            <ul className="space-y-0.5">
-              {items.map((item) => {
-                const label = labels[item.key] ?? item.key;
-                const isActive = active === item.key;
-                return (
+              <ul className="space-y-0.5">
+                {shown.map((item) => (
                   <li key={item.key}>
-                    <Link
-                      href={item.href}
-                      aria-current={isActive ? "page" : undefined}
-                      title={label}
-                      className={`flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
-                        isActive
-                          ? "font-semibold text-gray-900 dark:text-gray-100"
-                          : "text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
-                      } ${collapsed ? "justify-center" : ""}`}
-                    >
-                      {/* Style C: an ink line icon; the current page's is stamped in seal red. */}
-                      <span className="flex w-5 shrink-0 justify-center text-lg leading-none">
-                        {isActive ? <SealIcon name={item.icon} /> : <Icon name={item.icon} />}
-                      </span>
-                      {collapsed ? (
-                        <span className="sr-only">{label}</span>
-                      ) : (
-                        // One line, always: a long label (fr "Listes de mots")
-                        // wrapped and ran into the next row on iOS.
-                        <span className="min-w-0 truncate">{label}</span>
-                      )}
-                    </Link>
+                    <NavLink
+                      item={item}
+                      label={labels[item.key] ?? item.key}
+                      active={active === item.key}
+                    />
                   </li>
-                );
-              })}
-            </ul>
-          </div>
-        );
-      })}
-    </nav>
-  );
+                ))}
+              </ul>
+            </div>
+          );
+        })}
+      </>
+    );
+  };
+
+  /** The account menu, or Sign in, pinned at the foot of the rail and the drawer. */
+  const foot = (place: "rail" | "drawer") =>
+    user ? (
+      <ProfileMenu
+        user={user}
+        labels={labels}
+        devSwitch={devSwitch}
+        liveView={liveView}
+        place={place}
+      />
+    ) : (
+      <Link
+        href="/sign-in"
+        title={labels.signIn}
+        className="flex min-h-11 items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium hover:bg-gray-100 dark:hover:bg-gray-800"
+      >
+        <span className="lk-nav-icon text-lg leading-none">
+          <Icon name="signIn" />
+        </span>
+        <span>{labels.signIn}</span>
+      </Link>
+    );
 
   return (
     // --nav-w: the nav's width from the tablet up (0 on a phone, where it is a
-    // drawer). Overlays and content that run under the tablet's glass nav pad
-    // or offset themselves by it.
+    // drawer, and 0 when the rail is folded). Overlays and content that run
+    // under the tablet's glass nav pad or offset themselves by it.
     <div
-      className={`min-h-screen flex flex-col [--nav-w:0px] ${
-        collapsed ? "md:[--nav-w:4rem]" : "md:[--nav-w:14rem]"
-      }`}
+      ref={shellRef}
+      data-rail-collapsed={collapsed ? "" : undefined}
+      className={`min-h-screen flex flex-col [--nav-w:0px] ${collapsed ? "" : "md:[--nav-w:14rem]"}`}
     >
+      {liveView && <LiveViewBoot lv={liveView} />}
       {/* Slim topbar: glass, above full-screen content such as the /words list. */}
-      <header className="lk-glass lk-glass-bleed-top relative z-30 flex items-center gap-3 px-4 h-14 border-b border-[var(--glass-line)] shrink-0">
+      <header
+        ref={headerRef}
+        className="lk-glass lk-glass-bleed-top lk-header-bleed relative z-30 flex items-center gap-3 h-14 border-b border-[var(--glass-line)] shrink-0"
+      >
         <button
           type="button"
           onClick={() => setDrawerOpen(true)}
@@ -176,92 +244,38 @@ export function AppShell({ locale, appName, labels, user, firstRun, children }: 
         >
           <MenuIcon />
         </button>
-        <button
-          type="button"
-          onClick={toggleCollapsed}
-          aria-label={collapsed ? labels.ui.expand : labels.ui.collapse}
-          aria-expanded={!collapsed}
-          className="hidden md:inline-flex p-2 -ms-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800"
-        >
-          <MenuIcon />
-        </button>
+        {/* The folded rail's way back, while the top bar is in view (once it
+            has scrolled away, the floating handle below takes over). */}
+        {collapsed && (
+          <RailToggle
+            collapsed
+            labels={labels}
+            data-rail-expand="header"
+            className="hidden md:inline-flex -ms-2"
+          />
+        )}
 
         <Link
           href={`/${locale}`}
           className="flex items-center gap-2 text-xl font-bold hover:opacity-80 transition-opacity"
         >
           {/* eslint-disable-next-line @next/next/no-img-element -- a tiny static SVG */}
-          <img src="/icon.svg" alt="" width={28} height={28} className="rounded-md" />
-          <BrandName appName={appName} />
+          <img src="/icon.svg?v=5" alt="" width={28} height={28} />
+          <BrandIsland appName={appName} locale={locale} />
         </Link>
 
         <div className="ms-auto flex items-center gap-3">
-          <LanguageSwitcher />
+          {/* Guests only: signed in, the language is in the profile menu (owner, 2026-11-14). */}
+          {!user && <LanguageSwitcher />}
+          {user && levels && <LevelChip />}
           {user ? (
-            <div className="relative" ref={profileRef}>
-              <button
-                data-profile-menu
-                onClick={() => setIsProfileOpen(!isProfileOpen)}
-                // Keyboard: tabbing out of the menu closes it. A press on
-                // something unfocusable gives no relatedTarget; the pointerdown
-                // listener above decides those.
-                onBlur={(e) => {
-                  const to = e.relatedTarget as Node | null;
-                  if (to && !profileRef.current?.contains(to)) setIsProfileOpen(false);
-                }}
-                aria-expanded={isProfileOpen}
-                className="flex items-center gap-2 text-sm font-medium hover:opacity-80 transition-opacity"
-              >
-                {user.image && (
-                  <Image
-                    className="w-8 h-8 rounded-full ring-2 ring-gray-200 dark:ring-gray-700"
-                    alt={user.name}
-                    src={user.image}
-                    width={32}
-                    height={32}
-                  />
-                )}
-                <span className="hidden md:inline max-w-[120px] truncate">{user.name}</span>
-                <ChevronIcon open={isProfileOpen} />
-              </button>
-
-              {isProfileOpen && (
-                <div
-                  // A link chosen in the menu closes it, even when it points at
-                  // the page already open (no route change to do it).
-                  onClick={(e) => {
-                    if ((e.target as Element).closest("a")) setIsProfileOpen(false);
-                  }}
-                  className="absolute end-0 mt-2 w-56 bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 py-2 z-50"
-                >
-                  {/* Hidden: ten quick taps on your own name toggle debug mode.
-                      The taps land inside the menu, so it stays open; mousedown
-                      is cancelled so a desktop click doesn't move focus. */}
-                  <div
-                    data-debug-name
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={debugTap}
-                    className="select-none touch-manipulation px-4 py-2 text-sm text-gray-500 dark:text-gray-400 border-b border-gray-200 dark:border-gray-700 truncate"
-                  >
-                    {user.email}
-                    {debug && ` · ${partner.name.value}`}
-                  </div>
-                  <MenuLink href="/list">{labels.dashboard}</MenuLink>
-                  <MenuLink href="/profile">{labels.profile}</MenuLink>
-                  <MenuLink href="/preferences">{labels.preferences}</MenuLink>
-                  <MenuLink href="/membership">{labels.membership}</MenuLink>
-                  <div className="border-t border-gray-200 dark:border-gray-700 mt-2 pt-2">
-                    <Link
-                      href="/auth/logout"
-                      className="flex items-center gap-2 px-4 py-2 text-sm text-red-600 dark:text-red-400 hover:bg-gray-100 dark:hover:bg-gray-700"
-                    >
-                      <Icon name="signOut" />
-                      {labels.signOut}
-                    </Link>
-                  </div>
-                </div>
-              )}
-            </div>
+            <ProfileMenu
+              user={user}
+              labels={labels}
+              devSwitch={devSwitch}
+              liveView={liveView}
+              place="header"
+            />
           ) : (
             <Link
               href="/sign-in"
@@ -277,13 +291,41 @@ export function AppShell({ locale, appName, labels, user, firstRun, children }: 
       <div className="flex flex-1 min-h-0">
         {/* Sidebar: in flow on a desktop; on a tablet a glass overlay (.lk-nav-overlay)
             that takes no width — <main> is padded by --nav-w instead. */}
+        {/* Folded (lib/nav/rail-store.ts), the rail is not drawn at all and
+            --nav-w is 0: the content has the whole width. */}
         <aside
+          id="lk-rail"
           data-app-nav
-          className={`lk-nav-overlay hidden md:block shrink-0 border-e border-gray-200 dark:border-gray-800 ${
-            collapsed ? "w-16" : "w-56"
+          className={`lk-nav-overlay hidden shrink-0 w-56 border-e border-gray-200 dark:border-gray-800 ${
+            collapsed ? "" : "md:block"
           }`}
         >
-          <div className="sticky top-0">{sidebar}</div>
+          <div ref={railRef} data-rail className="lk-rail flex flex-col">
+            <div className="shrink-0 px-3 pt-3">
+              <RailToggle
+                collapsed={false}
+                labels={labels}
+                data-rail-collapse=""
+                className="w-full gap-3 px-3 text-sm font-medium text-gray-600 dark:text-gray-400"
+              />
+            </div>
+            <nav
+              ref={listFade}
+              aria-label={labels.ui.menu}
+              className="lk-rail-scroll flex min-h-0 flex-1 flex-col gap-6 px-3 py-3"
+            >
+              {links("sidebar")}
+            </nav>
+            <div className="flex shrink-0 flex-col gap-1 px-3 pb-3">
+              {overflow.length > 0 && <MoreMenu items={overflow} labels={labels} active={active} />}
+              {/* Space kept while the top bar (which has the avatar) is in
+                  view, so the links do not move in and out of "⋯" as it
+                  scrolls away. */}
+              <div data-rail-foot inert={headerShown} className={headerShown ? "invisible" : ""}>
+                {foot("rail")}
+              </div>
+            </div>
+          </div>
         </aside>
 
         {/* Mobile drawer */}
@@ -295,20 +337,66 @@ export function AppShell({ locale, appName, labels, user, firstRun, children }: 
             aria-label={labels.ui.menu}
             data-drawer
           >
-            <button
-              type="button"
-              aria-label={labels.ui.closeMenu}
+            {/* The backdrop: a tap outside closes the drawer. For keyboards
+                and screen readers the drawer's own "«" is the one Close. */}
+            <div
+              aria-hidden
+              data-drawer-backdrop
               className="absolute inset-0 bg-black/40"
               onClick={() => setDrawerOpen(false)}
             />
-            <div className="relative w-64 max-w-[80%] h-full overflow-y-auto pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] bg-white dark:bg-gray-900 border-e border-gray-200 dark:border-gray-800">
-              {sidebar}
+            <div className="relative flex w-64 max-w-[80%] h-full flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] bg-white dark:bg-gray-900 border-e border-gray-200 dark:border-gray-800">
+              {/* The drawer's own fold switch, as on the rail: "«" and its label. */}
+              <div className="shrink-0 px-3 pt-3">
+                <button
+                  type="button"
+                  data-drawer-close
+                  aria-expanded
+                  aria-label={labels.ui.closeMenu}
+                  title={labels.ui.closeMenu}
+                  onClick={() => setDrawerOpen(false)}
+                  className="flex w-full min-h-10 items-center gap-3 rounded-lg px-3 text-sm font-medium text-gray-600 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800"
+                >
+                  <span className="lk-nav-icon text-lg leading-none">
+                    <Icon name="caretDoubleRight" className="-scale-x-100 rtl:scale-x-100" />
+                  </span>
+                  <span aria-hidden className="min-w-0 flex-1 truncate text-start">
+                    {labels.ui.closeMenu}
+                  </span>
+                </button>
+              </div>
+              <nav
+                aria-label={labels.ui.menu}
+                ref={edgeFade}
+                className="lk-rail-scroll flex min-h-0 flex-1 flex-col gap-6 px-3 py-3"
+              >
+                {links("drawer")}
+              </nav>
+              <div className="shrink-0 px-3 pb-3">{foot("drawer")}</div>
             </div>
           </div>
         )}
 
-        <main className="lk-nav-pad flex-1 min-w-0">{children}</main>
+        {/* --lk-bottom-reserve: what the bottom island covers at rest (it
+            sets the variable), so the last of the content can scroll clear of it. */}
+        <main className="lk-nav-pad flex-1 min-w-0 pb-[var(--lk-bottom-reserve,0px)]">
+          {children}
+        </main>
       </div>
+
+      {/* The folded rail's handle once the top bar has scrolled away: glass,
+          inset from the screen edge (Android's back strip), riding up with
+          the bar's last visible pixels. */}
+      {collapsed && !headerShown && (
+        <RailToggle
+          collapsed
+          labels={labels}
+          data-rail-expand="float"
+          className="lk-rail-handle lk-glass fixed z-30 hidden md:inline-flex border border-[var(--glass-line)] shadow-sm"
+        />
+      )}
+
+      <BottomNavIsland signedIn={user !== null} />
 
       {/* Signed-out only: a signed-in visitor answered this by signing in. */}
       {user === null && firstRun && <FirstRunChoice labels={firstRun} />}
@@ -316,11 +404,148 @@ export function AppShell({ locale, appName, labels, user, firstRun, children }: 
   );
 }
 
-function MenuLink({ href, children }: { href: string; children: React.ReactNode }) {
+function NavLink({ item, label, active }: { item: NavItem; label: string; active: boolean }) {
   return (
-    <Link href={href} className="block px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-700">
-      {children}
+    <Link
+      href={item.href}
+      aria-current={active ? "page" : undefined}
+      title={label}
+      className={`flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+        active
+          ? "font-semibold text-gray-900 dark:text-gray-100"
+          : "text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800"
+      }`}
+    >
+      {/* Style C: an ink line icon; the current page's is stamped in seal red. */}
+      <span className="lk-nav-icon text-lg leading-none">
+        {active ? <SealIcon name={item.icon} /> : <Icon name={item.icon} />}
+      </span>
+      {/* One line, always: a long label (fr "Listes de mots") wrapped and
+          ran into the next row on iOS. */}
+      <span className="min-w-0 truncate">{label}</span>
     </Link>
+  );
+}
+
+/**
+ * "⋯": the rail's links that did not fit (useRailFit), in a popover beside it.
+ * Escape and a press outside close it; Escape gives focus back to "⋯".
+ */
+function MoreMenu({
+  items,
+  labels,
+  active,
+}: {
+  items: NavItem[];
+  labels: ShellLabels;
+  active: string | null;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const pathname = usePathname();
+  useEffect(() => setOpen(false), [pathname]);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setOpen(false);
+      button.current?.focus();
+    };
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+  // The current page is in here: "⋯" says so with its own weight.
+  const holdsActive = items.some((i) => i.key === active);
+  return (
+    <div ref={ref} className="relative" data-rail-more>
+      <button
+        ref={button}
+        type="button"
+        aria-expanded={open}
+        aria-controls="lk-rail-more"
+        title={labels.ui.more}
+        onClick={() => setOpen(!open)}
+        className={`flex w-full min-h-10 items-center gap-3 rounded-lg px-3 py-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-800 ${
+          holdsActive
+            ? "font-semibold text-gray-900 dark:text-gray-100"
+            : "font-medium text-gray-700 dark:text-gray-300"
+        }`}
+      >
+        <span className="lk-nav-icon text-lg leading-none">
+          <Icon name="dotsThree" />
+        </span>
+        <span className="min-w-0 truncate">{labels.ui.more}</span>
+      </button>
+      {open && (
+        <ul
+          id="lk-rail-more"
+          className="lk-rail-more absolute bottom-0 start-full z-50 ms-2 w-56 space-y-0.5 rounded-lg border border-[var(--glass-line)] p-1 shadow-lg"
+        >
+          {items.map((item) => (
+            <li key={item.key}>
+              <NavLink
+                item={item}
+                label={labels[item.key] ?? item.key}
+                active={active === item.key}
+              />
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The rail's fold switch (owner, 2026-11-11). Open: "«" and its label at the
+ * rail's top. Folded: "»" alone, its label as tooltip and for screen readers,
+ * in the top bar and, once that has scrolled away, floating at the top start.
+ * The chevron points where the rail goes; it mirrors in a right-to-left page.
+ */
+function RailToggle({
+  collapsed,
+  labels,
+  className,
+  ...data
+}: {
+  collapsed: boolean;
+  labels: ShellLabels;
+  className?: string;
+  "data-rail-collapse"?: string;
+  "data-rail-expand"?: string;
+}) {
+  const label = collapsed ? labels.ui.expand : labels.ui.collapse;
+  return (
+    <button
+      type="button"
+      onClick={toggleRail}
+      aria-expanded={!collapsed}
+      aria-controls="lk-rail"
+      aria-label={label}
+      title={label}
+      {...data}
+      className={`lk-rail-toggle items-center justify-center rounded-lg min-h-10 min-w-10 hover:bg-gray-100 dark:hover:bg-gray-800 ${collapsed ? "" : "flex"} ${className ?? ""}`}
+    >
+      <span className="lk-nav-icon text-lg leading-none">
+        <Icon
+          name="caretDoubleRight"
+          className={collapsed ? "rtl:-scale-x-100" : "-scale-x-100 rtl:scale-x-100"}
+        />
+      </span>
+      {!collapsed && (
+        <span aria-hidden className="min-w-0 flex-1 truncate text-start">
+          {label}
+        </span>
+      )}
+    </button>
   );
 }
 
@@ -333,20 +558,6 @@ function MenuIcon() {
         strokeWidth={2}
         d="M4 6h16M4 12h16M4 18h16"
       />
-    </svg>
-  );
-}
-
-function ChevronIcon({ open }: { open: boolean }) {
-  return (
-    <svg
-      className={`w-4 h-4 transition-transform ${open ? "rotate-180" : ""}`}
-      fill="none"
-      stroke="currentColor"
-      viewBox="0 0 24 24"
-      aria-hidden
-    >
-      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
     </svg>
   );
 }

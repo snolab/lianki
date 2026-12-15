@@ -6,6 +6,7 @@
  * no-op.
  */
 import type { D1Like, D1StmtLike } from "@/lib/d1/types";
+import { EXTEND_PRO_SQL } from "./credits-store";
 import { extendedProEnd, passFor } from "./passes";
 
 type D1WithBatch = D1Like & { batch(stmts: D1StmtLike[]): Promise<unknown> };
@@ -18,6 +19,8 @@ export interface CheckoutSessionLike {
   currency?: string | null;
   client_reference_id?: string | null;
   metadata?: Record<string, string> | null;
+  /** Stripe's own word on the mode; checked against ours by the webhook. */
+  livemode?: boolean;
 }
 
 export type FulfilResult =
@@ -29,6 +32,8 @@ export async function fulfilCheckout(
   d1: D1WithBatch,
   session: CheckoutSessionLike,
   now = new Date(),
+  /** Stripe test mode: the `payment` row is marked (`testMode = 1`). */
+  opts: { testMode?: boolean } = {},
 ): Promise<FulfilResult> {
   // Alipay and WeChat Pay settle before the redirect; anything still pending
   // arrives again as checkout.session.async_payment_succeeded.
@@ -54,7 +59,7 @@ export async function fulfilCheckout(
     await d1.batch([
       d1
         .prepare(
-          "INSERT INTO payment (id, userId, passId, days, amount, currency, proEndsAt, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO payment (id, userId, passId, days, amount, currency, proEndsAt, createdAt, testMode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(
           session.id,
@@ -65,15 +70,30 @@ export async function fulfilCheckout(
           session.currency ?? pass.currency,
           proEndsAt.toISOString(),
           at,
+          opts.testMode ? 1 : 0,
         ),
+      // The bump itself is computed in SQL, and the payment row then records
+      // what it set: two different payments at once both count (the JS value
+      // above was read before either wrote).
+      d1.prepare(EXTEND_PRO_SQL).bind(at, pass.days, userId),
       d1
-        .prepare("UPDATE user SET proEndsAt = ?, updatedAt = ? WHERE id = ?")
-        .bind(proEndsAt.toISOString(), at, userId),
+        .prepare(
+          "UPDATE payment SET proEndsAt = (SELECT proEndsAt FROM user WHERE id = ?) WHERE id = ?",
+        )
+        .bind(userId, session.id),
     ]);
   } catch (e) {
     // Two deliveries racing past the SELECT: the primary key lets one through.
     if (/UNIQUE|PRIMARY KEY/i.test(String(e))) return { status: "duplicate" };
     throw e;
   }
-  return { status: "applied", userId, proEndsAt };
+  const set = await d1
+    .prepare("SELECT proEndsAt FROM payment WHERE id = ?")
+    .bind(session.id)
+    .first<{ proEndsAt: string | null }>();
+  return {
+    status: "applied",
+    userId,
+    proEndsAt: set?.proEndsAt ? new Date(set.proEndsAt) : proEndsAt,
+  };
 }

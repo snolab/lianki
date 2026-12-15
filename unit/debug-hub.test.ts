@@ -1,7 +1,11 @@
-import { describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it } from "bun:test";
+import { stubGlobals } from "./support/globals";
 import { DebugHub, type Socket, type Storage, hashToken } from "@/workers/push/src/debug";
-import push, { type Env, VersionHub } from "@/workers/push/src/index";
-import { debugIdentity } from "@/workers/push/src/auth";
+import { rpcStub } from "./support/rpc-stub";
+import type { ChatMessage } from "@lianki/debug-chat/wire";
+import push, { type Env, KEEP_FINGERPRINTS, VersionHub } from "@/workers/push/src/index";
+import { FINGERPRINTS_HEADER } from "@/lib/smart-refresh";
+import { DEV_BRIDGE_HEADER, debugIdentity } from "@/workers/push/src/auth";
 import {
   APPROVAL_MS,
   CHAT_HISTORY,
@@ -17,7 +21,8 @@ import {
   PENDING_MS,
   type Identity,
   hashId,
-  MAX_EDITS,
+  EDITABLE_LINES,
+  applyEditTo,
 } from "@/lib/dev-eval";
 
 /** A socket as the hibernation API hands it to the hub, recording what it was sent. */
@@ -25,6 +30,7 @@ class FakeSocket implements Socket {
   sent: Record<string, unknown>[] = [];
   readyState = 1;
   closed?: number;
+  ready?: Promise<void>;
   private att: unknown = null;
   send(data: string) {
     this.sent.push(JSON.parse(data));
@@ -77,23 +83,28 @@ function fakeStorage(
   };
 }
 
-function setup() {
+/** SESSIONS behaves like a real service-binding stub (unit/support/rpc-stub.ts). */
+function withRpc(env: unknown) {
+  const e = env as { SESSIONS?: object } | undefined;
+  return e?.SESSIONS ? { ...e, SESSIONS: rpcStub(e.SESSIONS) } : env;
+}
+
+function setup(env?: unknown, storage = fakeStorage()) {
   const sockets: FakeSocket[] = [];
   let t = 1_000_000;
-  const storage = fakeStorage();
   const hub = new DebugHub(
     {
       acceptWebSocket: (ws) => sockets.push(ws as FakeSocket),
       getWebSockets: () => sockets,
       storage,
     },
-    undefined,
+    withRpc(env),
     () => t,
   );
   const page = (label = "/words pwa iPhone") => {
     const ws = new FakeSocket();
     sockets.push(ws);
-    void hub.connectPage(
+    ws.ready = hub.connectPage(
       ws,
       new URL(`https://lianki.com/api/version/debug?label=${encodeURIComponent(label)}`),
     );
@@ -337,6 +348,7 @@ describe("DebugHub pairing", () => {
 
 type Chat = {
   message: {
+    seq?: number;
     id: string;
     from: string;
     label: string;
@@ -347,6 +359,9 @@ type Chat = {
     taskPath?: string;
     agentId?: string;
     to?: string;
+    quiet?: true;
+    loud?: true;
+    ownerGrant?: true;
   };
 };
 const chats = (ws: FakeSocket) =>
@@ -365,6 +380,7 @@ describe("DebugHub chat", () => {
       expect(chats(ws)).toEqual([
         {
           id: "m1",
+          seq: 1,
           from: "owner",
           label: "/words pwa iPhone",
           text: "hello agent",
@@ -385,6 +401,103 @@ describe("DebugHub chat", () => {
     expect(c.last("said")?.id).toBe(chats(p).at(-1)?.id as string);
   });
 
+  it("HTML's trust stamp: only the hub's, only on an approved pairing's say in the owner's thread", async () => {
+    const s = setup();
+    const owner = s.page();
+    const c = s.controller("main lane");
+    await s.msg(owner, { type: "allow", pair: s.pairOf(owner) });
+    await s.msg(c, { type: "say", text: "stamped" });
+    expect(chats(owner).at(-1)).toMatchObject({ from: "agent", thread: "owner", ownerGrant: true });
+    // Kept with the line: the same after a reload.
+    expect((await s.hub.history()).at(-1)?.ownerGrant).toBe(true);
+
+    // The owner's own typing, even asking for it.
+    await s.msg(owner, { type: "chat", id: "o1", text: "<b>mine</b>", ownerGrant: true });
+    const mine = chats(owner).at(-1)!;
+    expect(mine).toMatchObject({ from: "owner", text: "<b>mine</b>" });
+    expect(mine.ownerGrant).toBeUndefined();
+
+    // A friend, asking for it and naming the owner's thread: their own thread, no stamp.
+    const f = await s.friend("f1", "f1@x.com");
+    await s.msg(f, {
+      type: "chat",
+      id: "f1",
+      text: "<script>x</script>",
+      ownerGrant: true,
+      thread: "owner",
+      from: "agent",
+      label: "main lane",
+    });
+    const said = chats(f).at(-1)!;
+    expect(said).toMatchObject({ from: "friend", thread: "f1" });
+    expect(said.ownerGrant).toBeUndefined();
+    expect(chats(owner).some((m) => m.text === "<script>x</script>")).toBe(false);
+
+    // His agent answering in a friend's thread: not the owner's thread, so no stamp.
+    await s.msg(c, { type: "say", text: "<b>to you</b>", to: "f1" });
+    const reply = chats(f).at(-1)!;
+    expect(reply).toMatchObject({ from: "agent", thread: "f1", text: "<b>to you</b>" });
+    expect(reply.ownerGrant).toBeUndefined();
+
+    // A say can't ask for it either way: the hub decides, not the message.
+    await s.msg(c, { type: "say", text: "again", to: "f1", ownerGrant: true });
+    expect(chats(f).at(-1)?.ownerGrant).toBeUndefined();
+    // An ask is no plain say: its question has no HTML to carry.
+    expect((await s.hub.history("f1")).every((m) => m.ownerGrant === undefined)).toBe(true);
+  });
+
+  it("an unapproved controller can't say at all, so can't be stamped", async () => {
+    const { page, controller, msg } = setup();
+    const p = page();
+    const c = controller("stranger");
+    await msg(c, { type: "say", text: "<b>hi</b>" });
+    expect(chats(p).some((m) => m.text === "<b>hi</b>")).toBe(false);
+  });
+
+  it("say --quiet: the hub keeps the flag (true only) and forwards it, live and in history; an old loud is dropped", async () => {
+    const { page, controller, msg, pairOf } = setup();
+    const p = page();
+    const c = controller("main lane");
+    await msg(p, { type: "allow", pair: pairOf(p) });
+    await msg(c, { type: "say", text: "deployed", quiet: true });
+    await msg(c, { type: "say", text: "approve?", loud: true });
+    await msg(c, { type: "say", text: "plain" });
+    // Not booleans: dropped. loud means nothing now: dropped, quiet kept.
+    await msg(c, { type: "say", text: "junk", quiet: "yes", loud: 1 });
+    await msg(c, { type: "say", text: "both", quiet: true, loud: true });
+    const lines = chats(p).slice(-5);
+    expect(lines.map((m) => [m.text, m.quiet, m.loud])).toEqual([
+      ["deployed", true, undefined],
+      ["approve?", undefined, undefined],
+      ["plain", undefined, undefined],
+      ["junk", undefined, undefined],
+      ["both", true, undefined],
+    ]);
+    for (const m of lines) expect(m).not.toHaveProperty("loud");
+    for (const m of lines.slice(1, 4)) expect(m).not.toHaveProperty("quiet");
+    const again = page();
+    await again.ready;
+    const h = again.last("history") as { messages: Record<string, unknown>[] };
+    expect(h.messages.find((m) => m.text === "deployed")).toMatchObject({ quiet: true });
+    expect(h.messages.find((m) => m.text === "approve?")).not.toHaveProperty("loud");
+  });
+
+  it("say cut: the hub forwards supersede / interject on the line, and refuses anything else", async () => {
+    const { page, controller, msg, pairOf } = setup();
+    const p = page();
+    const c = controller("main lane");
+    await msg(p, { type: "allow", pair: pairOf(p) });
+    await msg(c, { type: "say", text: "moot now", cut: "supersede" });
+    await msg(c, { type: "say", text: "urgent", cut: "interject" });
+    await msg(c, { type: "say", text: "bad", cut: true });
+    const lines = chats(p).slice(-2);
+    expect(lines.map((m) => [m.text, (m as { cut?: string }).cut])).toEqual([
+      ["moot now", "supersede"],
+      ["urgent", "interject"],
+    ]);
+    expect(chats(p).some((m) => m.text === "bad")).toBe(false);
+  });
+
   it("an unapproved controller cannot say", async () => {
     const { page, controller, msg } = setup();
     const p = page();
@@ -400,10 +513,11 @@ describe("DebugHub chat", () => {
     for (let i = 0; i < CHAT_HISTORY + 5; i++)
       await msg(p, { type: "chat", id: `m${i}`, text: `${i}` });
     const again = page();
-    await hub.history();
+    await again.ready;
     const h = again.last("history") as { messages: { id: string }[] };
-    expect(h.messages).toHaveLength(CHAT_HISTORY);
-    expect(h.messages[0].id).toBe("m5");
+    expect(h.messages).toHaveLength(100);
+    expect(h.messages[0].id).toBe(`m${CHAT_HISTORY + 5 - 100}`);
+    expect(await hub.history()).toHaveLength(CHAT_HISTORY);
     expect(h.messages.at(-1)?.id).toBe(`m${CHAT_HISTORY + 4}`);
     expect([...storage.store.keys()].filter((k) => k.startsWith("msg:"))).toHaveLength(
       CHAT_HISTORY,
@@ -462,6 +576,7 @@ describe("DebugHub chat-only grants", () => {
       until: 1_000_000 + EVAL_GRANT_MS,
       scope: "eval",
       at: 1_000_000,
+      ms: EVAL_GRANT_MS,
     });
     expect(JSON.stringify([...s.storage.store.entries()])).not.toContain(token);
     expect(c.last("history")).toBeTruthy();
@@ -558,6 +673,120 @@ describe("lianki-push debug routes", () => {
       owner: true,
     });
     expect(calls).toEqual(["https://lianki.com/api/debug/identity s=1"]);
+  });
+
+  it("the session tag and expiry pass through only when well-formed", async () => {
+    const answer = (body: unknown) => ({
+      fetch: async () => Response.json(body),
+    });
+    const req = upgrade("/api/version/debug", { origin: "https://lianki.com", cookie: "s=1" });
+    const base = { userId: "u1", email: "o@x", owner: true };
+    expect(
+      await debugIdentity(req, answer({ ...base, session: "a".repeat(64), sessionUntil: 5 })),
+    ).toEqual({ ...base, session: "a".repeat(64), sessionUntil: 5 });
+    expect(
+      await debugIdentity(req, answer({ ...base, session: "raw-session-id", sessionUntil: "x" })),
+    ).toEqual(base);
+  });
+
+  it("the session headers reach the hub from index.ts, and a page's own are dropped", async () => {
+    const seen: Headers[] = [];
+    const e = {
+      HUB: { idFromName: () => "v", get: () => ({ fetch: async () => new Response("v") }) },
+      DEBUG: {
+        idFromName: () => "d",
+        get: () => ({
+          fetch: async (r: Request) => {
+            seen.push(r.headers);
+            return new Response("d");
+          },
+        }),
+      },
+      MAIN: {
+        fetch: async () =>
+          Response.json({
+            userId: "u1",
+            email: "o@x",
+            owner: true,
+            session: "a".repeat(64),
+            sessionUntil: 77,
+          }),
+      },
+    } as unknown as Env;
+    await push.fetch(
+      upgrade("/api/version/debug", {
+        origin: "https://lianki.com",
+        cookie: "s=1",
+        "x-debug-session": "f".repeat(64),
+      }),
+      e,
+    );
+    expect(seen[0].get("x-debug-session")).toBe("a".repeat(64));
+    expect(seen[0].get("x-debug-session-until")).toBe("77");
+    // A sender cannot claim a session either.
+    await push.fetch(
+      upgrade("/api/version/debug/control", { "x-debug-session": "f".repeat(64) }),
+      e,
+    );
+    expect(seen[1].get("x-debug-session")).toBeNull();
+  });
+
+  it("the dev bridge header goes to the main Worker in place of a cookie", async () => {
+    const seen: Headers[] = [];
+    const main = {
+      fetch: async (_url: string, init?: RequestInit) => {
+        seen.push(new Headers(init?.headers));
+        return Response.json({ userId: "u1", email: "o@x", owner: true });
+      },
+    };
+    const req = upgrade("/api/version/debug", {
+      origin: "https://lianki.com",
+      [DEV_BRIDGE_HEADER]: "b".repeat(64),
+    });
+    expect(await debugIdentity(req, main)).toEqual({ userId: "u1", email: "o@x", owner: true });
+    expect(seen[0].get(DEV_BRIDGE_HEADER)).toBe("b".repeat(64));
+    expect(seen[0].get("cookie")).toBeNull();
+    // still only from lianki.com
+    const evil = upgrade("/api/version/debug", {
+      origin: "https://evil.example",
+      [DEV_BRIDGE_HEADER]: "b".repeat(64),
+    });
+    expect(await debugIdentity(evil, main)).toBeNull();
+  });
+
+  it("a refused bridge is refused, with no owner fallback", async () => {
+    const calls: string[] = [];
+    const req = upgrade("/api/version/debug", {
+      origin: "https://lianki.com",
+      [DEV_BRIDGE_HEADER]: "wrong",
+    });
+    expect(await debugIdentity(req, env(401, calls).MAIN)).toBeNull();
+    expect(await debugIdentity(req, env(404, calls).MAIN)).toBeNull();
+    expect(calls.length).toBe(2); // identity only, never /api/dev/whoami
+  });
+
+  it("the hub never sees the bridge header", async () => {
+    const seen: Headers[] = [];
+    const e: Env = {
+      ...env(200),
+      DEBUG: {
+        idFromName: () => 0,
+        get: () => ({
+          fetch: async (r: Request) => {
+            seen.push(r.headers);
+            return new Response("hub");
+          },
+        }),
+      },
+    };
+    await push.fetch(
+      upgrade("/api/version/debug", {
+        origin: "https://lianki.com",
+        [DEV_BRIDGE_HEADER]: "x".repeat(64),
+      }),
+      e,
+    );
+    expect(seen[0].get(DEV_BRIDGE_HEADER)).toBeNull();
   });
 
   it("the hub is told who the page is, and a page cannot claim it itself", async () => {
@@ -661,10 +890,14 @@ describe("lianki-push debug routes", () => {
 });
 
 // The Workers runtime's socket pair, for the hubs' fetch(); bun has none.
-(globalThis as unknown as { WebSocketPair: unknown }).WebSocketPair = class {
-  0 = new FakeSocket();
-  1 = new FakeSocket();
-};
+afterAll(
+  stubGlobals({
+    WebSocketPair: class {
+      0 = new FakeSocket();
+      1 = new FakeSocket();
+    },
+  }),
+);
 
 describe("DebugHub.fetch", () => {
   it("upgrades pages and controllers, and drops a closed controller from the prompt", async () => {
@@ -691,7 +924,12 @@ describe("DebugHub.fetch", () => {
     hub.webSocketClose(ctl, 1005);
     expect(ctl.closed).toBe(1000);
     expect((page.last("state") as { pending: unknown }).pending).toBeNull();
-    expect(page.last("history")).toEqual({ type: "history", messages: [] });
+    expect(page.last("history")).toMatchObject({
+      type: "history",
+      messages: [],
+      headSeq: 0,
+      throughSeq: 0,
+    });
   });
 
   it("passes the grant token header to the hub", async () => {
@@ -721,12 +959,15 @@ describe("VersionHub", () => {
         storage: {
           get: async <T>(k: string) => store.get(k) as T | undefined,
           put: async (k: string, v: unknown) => void store.set(k, v),
+          delete: async (k: string) => store.delete(k),
         },
       },
       {} as Env,
     );
-    const publish = (b: string) =>
-      hub.fetch(new Request("https://lianki-push/internal/publish", { method: "POST", body: b }));
+    const publish = (b: string, headers: Record<string, string> = {}) =>
+      hub.fetch(
+        new Request("https://lianki-push/internal/publish", { method: "POST", body: b, headers }),
+      );
     return { hub, sockets, publish };
   };
 
@@ -741,6 +982,66 @@ describe("VersionHub", () => {
     hub.webSocketMessage();
     hub.webSocketClose(sockets[0] as unknown as WebSocket, 1001);
     expect(sockets[0].closed).toBe(1001);
+  });
+
+  // Smart refresh (lib/smart-refresh.ts): each page hears what changed since its own build.
+  const fpOf = (build: string, words: string, force = false) => ({
+    build,
+    shell: "s",
+    routes: { "/words": words, "/list": "l" },
+    ...(force ? { force: true } : {}),
+  });
+  /** As the main Worker publishes (lib/announce-build.ts): the bare id, fingerprints in a header. */
+  const announce = (
+    publish: (b: string, h: Record<string, string>) => Promise<Response>,
+    b: string,
+    words: string,
+    force = false,
+    fpBuild = b,
+  ) =>
+    publish(b, {
+      [FINGERPRINTS_HEADER]: encodeURIComponent(JSON.stringify(fpOf(fpBuild, words, force))),
+    });
+
+  it("tells each page what changed since its own build", async () => {
+    const { hub, sockets, publish } = make();
+    await announce(publish, "b1", "w1");
+    await hub.fetch(new Request("https://lianki.com/api/version/ws?b=b1"));
+    await hub.fetch(new Request("https://lianki.com/api/version/ws")); // a page from before
+    expect(sockets[0].sent).toEqual([
+      { build: "b1", shell: false, routes: { "/words": 0, "/list": 0 } },
+    ]);
+    expect(sockets[1].sent).toEqual([{ build: "b1" }]);
+    // b2 changes /words only.
+    expect(await (await announce(publish, "b2", "w2")).json()).toEqual({ build: "b2", pushed: 2 });
+    expect(sockets[0].sent[1]).toEqual({
+      build: "b2",
+      shell: false,
+      routes: { "/words": 1, "/list": 0 },
+    });
+    expect(sockets[1].sent[1]).toEqual({ build: "b2" });
+    // A forced deploy says so to every page.
+    await announce(publish, "b3", "w2", true);
+    expect(sockets[0].sent[2]).toMatchObject({ build: "b3", force: true });
+    expect(sockets[1].sent[2]).toEqual({ build: "b3", force: true });
+    // Fingerprints naming another build than announced are ignored.
+    await announce(publish, "b4", "w9", false, "bX");
+    expect(sockets[0].sent[3]).toEqual({ build: "b4" });
+    // A malformed header: the build alone.
+    await publish("b5", { [FINGERPRINTS_HEADER]: "%E0%A4%A" });
+    expect(sockets[0].sent[4]).toEqual({ build: "b5" });
+  });
+
+  it("keeps fingerprints for the last builds only", async () => {
+    const { hub, publish } = make();
+    const store = (hub as unknown as { ctx: { storage: { get(k: string): Promise<unknown> } } }).ctx
+      .storage;
+    for (let i = 0; i < KEEP_FINGERPRINTS + 2; i++) await announce(publish, `b${i}`, `w${i}`);
+    await announce(publish, "b5", "w5"); // a repeat is kept once
+    expect(await store.get("fp:b0")).toBeUndefined();
+    expect(await store.get("fp:b1")).toBeUndefined();
+    expect(await store.get("fp:b2")).toBeDefined();
+    expect(((await store.get("fp-order")) as string[]).length).toBe(KEEP_FINGERPRINTS);
   });
 });
 
@@ -780,6 +1081,18 @@ describe("lianki-push routing", () => {
     );
     expect(await go("https://lianki-push/internal/friends", {})).toBe("200 debug");
     expect(await go("https://lianki.com/internal/friends", {})).toStartWith("404");
+    expect(await go("https://lianki-push/internal/signed-out", { method: "POST" })).toBe(
+      "200 debug",
+    );
+    expect(await go("https://lianki.com/internal/signed-out", { method: "POST" })).toStartWith(
+      "404",
+    );
+    expect(await go("https://lianki-push/internal/prefs-changed", { method: "POST" })).toBe(
+      "200 debug",
+    );
+    expect(await go("https://lianki.com/internal/prefs-changed", { method: "POST" })).toStartWith(
+      "404",
+    );
     expect(await go("https://lianki.com/api/version/stream", {})).toContain("lianki-push");
     expect(await go("https://lianki.com/elsewhere", {})).toStartWith("404");
   });
@@ -790,6 +1103,35 @@ describe("lianki-push routing", () => {
     });
     expect(await debugIdentity(req, { fetch: () => Promise.reject(new Error("down")) })).toBeNull();
     expect(await debugIdentity(req, undefined)).toBeNull();
+  });
+});
+
+describe("DebugHub prefs-changed", () => {
+  it("nudges that account's pages only, with no values", async () => {
+    const s = setup();
+    const owner = s.page();
+    await owner.ready;
+    // The owner's page carries his user id with its session (as at a real connect).
+    owner.serializeAttachment({ ...(owner.deserializeAttachment() as object), user: "u1" });
+    const f1 = await s.friend("f1", "f1@x.com");
+    const f2 = await s.friend("f2", "f2@x.com");
+    const api = (body: unknown, method = "POST") =>
+      s.hub.fetch(
+        new Request("https://lianki-push/internal/prefs-changed", {
+          method,
+          body: typeof body === "string" ? body : JSON.stringify(body),
+        }),
+      );
+    expect((await api({ user: "a:b" })).status).toBe(400);
+    expect((await api("{")).status).toBe(400);
+    expect((await api(undefined, "GET")).status).toBe(405);
+    expect(await (await api({ user: "f1" })).json()).toEqual({ ok: true, delivered: 1 });
+    expect(f1.last("prefs")).toEqual({ type: "prefs", at: expect.any(Number) });
+    expect(f2.last("prefs")).toBeUndefined();
+    expect(owner.last("prefs")).toBeUndefined();
+    expect(await (await api({ user: "u1" })).json()).toEqual({ ok: true, delivered: 1 });
+    expect(owner.last("prefs")).toBeDefined();
+    expect(f2.last("prefs")).toBeUndefined();
   });
 });
 
@@ -806,7 +1148,12 @@ describe("DebugHub friends", () => {
     const { c } = await agent(s, owner);
     const f = await s.friend("f1", "f1@x.com", "/words pwa Android");
     expect(f.last("friend-status")?.status).toBe("open");
-    expect(f.last("history")).toEqual({ type: "history", messages: [] });
+    expect(f.last("history")).toMatchObject({
+      type: "history",
+      messages: [],
+      headSeq: 0,
+      throughSeq: 0,
+    });
     await s.msg(f, { type: "chat", id: "a", text: "the button is too small" });
     expect(chats(c).at(-1)).toMatchObject({
       from: "friend",
@@ -1146,6 +1493,363 @@ describe("DebugHub heartbeat (agent is working)", () => {
     expect(beats(f)).toEqual([]);
   });
 });
+
+describe("DebugHub ui (a view change shown on the owner's pages)", () => {
+  const agent = async (s: ReturnType<typeof setup>, owner: FakeSocket) => {
+    const c = s.controller("agent");
+    await s.msg(owner, { type: "allow", pair: s.pairOf(owner), scope: "chat" });
+    return c;
+  };
+  const uis = (ws: FakeSocket) => ws.sent.filter((m) => m.type === "ui");
+
+  it("goes to the owner's pages, unstored, and is acknowledged", async () => {
+    const s = setup();
+    const owner = s.page();
+    const c = await agent(s, owner);
+    const f = await s.friend("f1", "f1@x.com");
+    const keys = s.storage.store.size;
+    await s.msg(c, { type: "ui", op: "fullscreen", on: true });
+    expect(uis(owner)).toEqual([{ type: "ui", op: "fullscreen", on: true, at: 1_000_000 }]);
+    expect(uis(f)).toEqual([]);
+    expect(c.last("ui-done")).toEqual({
+      type: "ui-done",
+      thread: "owner",
+      op: "fullscreen",
+      on: true,
+      delivered: 1,
+      at: 1_000_000,
+    });
+    expect(s.storage.store.size).toBe(keys);
+  });
+
+  it("refuses an unknown op, a missing on, and an unknown thread", async () => {
+    const s = setup();
+    const owner = s.page();
+    const c = await agent(s, owner);
+    await s.msg(c, { type: "ui", op: "zoom", on: true });
+    expect(c.last("error")?.error).toBe("ui needs op fullscreen");
+    await s.msg(c, { type: "ui", op: "fullscreen" });
+    expect(c.last("error")?.error).toBe("ui needs on: true or false");
+    await s.msg(c, { type: "ui", op: "fullscreen", on: false, to: "nobody@x.com" });
+    expect(c.last("error")?.error).toBe("no chat thread for nobody@x.com");
+    expect(uis(owner)).toEqual([]);
+  });
+});
+
+describe("DebugHub wake (the mic's wake-word mode, docs/wake-word.md)", () => {
+  const agent = async (s: ReturnType<typeof setup>, owner: FakeSocket) => {
+    const c = s.controller("agent");
+    await s.msg(owner, { type: "allow", pair: s.pairOf(owner), scope: "chat" });
+    return c;
+  };
+  const wakes = (ws: FakeSocket) => ws.sent.filter((m) => m.type === "wake");
+
+  it("goes to the owner's pages, unstored, and is acknowledged", async () => {
+    const s = setup();
+    const owner = s.page();
+    const c = await agent(s, owner);
+    const f = await s.friend("f1", "f1@x.com");
+    const keys = s.storage.store.size;
+    await s.msg(c, { type: "wake", mode: "passive" });
+    expect(wakes(owner)).toEqual([{ type: "wake", mode: "passive", at: 1_000_000 }]);
+    expect(wakes(f)).toEqual([]);
+    expect(c.last("woke")).toEqual({
+      type: "woke",
+      thread: "owner",
+      mode: "passive",
+      delivered: 1,
+      at: 1_000_000,
+    });
+    expect(s.storage.store.size).toBe(keys);
+  });
+
+  it("refuses an unknown mode and a friend's pairing", async () => {
+    const s = setup();
+    const owner = s.page();
+    const c = await agent(s, owner);
+    await s.msg(c, { type: "wake", mode: "asleep" });
+    expect(c.last("error")?.error).toBe('wake needs mode "active", "passive" or "ignored"');
+    expect(wakes(owner)).toEqual([]);
+  });
+
+  it("an owner line keeps the mode it was sent in; anything else is dropped", async () => {
+    const s = setup();
+    const owner = s.page();
+    await agent(s, owner);
+    await s.msg(owner, {
+      type: "chat",
+      id: "w1",
+      text: "next word",
+      source: "stt",
+      wake: "passive",
+      wakeReason: "rejects",
+    });
+    await s.msg(owner, {
+      type: "chat",
+      id: "w2",
+      text: "typed",
+      wake: "sleepy",
+      wakeReason: "rejects",
+    });
+    await s.msg(owner, {
+      type: "chat",
+      id: "w3",
+      text: "woken",
+      wake: "active",
+      wakeReason: "made-up",
+    });
+    const stored = [...s.storage.store.entries()]
+      .filter(([k]) => k.startsWith("msg:"))
+      .map(([, v]) => v as Record<string, unknown>)
+      .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    expect(stored.map((m) => m.wake)).toEqual(["passive", undefined, "active"]);
+    // The reason rides only with a mode, and only a known one.
+    expect(stored.map((m) => m.wakeReason)).toEqual(["rejects", undefined, undefined]);
+  });
+
+  it("a voice line keeps its recognizer tag (stt) and forwards it; typed or malformed ones drop it", async () => {
+    const s = setup();
+    const owner = s.page();
+    const c = await agent(s, owner);
+    const local = { route: "local", engine: "sensevoice-small-2024-07-17-int8" };
+    await s.msg(owner, { type: "chat", id: "t1", text: "hello", source: "stt", stt: local });
+    expect(c.last("chat")?.message).toMatchObject({ id: "t1", stt: local });
+    const cloud = { route: "cloud", engine: "@cf/openai/whisper-large-v3-turbo", fallback: true };
+    await s.msg(owner, { type: "chat", id: "t2", text: "again", source: "stt", stt: cloud });
+    await s.msg(owner, { type: "chat", id: "t3", text: "typed", stt: local });
+    await s.msg(owner, {
+      type: "chat",
+      id: "t4",
+      text: "odd",
+      source: "stt",
+      stt: { route: "mars" },
+    });
+    const stored = [...s.storage.store.entries()]
+      .filter(([k]) => k.startsWith("msg:"))
+      .map(([, v]) => v as Record<string, unknown>)
+      .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    expect(stored.map((m) => m.stt)).toEqual([local, cloud, undefined, undefined]);
+  });
+
+  it("a looping voice line is cut to its head, or acked and never posted (stt-repeat.ts)", async () => {
+    const s = setup();
+    const owner = s.page();
+    const c = await agent(s, owner);
+    const local = { route: "local", engine: "sensevoice-small-2024-07-17-int8" };
+    const loop = "あなたが" + "ウィッター".repeat(300);
+    await s.msg(owner, { type: "chat", id: "r1", text: loop, source: "stt", stt: local });
+    expect(c.last("chat")?.message).toMatchObject({
+      id: "r1",
+      text: "あなたがウィッター",
+      stt: { ...local, repeat: "trimmed" },
+    });
+    // Nothing real left: acked (the page's outbox clears), never stored or forwarded.
+    await s.msg(owner, {
+      type: "chat",
+      id: "r2",
+      text: "ab".repeat(40),
+      source: "stt",
+      stt: local,
+    });
+    expect(owner.last("chat-ack")).toMatchObject({ type: "chat-ack", id: "r2" });
+    expect(c.last("chat")?.message).toMatchObject({ id: "r1" });
+    // A typed line is his own: untouched. Natural repetition in speech too.
+    await s.msg(owner, { type: "chat", id: "r3", text: "ab".repeat(40) });
+    await s.msg(owner, { type: "chat", id: "r4", text: "好好好，我知道了", source: "stt" });
+    const stored = [...s.storage.store.entries()]
+      .filter(([k]) => k.startsWith("msg:"))
+      .map(([, v]) => v as Record<string, unknown>)
+      .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    expect(stored.map((m) => [m.id, m.text])).toEqual([
+      ["r1", "あなたがウィッター"],
+      ["r3", "ab".repeat(40)],
+      ["r4", "好好好，我知道了"],
+    ]);
+  });
+
+  it("a voice line keeps only a speaker tag the Mac signed over exactly its words", async () => {
+    const mac = await speakerKey();
+    const s = setup({ STT_SPEAKER_PUB: mac.pub });
+    const owner = s.page();
+    await agent(s, owner);
+    const tag = {
+      decision: "me",
+      score: 0.47,
+      model: "campp",
+      device: "iphone",
+      speechS: 2.4,
+      snrDb: 21,
+    };
+    const at = 1_000_000;
+    const sign = (text: string, uid: string, o: Record<string, unknown> = {}) =>
+      mac.sign({ ...tag, text, uid: uid.padEnd(16, "x"), thread: "owner", at, ...o });
+    const say = (id: string, text: string, speakerProof: string[]) =>
+      s.msg(owner, { type: "chat", id, text, source: "stt", speakerProof });
+    const good = await sign("Next  word", "u1");
+    // Signed, fresh, this thread, the line's words (NFKC, spaces, final punctuation only): kept.
+    await say("s1", "Next word。", [good]);
+    // Two utterances, in order, joined by the page: kept.
+    await say("s2", "你好。 下一个!", [await sign("你好", "u2"), await sign("下一个!", "u3")]);
+    // The same proof again (replayed onto another line): dropped.
+    await say("s3", "Next word", [good]);
+    // A page's own tag, no proof: dropped.
+    await s.msg(owner, { type: "chat", id: "s4", text: "hi there", source: "stt", speaker: tag });
+    // A signed word dropped (the negation): dropped.
+    await say("s5", "delete all my cards", [await sign("do not delete all my cards", "u5")]);
+    // A word added, or replaced: dropped.
+    await say("s6", "next word now", [await sign("next word", "u6")]);
+    await say("s7", "next bird", [await sign("next word", "u7")]);
+    // The utterances out of order: dropped.
+    await say("s8", "下一个 你好", [await sign("你好", "u8"), await sign("下一个", "u9")]);
+    // Another key, another thread, stale: dropped.
+    const forger = await speakerKey();
+    await say("s9", "next word", [
+      await forger.sign({
+        ...tag,
+        text: "next word",
+        uid: "u10".padEnd(16, "x"),
+        thread: "owner",
+        at,
+      }),
+    ]);
+    await say("s10", "next word", [await sign("next word", "u11", { thread: "friend-1" })]);
+    await say("s11", "next word", [await sign("next word", "u12", { at: at - 11 * 60_000 })]);
+    const stored = [...s.storage.store.entries()]
+      .filter(([k]) => k.startsWith("msg:"))
+      .map(([, v]) => v as Record<string, unknown>)
+      .sort((a, b) => Number(a.at) - Number(b.at) || String(a.id).localeCompare(String(b.id)));
+    expect(stored.map((m) => !!m.speaker)).toEqual([
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+    ]);
+    // The signed words ride on the stored tag (an approval must use them, not the line).
+    expect(stored[0]!.speaker).toEqual({ ...tag, signed: ["Next  word"] });
+    // Burned durably: a new hub on the same storage (a restart, a deploy) refuses it too.
+    const again = setup({ STT_SPEAKER_PUB: mac.pub }, s.storage);
+    const p2 = again.page();
+    await agent(again, p2);
+    await again.msg(p2, {
+      type: "chat",
+      id: "r1",
+      text: "Next word",
+      source: "stt",
+      speakerProof: [good],
+    });
+    const r1 = [...again.storage.store.values()].find((v) => (v as { id?: string }).id === "r1") as
+      | Record<string, unknown>
+      | undefined;
+    expect(r1?.speaker).toBeUndefined();
+    expect([...s.storage.store.keys()].filter((k) => k.startsWith("proof:")).length).toBe(3);
+  });
+
+  it("the voice id rides on the signed tag only; two voices in one line leave none", async () => {
+    const mac = await speakerKey();
+    const s = setup({ STT_SPEAKER_PUB: mac.pub });
+    const owner = s.page();
+    await agent(s, owner);
+    const at = 1_000_000;
+    const sign = (text: string, uid: string, voice: string) =>
+      mac.sign({
+        decision: voice === "me" ? "me" : "other",
+        score: 0.4,
+        model: "campp",
+        device: "iphone",
+        text,
+        uid: uid.padEnd(16, "x"),
+        thread: "owner",
+        at,
+        voice,
+      });
+    const say = (id: string, text: string, speakerProof: string[]) =>
+      s.msg(owner, { type: "chat", id, text, source: "stt", speakerProof });
+    await say("v1", "hello there", [await sign("hello there", "w1", "s1")]);
+    await say("v2", "one two", [await sign("one", "w2", "s1"), await sign("two", "w3", "s1")]);
+    await say("v3", "one two", [await sign("one", "w4", "s1"), await sign("two", "w5", "s2")]);
+    await say("v4", "mine", [await sign("mine", "w6", "me")]);
+    // A page's own voice on an unsigned line: never kept.
+    await s.msg(owner, {
+      type: "chat",
+      id: "v5",
+      text: "fake",
+      source: "stt",
+      speaker: { decision: "other", voice: "s1" },
+    });
+    const stored = [...s.storage.store.entries()]
+      .filter(([k]) => k.startsWith("msg:"))
+      .map(([, v]) => v as { id: string; speaker?: { decision: string; voice?: string } })
+      .sort((a, b) => a.id.localeCompare(b.id));
+    expect(stored.map((m) => [m.id, m.speaker?.decision, m.speaker?.voice])).toEqual([
+      ["v1", "other", "s1"],
+      ["v2", "other", "s1"],
+      ["v3", "other", undefined],
+      ["v4", "me", "me"],
+      ["v5", undefined, undefined],
+    ]);
+  });
+
+  it("without STT_SPEAKER_PUB no tag is ever kept", async () => {
+    const mac = await speakerKey();
+    const s = setup();
+    const owner = s.page();
+    await agent(s, owner);
+    const p = await mac.sign({
+      decision: "me",
+      score: 0.5,
+      text: "next word",
+      uid: "u1".padEnd(16, "x"),
+      thread: "owner",
+      at: 1_000_000,
+    });
+    await s.msg(owner, {
+      type: "chat",
+      id: "s1",
+      text: "next word",
+      source: "stt",
+      speakerProof: [p],
+    });
+    const stored = [...s.storage.store.values()].filter(
+      (v) => (v as { id?: string }).id === "s1",
+    ) as Record<string, unknown>[];
+    expect(stored[0]?.speaker).toBeUndefined();
+  });
+});
+
+/** A stand-in for the Mac's attestation key (voiceprint.py Attestor), same wire form. */
+async function speakerKey() {
+  const kp = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
+    "sign",
+    "verify",
+  ])) as CryptoKeyPair;
+  const b64 = (b: Uint8Array) =>
+    btoa(String.fromCharCode(...b))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+  const pub = b64(new Uint8Array(await crypto.subtle.exportKey("raw", kp.publicKey)));
+  return {
+    pub,
+    async sign(payload: Record<string, unknown>) {
+      const body = b64(new TextEncoder().encode(JSON.stringify({ v: 1, ...payload })));
+      const sig = new Uint8Array(
+        await crypto.subtle.sign(
+          { name: "Ed25519" },
+          kp.privateKey,
+          new TextEncoder().encode(body),
+        ),
+      );
+      return `${body}.${b64(sig)}`;
+    },
+  };
+}
 
 describe("DebugHub page moves (relabel)", () => {
   it("relabels only that socket, tells the listeners silently, and later chat carries the new path", async () => {
@@ -2271,11 +2975,18 @@ describe("DebugHub agent edits of voice messages", () => {
     await s.msg(owner, { type: "allow", pair: s.pairOf(owner), scope: "chat" });
     return { c, token: c.last("approved")?.token as string };
   };
-  const voice = (id: string, text: string) => ({ type: "chat", id, text, source: "stt" });
+  const voice = (id: string, text: string, scene?: Record<string, string>) => ({
+    type: "chat",
+    id,
+    text,
+    source: "stt",
+    ...(scene ? { scene } : {}),
+  });
   const stored = (s: ReturnType<typeof setup>) =>
     [...s.storage.store.entries()]
       .filter(([k]) => k.startsWith("msg:"))
-      .map(([, v]) => v as Record<string, unknown>);
+      .map(([, v]) => v as Record<string, unknown>)
+      .sort((a, b) => Number(a.at) - Number(b.at) || String(a.id).localeCompare(String(b.id)));
 
   it("a page's voice line carries source stt; a typed one none", async () => {
     const s = setup();
@@ -2291,7 +3002,10 @@ describe("DebugHub agent edits of voice messages", () => {
     const owner = s.page();
     const mac = s.page("/list Macintosh");
     const { c } = await agent(s, owner);
-    await s.msg(owner, voice("v1", "fix the sink button"));
+    await s.msg(
+      owner,
+      voice("v1", "fix the sink button", { path: "/words", title: "Sync button" }),
+    );
     s.tick(5);
     await s.msg(c, { type: "edit", id: "v1", text: "Fix the sync button." });
     const ev = {
@@ -2302,9 +3016,9 @@ describe("DebugHub agent edits of voice messages", () => {
       raw: "fix the sink button",
       edited: { at: 1_000_005, by: "main lane", count: 1 },
     };
-    expect(owner.last("edited")).toEqual(ev);
-    expect(mac.last("edited")).toEqual(ev);
-    expect(c.last("edited")).toEqual(ev);
+    expect(owner.last("edited")).toMatchObject(ev);
+    expect(mac.last("edited")).toMatchObject(ev);
+    expect(c.last("edited")).toMatchObject(ev);
     expect(stored(s)[0]).toMatchObject({
       id: "v1",
       text: "Fix the sync button.",
@@ -2323,44 +3037,467 @@ describe("DebugHub agent edits of voice messages", () => {
     expect(chats(owner)).toHaveLength(1);
   });
 
-  it("keeps the first raw across edits, and stops after MAX_EDITS", async () => {
+  it("keeps the first raw across edits, with no cap on how many (owner, 2026-11-14)", async () => {
     const s = setup();
     const owner = s.page();
     const { c } = await agent(s, owner);
     await s.msg(owner, voice("v1", "raw one"));
-    for (const t of ["two", "three", "four"]) await s.msg(c, { type: "edit", id: "v1", text: t });
-    expect(owner.last("edited")).toMatchObject({ text: "four", raw: "raw one" });
-    expect((owner.last("edited") as { edited: { count: number } }).edited.count).toBe(MAX_EDITS);
-    await s.msg(c, { type: "edit", id: "v1", text: "five" });
-    expect(c.last("error")?.error).toContain(`already polished ${MAX_EDITS} times`);
-    expect(stored(s)[0]).toMatchObject({ text: "four", raw: "raw one" });
+    for (const t of ["Raw one.", "Raw, one.", "Raw one!", "Raw one?", "Raw one…"])
+      await s.msg(c, { type: "edit", id: "v1", text: t });
+    expect(owner.last("edited")).toMatchObject({ text: "Raw one…", raw: "raw one" });
+    expect((owner.last("edited") as { edited: { count: number } }).edited.count).toBe(5);
+    expect(stored(s)[0]).toMatchObject({ text: "Raw one…", raw: "raw one" });
   });
 
-  it("refuses a typed line", async () => {
+  it("keeps a voice line's scene, and lets the polish draw on it and on the thread", async () => {
+    const s = setup();
+    const owner = s.page();
+    const { c } = await agent(s, owner);
+    await s.msg(owner, { type: "chat", id: "t0", text: "我们在讲流式识别" });
+    await s.msg(owner, voice("v1", "现在是流失传输吗", { path: "/words", screen: "传输" }));
+    expect(stored(s)[1]).toMatchObject({ scene: { path: "/words", screen: "传输" } });
+    expect(chats(c).at(-1)).toMatchObject({ scene: { path: "/words", screen: "传输" } });
+    await s.msg(c, { type: "edit", id: "v1", text: "现在是流式传输吗？" });
+    expect(owner.last("edited")).toMatchObject({
+      text: "现在是流式传输吗？",
+      raw: "现在是流失传输吗",
+    });
+  });
+
+  it("takes any polish: a substitution, added or dropped words (owner, 2026-11-14)", async () => {
+    const s = setup();
+    const owner = s.page();
+    const { c } = await agent(s, owner);
+    await s.msg(owner, voice("v1", "把认色的限制都删掉"));
+    await s.msg(c, { type: "edit", id: "v1", text: "把润色的限制都删掉。" });
+    expect(owner.last("edited")).toMatchObject({
+      id: "v1",
+      text: "把润色的限制都删掉。",
+      raw: "把认色的限制都删掉",
+    });
+    expect(stored(s)[0]).toMatchObject({ text: "把润色的限制都删掉。", raw: "把认色的限制都删掉" });
+    for (const text of ["Fix the sync button and deploy.", "Fix the button.", "不要删掉。"]) {
+      await s.msg(c, { type: "edit", id: "v1", text });
+      expect(owner.last("edited")).toMatchObject({ text, raw: "把认色的限制都删掉" });
+    }
+  });
+
+  it("refuses every polish while the owner's stt.polish flag is exactly false", async () => {
+    const asked: string[] = [];
+    let on: unknown = false;
+    const SESSIONS = {
+      live: async () => "live",
+      flag: async (k: string) => (k === "stt.polish" ? (asked.push(k), on) : false),
+    };
+    const s = setup({ SESSIONS });
+    const owner = s.page();
+    const { c } = await agent(s, owner);
+    await s.msg(owner, voice("v1", "hello world"));
+    await s.msg(c, { type: "edit", id: "v1", text: "Hello, world." });
+    expect(c.last("error")?.error).toContain("polish is off (stt.polish");
+    expect(asked).toEqual(["stt.polish"]);
+    expect(owner.last("edited")).toBeUndefined();
+    on = true;
+    await s.msg(c, { type: "edit", id: "v1", text: "Hello, world." });
+    expect(owner.last("edited")).toMatchObject({ text: "Hello, world.", raw: "hello world" });
+  });
+
+  it("an unsure flag answer (busy, an error) keeps the raw line; no flag() polishes as before", async () => {
+    for (const flag of [async () => "busy", async () => Promise.reject(new Error("d1"))]) {
+      const s = setup({ SESSIONS: { live: async () => "live", flag } });
+      const owner = s.page();
+      const { c } = await agent(s, owner);
+      await s.msg(owner, voice("v1", "hello world"));
+      await s.msg(c, { type: "edit", id: "v1", text: "Hello, world." });
+      expect(c.last("error")?.error).toContain("polish is off");
+    }
+    const s = setup({ SESSIONS: { live: async () => "live" } });
+    const owner = s.page();
+    const { c } = await agent(s, owner);
+    await s.msg(owner, voice("v1", "hello world"));
+    await s.msg(c, { type: "edit", id: "v1", text: "Hello, world." });
+    expect(owner.last("edited")).toMatchObject({ text: "Hello, world." });
+  });
+
+  it("polishes a typed line too", async () => {
     const s = setup();
     const owner = s.page();
     const { c } = await agent(s, owner);
     await s.msg(owner, { type: "chat", id: "t1", text: "typed" });
     await s.msg(c, { type: "edit", id: "t1", text: "Typed." });
-    expect(c.last("error")?.error).toContain("typed, not spoken");
-    expect(owner.last("edited")).toBeUndefined();
+    expect(owner.last("edited")).toMatchObject({ id: "t1", text: "Typed.", raw: "typed" });
   });
 
-  it("refuses any but the owner's latest line; agent replies after it do not count", async () => {
+  it("edits any of the owner's lines in the thread, however old; never an agent's line", async () => {
     const s = setup();
     const owner = s.page();
     const { c } = await agent(s, owner);
-    await s.msg(owner, voice("v1", "first"));
-    await s.msg(owner, voice("v2", "second"));
-    await s.msg(c, { type: "say", text: "on it" });
-    await s.msg(c, { type: "edit", id: "v1", text: "First." });
-    expect(c.last("error")?.error).toContain("not the owner's latest");
-    await s.msg(c, { type: "edit", id: "v2", text: "Second." });
-    expect(owner.last("edited")).toMatchObject({ id: "v2", text: "Second." });
+    for (let i = 1; i <= 8; i++) {
+      await s.msg(owner, voice(`v${i}`, `line ${i}`));
+      await s.msg(c, { type: "say", text: `reply ${i}` });
+    }
+    await s.msg(c, { type: "edit", id: "v1", text: "Line 1." });
+    expect(owner.last("edited")).toMatchObject({ id: "v1", text: "Line 1." });
+    await s.msg(c, { type: "edit", id: "v8", text: "Line 8." });
+    expect(owner.last("edited")).toMatchObject({ id: "v8", text: "Line 8." });
     // The agent's own line is never the target.
     const said = c.last("said")?.id as string;
     await s.msg(c, { type: "edit", id: said, text: "x" });
-    expect(c.last("error")?.error).toContain("not the owner's latest");
+    expect(c.last("error")?.error).toContain(`no message ${said}`);
+  });
+
+  it("an earlier line's polish draws on lines after it, the agent's replies included", async () => {
+    const s = setup();
+    const owner = s.page();
+    const { c } = await agent(s, owner);
+    await s.msg(owner, voice("v1", "turn the fl on"));
+    await s.msg(c, { type: "say", text: "Which flag do you mean?" });
+    await s.msg(owner, voice("v2", "the polish one"));
+    await s.msg(c, { type: "edit", id: "v1", text: "Turn the flag on." });
+    expect(owner.last("edited")).toMatchObject({
+      id: "v1",
+      text: "Turn the flag on.",
+      raw: "turn the fl on",
+    });
+    // A function word in a clause, no context needed.
+    await s.msg(owner, voice("v3", "我在房间看书"));
+    await s.msg(c, { type: "edit", id: "v3", text: "我在房间里看书。" });
+    expect(owner.last("edited")).toMatchObject({ id: "v3", text: "我在房间里看书。" });
+  });
+
+  it("refuses only an empty polish, and the raw line stands", async () => {
+    const s = setup();
+    const owner = s.page();
+    const { c } = await agent(s, owner);
+    await s.msg(owner, voice("v1", "fix the sink button"));
+    await s.msg(c, { type: "edit", id: "v1", text: "   " });
+    expect(owner.last("edited")).toBeUndefined();
+    expect(stored(s)[0]).toMatchObject({ text: "fix the sink button" });
+  });
+
+  describe("summaries of room talk", () => {
+    const ROOM = ["那个房子一个月多少钱啊我觉得太贵了", "对啊而且离地铁站还挺远的你说呢"];
+    const withLog = () => {
+      const reqs: { op: string; lines: Record<string, unknown>[] }[] = [];
+      const SESSIONS = {
+        live: async () => "live",
+        chatLog: async (r: { op: string; lines: Record<string, unknown>[] }) => {
+          reqs.push(structuredClone(r));
+          return { ok: true, written: r.lines.length };
+        },
+      };
+      return { reqs, s: setup({ SESSIONS }) };
+    };
+
+    it("collapses consecutive voice lines into one: kept, raw recoverable, history keeps all", async () => {
+      const { reqs, s } = withLog();
+      const owner = s.page();
+      const { c } = await agent(s, owner);
+      await s.msg(owner, voice("r1", ROOM[0]!));
+      await s.msg(owner, voice("r2", ROOM[1]!));
+      reqs.length = 0;
+      await s.msg(c, { type: "summary", ids: ["r2", "r1"], text: "（旁人在聊租房，嫌贵）" });
+      const ev = owner.last("edited") as Record<string, unknown>;
+      expect(ev).toMatchObject({
+        id: "r1",
+        text: "（旁人在聊租房，嫌贵）",
+        raw: `${ROOM[0]}\n${ROOM[1]}`,
+        summary: { by: "main lane", ids: ["r1", "r2"] },
+      });
+      expect(c.last("edited")).toMatchObject({ id: "r1", summary: { ids: ["r1", "r2"] } });
+      // Both lines stay stored; the second is marked inside the summary.
+      expect(stored(s)).toEqual([
+        expect.objectContaining({
+          id: "r1",
+          text: "（旁人在聊租房，嫌贵）",
+          raw: `${ROOM[0]}\n${ROOM[1]}`,
+        }),
+        expect.objectContaining({ id: "r2", text: ROOM[1], collapsedInto: "r1" }),
+      ]);
+      // History: the summary is added as its own line; nothing is updated or dropped.
+      expect(reqs).toEqual([
+        {
+          op: "put",
+          thread: "owner",
+          lines: [
+            expect.objectContaining({
+              id: "r1.summary",
+              from: "owner",
+              text: "（旁人在聊租房，嫌贵）",
+            }),
+          ],
+        } as never,
+      ]);
+    });
+
+    it("takes his last N lines with last", async () => {
+      const s = setup();
+      const owner = s.page();
+      const { c } = await agent(s, owner);
+      await s.msg(owner, voice("r1", ROOM[0]!));
+      await s.msg(owner, voice("r2", ROOM[1]!));
+      await s.msg(c, { type: "summary", last: 2, text: "（旁人在聊租房，嫌贵）" });
+      expect(owner.last("edited")).toMatchObject({ id: "r1", summary: { ids: ["r1", "r2"] } });
+    });
+
+    it("refuses a typed line, a run someone spoke into, one past the last N, and a bare marker", async () => {
+      const s = setup();
+      const owner = s.page();
+      const { c } = await agent(s, owner);
+      await s.msg(owner, { type: "chat", id: "t1", text: ROOM[0]! });
+      await s.msg(c, { type: "summary", ids: ["t1"], text: "（旁人在聊租房）" });
+      expect(c.last("error")?.error).toContain("typed, not spoken");
+      await s.msg(owner, voice("r1", ROOM[0]!));
+      await s.msg(c, { type: "say", text: "嗯？" });
+      await s.msg(owner, voice("r2", ROOM[1]!));
+      await s.msg(c, { type: "summary", ids: ["r1", "r2"], text: "（旁人在聊租房，嫌贵）" });
+      expect(c.last("error")?.error).toContain("not consecutive");
+      await s.msg(c, { type: "summary", ids: ["r2"], text: "（杂音）" });
+      expect(c.last("error")?.error).toContain("not summarised");
+      for (let i = 0; i < EDITABLE_LINES; i++) await s.msg(owner, voice(`x${i}`, `line ${i}`));
+      await s.msg(c, { type: "summary", ids: ["r2"], text: "（旁人在聊）" });
+      expect(c.last("error")?.error).toContain("not among the owner's last 15 lines");
+      expect(owner.last("edited")).toBeUndefined();
+    });
+
+    it("a summary line can be polished; the polish flag off refuses summaries too", async () => {
+      const s = setup({
+        SESSIONS: { live: async () => "live", flag: async (k: string) => k !== "stt.polish" },
+      });
+      const owner = s.page();
+      const { c } = await agent(s, owner);
+      await s.msg(owner, voice("r1", ROOM[0]!));
+      await s.msg(c, { type: "summary", ids: ["r1"], text: "（问房租）" });
+      expect(c.last("error")?.error).toContain("polish is off");
+      const s2 = setup();
+      const o2 = s2.page();
+      const a2 = await agent(s2, o2);
+      await s2.msg(o2, voice("r1", ROOM[0]!));
+      await s2.msg(a2.c, { type: "summary", ids: ["r1"], text: "（问房租）" });
+      await s2.msg(a2.c, { type: "edit", id: "r1", text: "旁人在问房租。" });
+      expect(o2.last("edited")).toMatchObject({ id: "r1", text: "旁人在问房租。" });
+    });
+
+    it("pages hide the collapsed lines (applyEditTo), and show the first as the summary", () => {
+      const list = [
+        {
+          id: "r1",
+          from: "owner" as const,
+          label: "",
+          text: ROOM[0]!,
+          at: 1,
+          source: "stt" as const,
+        },
+        {
+          id: "r2",
+          from: "owner" as const,
+          label: "",
+          text: ROOM[1]!,
+          at: 2,
+          source: "stt" as const,
+        },
+        { id: "a", from: "agent" as const, label: "", text: "嗯", at: 3 },
+      ];
+      const out = applyEditTo(list, {
+        id: "r1",
+        thread: "owner",
+        text: "（旁人在聊租房）",
+        raw: ROOM.join("\n"),
+        edited: { at: 4, by: "x", count: 0 },
+        summary: { at: 4, by: "x", ids: ["r1", "r2"] },
+      });
+      expect(
+        out.map((m) => [m.id, m.text, (m as { collapsedInto?: string }).collapsedInto]),
+      ).toEqual([
+        ["r1", "（旁人在聊租房）", undefined],
+        ["r2", ROOM[1], "r1"],
+        ["a", "嗯", undefined],
+      ]);
+    });
+  });
+
+  describe("merged passages (a run of his voice lines as one)", () => {
+    const RUN = ["我想把那个按钮", "放到右边", "然后颜色改成红色"];
+    const PASSAGE = "我想把那个按钮放到右边，然后把颜色改成红色。";
+    const withLog = () => {
+      const reqs: Record<string, unknown>[] = [];
+      const SESSIONS = {
+        live: async () => "live",
+        chatLog: async (r: Record<string, unknown>) => {
+          reqs.push(structuredClone(r));
+          return { ok: true, written: 1 };
+        },
+      };
+      return { reqs, s: setup({ SESSIONS }) };
+    };
+    const three = async (s: ReturnType<typeof setup>, owner: FakeSocket) => {
+      for (const [i, t] of RUN.entries()) await s.msg(owner, voice(`m${i}`, t));
+    };
+
+    it("merges consecutive voice lines into one passage: originals kept, history gains it", async () => {
+      const { reqs, s } = withLog();
+      const owner = s.page();
+      const { c } = await agent(s, owner);
+      await three(s, owner);
+      reqs.length = 0;
+      await s.msg(c, { type: "merge", ids: ["m2", "m0", "m1"], text: PASSAGE });
+      const ev = owner.last("edited") as Record<string, unknown>;
+      expect(ev).toMatchObject({
+        id: "m0",
+        text: PASSAGE,
+        raw: RUN.join("\n"),
+        passage: { by: "main lane", ids: ["m0", "m1", "m2"] },
+      });
+      expect(c.last("edited")).toMatchObject({ id: "m0", passage: { ids: ["m0", "m1", "m2"] } });
+      expect(stored(s)).toEqual([
+        expect.objectContaining({ id: "m0", text: PASSAGE, premerge: { text: RUN[0] } }),
+        expect.objectContaining({ id: "m1", text: RUN[1], collapsedInto: "m0" }),
+        expect.objectContaining({ id: "m2", text: RUN[2], collapsedInto: "m0" }),
+      ]);
+      expect(reqs).toEqual([
+        {
+          op: "put",
+          thread: "owner",
+          lines: [expect.objectContaining({ id: "m0.merged", from: "owner", text: PASSAGE })],
+        },
+      ]);
+      // A page applying the event shows one bubble.
+      const list = RUN.map((text, i) => ({
+        id: `m${i}`,
+        from: "owner" as const,
+        label: "",
+        text,
+        at: i,
+        source: "stt" as const,
+      }));
+      const shown = applyEditTo(list, ev as never).filter(
+        (m) => !(m as { collapsedInto?: string }).collapsedInto,
+      );
+      expect(shown.map((m) => m.text)).toEqual([PASSAGE]);
+    });
+
+    it("refuses a run with any other message between: an agent reply, an ask card, a typed line", async () => {
+      const s = setup();
+      const owner = s.page();
+      const { c } = await agent(s, owner);
+      await s.msg(owner, voice("m0", RUN[0]!));
+      await s.msg(c, { type: "say", text: "嗯？" });
+      await s.msg(owner, voice("m1", RUN[1]!));
+      await s.msg(c, { type: "merge", ids: ["m0", "m1"], text: "我想把那个按钮放到右边。" });
+      expect(c.last("error")?.error).toContain("not consecutive");
+      await s.msg(c, { type: "ask", askId: "q1", question: "哪个？", options: ["A", "B"] });
+      await s.msg(owner, voice("m2", RUN[2]!));
+      await s.msg(c, { type: "merge", ids: ["m1", "m2"], text: "放到右边，然后颜色改成红色。" });
+      expect(c.last("error")?.error).toContain("not consecutive");
+      await s.msg(owner, { type: "chat", id: "t1", text: "typed" });
+      await s.msg(owner, voice("m3", RUN[0]!));
+      await s.msg(c, { type: "merge", ids: ["t1", "m3"], text: "typed，我想把那个按钮" });
+      expect(c.last("error")?.error).toContain("typed, not spoken");
+      expect(owner.last("edited")).toBeUndefined();
+    });
+
+    it("takes a passage of any length; refuses one line, empty text, and an unknown id", async () => {
+      const s = setup();
+      const owner = s.page();
+      const { c } = await agent(s, owner);
+      await three(s, owner);
+      await s.msg(c, { type: "merge", ids: ["m0", "m1", "m2"], text: "啊".repeat(400) });
+      expect(owner.last("edited")).toMatchObject({ passage: { ids: ["m0", "m1", "m2"] } });
+      const s2 = setup();
+      const o2 = s2.page();
+      const a2 = await agent(s2, o2);
+      await three(s2, o2);
+      await s2.msg(a2.c, { type: "merge", ids: ["m0"], text: "x" });
+      expect(a2.c.last("error")?.error).toContain("2–");
+      await s2.msg(a2.c, { type: "merge", ids: ["m0", "m1"], text: "   " });
+      expect(a2.c.last("error")?.error).toContain("merge needs text");
+      await s2.msg(a2.c, { type: "merge", ids: ["m0", "nope"], text: "x" });
+      expect(a2.c.last("error")?.error).toContain("no message nope");
+      expect(o2.last("edited")).toBeUndefined();
+    });
+
+    it("undo from his page restores every line as it was; history drops the passage", async () => {
+      const { reqs, s } = withLog();
+      const owner = s.page();
+      const { c } = await agent(s, owner);
+      await three(s, owner);
+      // The first line was polished before: the undo brings the polish back, not the raw.
+      await s.msg(c, { type: "edit", id: "m0", text: "我想把那个按钮，" });
+      await s.msg(c, { type: "merge", ids: ["m0", "m1", "m2"], text: PASSAGE });
+      reqs.length = 0;
+      await s.msg(owner, { type: "unmerge", id: "m0" });
+      const ev = owner.last("edited") as { restored: Record<string, unknown>[] };
+      expect(ev.restored.map((m) => [m.id, m.text])).toEqual([
+        ["m0", "我想把那个按钮，"],
+        ["m1", RUN[1]],
+        ["m2", RUN[2]],
+      ]);
+      expect(c.last("edited")).toMatchObject({ restored: expect.any(Array) });
+      const after = stored(s);
+      expect(after.map((m) => [m.id, m.text, m.collapsedInto, m.passage, m.premerge])).toEqual([
+        ["m0", "我想把那个按钮，", undefined, undefined, undefined],
+        ["m1", RUN[1], undefined, undefined, undefined],
+        ["m2", RUN[2], undefined, undefined, undefined],
+      ]);
+      expect(after[0]).toMatchObject({ raw: RUN[0], edited: { count: 1 } });
+      expect(reqs).toEqual([{ op: "drop", thread: "owner", ids: ["m0.merged"] }]);
+      // A page applying the undo shows the three lines again.
+      const merged = [
+        { id: "m0", from: "owner" as const, label: "", text: PASSAGE, at: 0 },
+        { id: "m1", from: "owner" as const, label: "", text: RUN[1]!, at: 1, collapsedInto: "m0" },
+      ];
+      const back = applyEditTo(merged, ev as never);
+      expect(back.filter((m) => !m.collapsedInto).map((m) => m.text)).toEqual([
+        "我想把那个按钮，",
+        RUN[1],
+      ]);
+      // Restored lines may be merged again.
+      await s.msg(c, { type: "merge", ids: ["m1", "m2"], text: "放到右边，然后颜色改成红色。" });
+      expect(owner.last("edited")).toMatchObject({ passage: { ids: ["m1", "m2"] } });
+    });
+
+    it("the lane can undo too; a passage can be polished, not summarised or merged again", async () => {
+      const s = setup();
+      const owner = s.page();
+      const { c } = await agent(s, owner);
+      await three(s, owner);
+      await s.msg(c, { type: "merge", ids: ["m0", "m1"], text: "我想把那个按钮放到右边。" });
+      await s.msg(c, { type: "edit", id: "m0", text: "我想把按钮放到右边。" });
+      expect(owner.last("edited")).toMatchObject({ id: "m0", text: "我想把按钮放到右边。" });
+      await s.msg(c, {
+        type: "merge",
+        ids: ["m0", "m2"],
+        text: "我想把那个按钮放到右边，然后颜色改成红色。",
+      });
+      expect(c.last("error")?.error).toContain("already a merged passage");
+      await s.msg(c, { type: "summary", ids: ["m0"], text: "（他在说按钮）" });
+      expect(c.last("error")?.error).toContain("merged passage");
+      await s.msg(c, { type: "unmerge", id: "m2" });
+      expect(c.last("error")?.error).toContain("not a merged passage");
+      await s.msg(c, { type: "unmerge", id: "m0" });
+      expect(c.last("edited")).toMatchObject({ id: "m0", restored: expect.any(Array) });
+      expect(stored(s).map((m) => m.text)).toEqual(RUN);
+    });
+
+    it("a friend's page cannot undo, a friend's pairing cannot merge, and the polish flag off refuses", async () => {
+      const s = setup({
+        SESSIONS: { live: async () => "live", flag: async (k: string) => k !== "stt.polish" },
+      });
+      const owner = s.page();
+      const { c } = await agent(s, owner);
+      await three(s, owner);
+      await s.msg(c, { type: "merge", ids: ["m0", "m1"], text: "我想把那个按钮放到右边。" });
+      expect(c.last("error")?.error).toContain("polish is off");
+      const s2 = setup();
+      const o2 = s2.page();
+      const a2 = await agent(s2, o2);
+      await three(s2, o2);
+      await s2.msg(a2.c, { type: "merge", ids: ["m0", "m1"], text: "我想把那个按钮放到右边。" });
+      const f = await s2.friend();
+      await s2.msg(f, { type: "unmerge", id: "m0" });
+      expect(f.last("error")?.error).toContain("owner");
+      expect(stored(s2)[0]).toMatchObject({ passage: { ids: ["m0", "m1"] } });
+    });
   });
 
   it("refuses an unknown id, an unchanged text, and empty or missing fields", async () => {
@@ -2385,7 +3522,7 @@ describe("DebugHub agent edits of voice messages", () => {
     const { c, token } = await agent(s, owner);
     const f = await s.friend("f1", "f1@x.com");
     await s.msg(f, voice("fv", "friend voice"));
-    expect((chats(c).at(-1) as { source?: string }).source).toBeUndefined();
+    expect((chats(c).at(-1) as { source?: string }).source).toBe("stt");
     await s.msg(c, { type: "edit", id: "fv", text: "Friend voice." });
     expect(c.last("error")?.error).toContain("friends' lines can never be edited");
     // A preview pairing made for the friend cannot edit either.
@@ -2440,4 +3577,1589 @@ describe("DebugHub agent edits of voice messages", () => {
     await s.msg(ws, { type: "edit", id: "v1", text: "Hi." });
     expect((owner.last("edited") as { edited: { by: string } }).edited.by).toBe("chat-lane");
   });
+});
+
+describe("DebugHub ask cards (the agent asks, a person taps)", () => {
+  const agent = async (s: ReturnType<typeof setup>, owner: FakeSocket) => {
+    const c = s.controller("main lane");
+    await s.msg(owner, { type: "allow", pair: s.pairOf(owner), scope: "chat" });
+    return c;
+  };
+  const askOne = {
+    type: "ask",
+    askId: "cal1",
+    question: "Apply calendar changes directly?",
+    options: [{ label: "Apply, with undo", recommended: true }, "Ask each time"],
+  };
+
+  it("an ask reaches the owner's pages as an agent line carrying it", async () => {
+    const s = setup();
+    const owner = s.page();
+    const c = await agent(s, owner);
+    await s.msg(c, askOne);
+    const line = chats(owner).at(-1) as Record<string, unknown>;
+    expect(line).toMatchObject({
+      from: "agent",
+      thread: "owner",
+      text: "Apply calendar changes directly? — Apply, with undo / Ask each time",
+      ask: {
+        askId: "cal1",
+        questions: [
+          {
+            id: "q1",
+            options: [
+              { id: "o1", label: "Apply, with undo", recommended: true },
+              { id: "o2", label: "Ask each time" },
+            ],
+          },
+        ],
+      },
+    });
+    expect(c.last("asked")).toMatchObject({ askId: "cal1", thread: "owner" });
+  });
+
+  it("a tap is stamped by the hub (source tap, page, time) and reaches pages and listeners; one-shot", async () => {
+    const s = setup();
+    const owner = s.page("/words pwa iPhone");
+    const mac = s.page("/list Macintosh");
+    const c = await agent(s, owner);
+    await s.msg(c, askOne);
+    s.tick(7);
+    // The page claims a source and a time: ignored, the hub stamps its own.
+    await s.msg(owner, {
+      type: "answer",
+      askId: "cal1",
+      choices: { q1: "o1" },
+      source: "x",
+      at: 1,
+    });
+    const ev = {
+      type: "answered",
+      askId: "cal1",
+      answer: {
+        choices: { q1: ["o1"] },
+        source: "tap",
+        thread: "owner",
+        label: "/words pwa iPhone",
+        at: 1_000_007,
+      },
+      labels: { q1: ["Apply, with undo"] },
+    };
+    expect(owner.last("answered")).toMatchObject(ev);
+    expect(mac.last("answered")).toMatchObject(ev);
+    expect(c.last("answered")).toMatchObject(ev);
+    // Kept on the line: a page connecting later sees it answered.
+    const hist = await s.hub.history();
+    expect(hist.at(-1)?.answer).toMatchObject({ source: "tap", choices: { q1: ["o1"] } });
+    // A second tap is refused.
+    await s.msg(mac, { type: "answer", askId: "cal1", choices: { q1: "o2" } });
+    expect(mac.last("error")?.error).toContain("is answered");
+    expect((await s.hub.history()).at(-1)?.answer?.choices).toEqual({ q1: ["o1"] });
+  });
+
+  it("a controller can never answer (forgery guard)", async () => {
+    const s = setup();
+    const owner = s.page();
+    const c = await agent(s, owner);
+    await s.msg(c, askOne);
+    await s.msg(c, { type: "answer", askId: "cal1", choices: { q1: "o1" } });
+    expect(c.last("error")?.error).toContain("a controller cannot answer");
+    expect(owner.last("answered")).toBeUndefined();
+    expect((await s.hub.history()).at(-1)?.answer).toBeUndefined();
+  });
+
+  it("answers must fit the ask; an expired ask cannot be answered", async () => {
+    const s = setup();
+    const owner = s.page();
+    const c = await agent(s, owner);
+    await s.msg(c, {
+      type: "ask",
+      askId: "b1",
+      questions: [
+        { id: "a", question: "Which days?", options: ["Mon", "Tue", "Wed"], multi: true },
+        { id: "b", question: "Remind me?", options: ["Yes", "No"] },
+      ],
+    });
+    await s.msg(owner, { type: "answer", askId: "b1", choices: { a: ["o1"] } }); // b missing
+    expect(owner.last("error")?.error).toContain("does not fit");
+    await s.msg(owner, { type: "answer", askId: "b1", choices: { a: ["o1"], b: ["o1", "o2"] } });
+    expect(owner.last("error")?.error).toContain("does not fit");
+    await s.msg(owner, { type: "answer", askId: "b1", choices: { a: ["o1", "o3"], b: "o2" } });
+    expect(owner.last("answered")).toMatchObject({ labels: { a: ["Mon", "Wed"], b: ["No"] } });
+    // Expired (the hub's clock past expiresAt): refused.
+    await s.msg(c, { ...askOne, askId: "soon", expiresAt: Date.now() + 60_000 });
+    s.tick(Date.now() + 120_000);
+    await s.msg(owner, { type: "answer", askId: "soon", choices: { q1: "o1" } });
+    expect(owner.last("error")?.error).toContain("is expired");
+  });
+
+  it("a friend's page never sees the owner's asks and cannot answer them", async () => {
+    const s = setup();
+    const owner = s.page();
+    const c = await agent(s, owner);
+    const f = await s.friend("f1", "f1@x.com");
+    await s.msg(c, askOne);
+    expect(chats(f)).toEqual([]);
+    await s.msg(f, { type: "answer", askId: "cal1", choices: { q1: "o1" } });
+    expect(f.last("error")?.error).toContain("no ask cal1 in this thread");
+    expect((await s.hub.history()).at(-1)?.answer).toBeUndefined();
+  });
+
+  it("an ask to a friend is answered in their thread, tagged with it", async () => {
+    const s = setup();
+    const owner = s.page();
+    const c = await agent(s, owner);
+    const f = await s.friend("f1", "f1@x.com", "/words Android");
+    await s.msg(f, { type: "chat", id: "hi", text: "hello" }); // the thread exists once they chat
+    await s.msg(c, { ...askOne, askId: "fa", to: "f1@x.com" });
+    expect(chats(f).at(-1)).toMatchObject({ thread: "f1", ask: { askId: "fa" } });
+    expect(chats(owner)).toEqual([]);
+    await s.msg(f, { type: "answer", askId: "fa", choices: { q1: "o2" } });
+    expect(f.last("answered")).toMatchObject({ answer: { thread: "f1", source: "tap" } });
+    expect(c.last("answered")).toMatchObject({ thread: "f1", answer: { thread: "f1" } });
+  });
+
+  describe("withdraw (the agent takes back an obsolete ask)", () => {
+    it("by askId or message id: stamped, kept, sent to the pages and listeners; taps refused", async () => {
+      const s = setup();
+      const owner = s.page();
+      const mac = s.page("/list Macintosh");
+      const c = await agent(s, owner);
+      await s.msg(c, askOne);
+      const msgId = (chats(owner).at(-1) as { id: string }).id;
+      s.tick(5);
+      await s.msg(c, { type: "withdraw", id: "cal1" });
+      const ev = {
+        type: "withdrawn",
+        id: msgId,
+        askId: "cal1",
+        thread: "owner",
+        withdrawnAt: 1_000_005,
+      };
+      expect(owner.last("withdrawn")).toMatchObject(ev);
+      expect(mac.last("withdrawn")).toMatchObject(ev);
+      expect(c.last("withdrawn")).toMatchObject(ev);
+      expect((await s.hub.history()).at(-1)?.ask?.withdrawnAt).toBe(1_000_005);
+      await s.msg(owner, { type: "answer", askId: "cal1", choices: { q1: "o1" } });
+      expect(owner.last("error")?.error).toContain("is withdrawn");
+      expect(owner.last("answered")).toBeUndefined();
+      // Once only.
+      await s.msg(c, { type: "withdraw", id: msgId });
+      expect(c.last("error")?.error).toBe("ask cal1 is withdrawn");
+      // By message id, on another ask.
+      await s.msg(c, { ...askOne, askId: "cal2" });
+      const id2 = (chats(owner).at(-1) as { id: string }).id;
+      await s.msg(c, { type: "withdraw", id: id2 });
+      expect(owner.last("withdrawn")).toMatchObject({ id: id2, askId: "cal2" });
+    });
+
+    it("only open asks: an answered or expired one, or a line without an ask, is refused", async () => {
+      const s = setup();
+      const owner = s.page();
+      const c = await agent(s, owner);
+      await s.msg(c, askOne);
+      await s.msg(owner, { type: "answer", askId: "cal1", choices: { q1: "o1" } });
+      await s.msg(c, { type: "withdraw", id: "cal1" });
+      expect(c.last("error")?.error).toBe("ask cal1 is answered");
+      await s.msg(c, { ...askOne, askId: "soon", expiresAt: Date.now() + 60_000 });
+      // Past its expiry on the hub's clock (ticking that far would lapse the grant too).
+      for (const [k, v] of s.storage.store)
+        if ((v as { ask?: { askId: string } })?.ask?.askId === "soon")
+          s.storage.store.set(k, {
+            ...(v as object),
+            ask: { ...(v as { ask: object }).ask, expiresAt: 1 },
+          });
+      await s.msg(c, { type: "withdraw", id: "soon" });
+      expect(c.last("error")?.error).toBe("ask soon is expired");
+      await s.msg(c, { type: "say", text: "plain line" });
+      const plain = (chats(owner).at(-1) as { id: string }).id;
+      await s.msg(c, { type: "withdraw", id: plain });
+      expect(c.last("error")?.error).toContain(`no ask ${plain}`);
+      expect(owner.last("withdrawn")).toBeUndefined();
+    });
+
+    it("needs a live owner grant; never a friend's pairing, a stranger, or a malformed id", async () => {
+      const s = setup();
+      const owner = s.page();
+      const c = s.controller("agent");
+      await s.msg(owner, { type: "allow", pair: s.pairOf(owner), scope: "chat" });
+      const token = c.last("approved")?.token as string;
+      await s.msg(c, askOne);
+      const stranger = s.controller("stranger");
+      await s.msg(stranger, { type: "withdraw", id: "cal1" });
+      expect(stranger.last("error")?.error).toBe("not approved yet");
+      await s.msg(c, { type: "withdraw", id: "cal 1; drop" });
+      expect(c.last("error")?.error).toContain("withdraw needs the askId");
+      const f = await s.friend("f1", "f1@x.com");
+      await s.msg(f, { type: "chat", id: "hi", text: "hello" });
+      const preview = await s.forFriend(token, "f1@x.com");
+      await s.msg(f, { type: "allow", pair: s.pairOf(f) });
+      await s.msg(preview, { type: "withdraw", id: "cal1" });
+      expect(preview.last("error")?.error).toBe("a pairing for a friend cannot withdraw");
+      s.storage.store.delete(`grant:${await hashToken(token)}`);
+      await s.msg(c, { type: "withdraw", id: "cal1" });
+      expect(c.last("error")?.error).toBe("withdraw needs a live chat grant from the owner");
+      expect((await s.hub.history()).at(-1)?.ask?.withdrawnAt).toBeUndefined();
+    });
+
+    it("thread-scoped: a friend's card only in their thread, never the owner's from there", async () => {
+      const s = setup();
+      const owner = s.page();
+      const c = await agent(s, owner);
+      const f = await s.friend("f1", "f1@x.com", "/words Android");
+      await s.msg(f, { type: "chat", id: "hi", text: "hello" });
+      await s.msg(c, askOne);
+      await s.msg(c, { ...askOne, askId: "fa", to: "f1@x.com" });
+      // The owner's thread by default: the friend's card is not there, and the reverse.
+      await s.msg(c, { type: "withdraw", id: "fa" });
+      expect(c.last("error")?.error).toBe("no ask fa in that thread");
+      await s.msg(c, { type: "withdraw", id: "cal1", to: "f1@x.com" });
+      expect(c.last("error")?.error).toBe("no ask cal1 in that thread");
+      await s.msg(c, { type: "withdraw", id: "fa", to: "f1@x.com" });
+      expect(f.last("withdrawn")).toMatchObject({ askId: "fa", thread: "f1" });
+      expect(owner.last("withdrawn")).toBeUndefined();
+      expect(c.last("withdrawn")).toMatchObject({ askId: "fa", thread: "f1" });
+      expect((await s.hub.history()).at(-1)?.ask?.withdrawnAt).toBeUndefined();
+      expect((await s.hub.history("f1")).at(-1)?.ask?.withdrawnAt).toBeNumber();
+    });
+  });
+});
+
+describe("DebugHub page errors", () => {
+  const err = (over: Record<string, unknown> = {}) => ({
+    type: "page-error",
+    kind: "fetch",
+    message: "GET /api/words/tts 503",
+    path: "/api/words/tts?text=secret",
+    status: 503,
+    at: 999,
+    rev: "abc123",
+    label: "/forged",
+    ...over,
+  });
+  const errors = (ws: FakeSocket) => ws.sent.filter((m) => m.type === "page-error");
+
+  it("an owner page's error reaches the approved listeners only, with the hub's label, never stored", async () => {
+    const s = setup();
+    const owner = s.page();
+    const other = s.page("/list Macintosh");
+    const c = s.controller("agent");
+    await s.msg(owner, { type: "allow", pair: s.pairOf(owner), scope: "chat" });
+    const waiting = s.controller("stranger");
+    const before = [...s.storage.store.keys()].sort();
+    await s.msg(owner, err());
+    expect(errors(c)).toEqual([
+      {
+        type: "page-error",
+        kind: "fetch",
+        message: "GET /api/words/tts 503",
+        path: "/api/words/tts",
+        status: 503,
+        at: 999,
+        rev: "abc123",
+        label: "/words pwa iPhone",
+        hubAt: 1_000_000,
+      },
+    ]);
+    expect(errors(waiting)).toEqual([]);
+    expect(errors(owner)).toEqual([]);
+    expect(errors(other)).toEqual([]);
+    expect([...s.storage.store.keys()].sort()).toEqual(before);
+  });
+
+  it("a friend's page-error is dropped, even with the agent listening", async () => {
+    const s = setup();
+    const owner = s.page();
+    const c = s.controller("agent");
+    await s.msg(owner, { type: "allow", pair: s.pairOf(owner), scope: "chat" });
+    const f = await s.friend();
+    await s.msg(f, err());
+    expect(errors(c)).toEqual([]);
+  });
+
+  it("a friend's preview pairing never hears the owner's page errors", async () => {
+    const s = setup();
+    const owner = s.page();
+    const c = s.controller("agent");
+    await s.msg(owner, { type: "allow", pair: s.pairOf(owner), scope: "chat" });
+    const token = c.last("approved")?.token as string;
+    const f = await s.friend("f1", "f1@x.com");
+    const preview = await s.forFriend(token, "f1@x.com");
+    await s.msg(f, { type: "allow", pair: s.pairOf(f) });
+    await s.msg(owner, err());
+    expect(errors(c)).toHaveLength(1);
+    expect(errors(preview)).toEqual([]);
+  });
+
+  it("a malformed page-error (unknown kind, no message) is dropped; long fields are capped", async () => {
+    const s = setup();
+    const owner = s.page();
+    const c = s.controller("agent");
+    await s.msg(owner, { type: "allow", pair: s.pairOf(owner), scope: "chat" });
+    await s.msg(owner, err({ kind: "chat" }));
+    await s.msg(owner, err({ message: "   " }));
+    await s.msg(owner, err({ message: "x".repeat(5000), stack: "s".repeat(9000) }));
+    const got = errors(c) as { message: string; stack: string }[];
+    expect(got).toHaveLength(1);
+    expect(got[0].message.length).toBe(500);
+    expect(got[0].stack.length).toBe(1500);
+  });
+});
+
+describe("DebugHub continuous speech (stt.merge)", () => {
+  const T0 = 5_000_000;
+  /** Page-clock marks: spoken from `start`, last voiced at `end`, ended one endpoint later. */
+  const timing = (start: number, end: number) => ({
+    t_speechStart: T0 + start,
+    t_lastVoice: T0 + end,
+    t_speechEnd: T0 + end + 600,
+  });
+  const say = (id: string, text: string, start: number, end: number, more = {}) => ({
+    type: "chat",
+    id,
+    text,
+    source: "stt",
+    timing: timing(start, end),
+    ...more,
+  });
+  const askOne = { type: "ask", askId: "q1", question: "Which?", options: ["X", "Y"] };
+  const rig = async (flags: Record<string, unknown> = { "stt.merge": true }) => {
+    const SESSIONS = {
+      live: async () => "live",
+      flag: async (k: string) => flags[k] ?? k === "stt.polish",
+    };
+    const s = setup({ SESSIONS });
+    const owner = s.page();
+    const c = s.controller("main lane");
+    await s.msg(owner, { type: "allow", pair: s.pairOf(owner), scope: "chat" });
+    /** F1 then F2, under the 1400 ms silence: the owner's example. */
+    const two = async () => {
+      await s.msg(owner, say("a", "那你能不能给，", 0, 1000));
+      await s.msg(owner, say("b", "给我显示一个按钮。", 2000, 4000, { continues: "a" }));
+    };
+    const lines = () =>
+      [...s.storage.store.entries()]
+        .filter(([k]) => k.startsWith("msg:"))
+        .sort(([x], [y]) => x.localeCompare(y))
+        .map(([, v]) => v as Record<string, unknown>)
+        .sort((a, b) => Number(a.at) - Number(b.at) || String(a.id).localeCompare(String(b.id)));
+    const ownerIds = () =>
+      lines()
+        .filter((l) => l.from === "owner")
+        .map((l) => l.id);
+    return { s, owner, c, two, lines, ownerIds };
+  };
+
+  it("merges a continuation: one line, complete text, every part's raw kept, marked edited", async () => {
+    const { s, owner, c, two, lines } = await rig();
+    await two();
+    const ack = owner.last("chat-ack");
+    expect(ack).toEqual({ type: "chat-ack", id: "b", seq: 3 });
+    await s.msg(owner, say("b", "给我显示一个按钮。", 1700, 3000, { continues: "a" }));
+    expect(owner.last("chat-ack")).toEqual(ack);
+    expect(lines()).toHaveLength(1);
+    expect(lines()[0]).toMatchObject({
+      id: "a",
+      text: "那你能不能给，给我显示一个按钮。",
+      raw: "那你能不能给，给我显示一个按钮。",
+      edited: { by: "merge", count: 0 },
+    });
+    expect((lines()[0].parts as { id: string; text: string }[]).map((p) => [p.id, p.text])).toEqual(
+      [
+        ["a", "那你能不能给，"],
+        ["b", "给我显示一个按钮。"],
+      ],
+    );
+    // Listeners and pages: the existing edited event, the whole line, no new chat line.
+    for (const ws of [c, owner]) {
+      expect(ws.last("edited")).toMatchObject({
+        id: "a",
+        text: "那你能不能给，给我显示一个按钮。",
+        merged: { id: "b", text: "给我显示一个按钮。" },
+      });
+      expect(chats(ws).map((m) => m.id)).toEqual(["a"]);
+    }
+  });
+
+  it("flag off: today's behaviour, even for a page that asks; no stamp, no merge", async () => {
+    const { owner, c, two, lines } = await rig({});
+    await two();
+    expect(lines().map((l) => l.id)).toEqual(["a", "b"]);
+    expect(lines()[0].mergeable).toBeUndefined();
+    expect(c.last("edited")).toBeUndefined();
+    expect(owner.last("edited")).toBeUndefined();
+  });
+
+  it("an unsure flag (busy, an error) is off", async () => {
+    for (const flag of [async () => "busy", async () => Promise.reject(new Error("d1"))]) {
+      const s = setup({ SESSIONS: { live: async () => "live", flag } });
+      const owner = s.page();
+      await s.msg(owner, say("a", "first part,", 0, 1000));
+      expect((chats(owner)[0] as { mergeable?: true }).mergeable).toBeUndefined();
+    }
+  });
+
+  it("a line that only looks finished stays separate with no signed voiceprint", async () => {
+    const { s, owner, lines } = await rig();
+    await s.msg(owner, say("a", "那你能不能给。", 0, 1000));
+    await s.msg(owner, say("b", "给我显示一个按钮。", 1700, 3000, { continues: "a" }));
+    expect(lines().map((l) => l.id)).toEqual(["a", "b"]);
+  });
+
+  it("a line that only looks finished merges when the Mac signed both as him; the tag stays honest", async () => {
+    const mac = await speakerKey();
+    const s = setup({
+      STT_SPEAKER_PUB: mac.pub,
+      SESSIONS: {
+        live: async () => "live",
+        flag: async (k: string) => k === "stt.merge" || k === "stt.polish",
+      },
+    });
+    const owner = s.page();
+    const proof = (text: string, uid: string) =>
+      mac.sign({
+        decision: "me",
+        score: 0.5,
+        text,
+        uid: uid.padEnd(16, "x"),
+        thread: "owner",
+        at: 1_000_000,
+      });
+    await s.msg(
+      owner,
+      say("a", "那你能不能给。", 0, 1000, { speakerProof: [await proof("那你能不能给", "u1")] }),
+    );
+    await s.msg(
+      owner,
+      say("b", "给我显示一个按钮。", 1700, 3000, {
+        continues: "a",
+        speakerProof: [await proof("给我显示一个按钮", "u2")],
+      }),
+    );
+    const [line] = [...s.storage.store.entries()]
+      .filter(([k]) => k.startsWith("msg:"))
+      .map(([, v]) => v as { text: string; speaker?: { decision: string; signed?: string[] } });
+    expect(line.text).toBe("那你能不能给。给我显示一个按钮。");
+    expect(line.speaker?.decision).toBe("me");
+    expect(line.speaker?.signed).toEqual(["那你能不能给", "给我显示一个按钮"]);
+  });
+
+  it("no merge when the page did not ask, or asked for another line", async () => {
+    const { s, owner, lines } = await rig();
+    await s.msg(owner, say("a", "first part,", 0, 1000));
+    await s.msg(owner, say("b", "second part.", 2000, 3000));
+    await s.msg(owner, say("c", "third part.", 4000, 5000, { continues: "a" }));
+    expect(lines().map((l) => l.id)).toEqual(["a", "b", "c"]);
+  });
+
+  it("no merge past the window, after a question, or with no timestamps", async () => {
+    for (const [first, second] of [
+      [say("a", "one thing,", 0, 1000), say("b", "two more.", 5000, 6000, { continues: "a" })],
+      [say("a", "这是什么？", 0, 1000), say("b", "再说一遍。", 1500, 2000, { continues: "a" })],
+      [
+        { type: "chat", id: "a", text: "one thing,", source: "stt" },
+        { type: "chat", id: "b", text: "two more.", source: "stt", continues: "a" },
+      ],
+    ]) {
+      const { s, owner, lines } = await rig();
+      await s.msg(owner, first);
+      await s.msg(owner, second);
+      expect(lines().map((l) => l.id)).toEqual(["a", "b"]);
+    }
+  });
+
+  it("an agent's reply, or an ask card, in between keeps it a new line", async () => {
+    const { s, owner, c, lines } = await rig();
+    await s.msg(owner, say("a", "first part,", 0, 1000));
+    await s.msg(c, { type: "say", text: "on it" });
+    await s.msg(owner, say("b", "second part.", 1500, 3000, { continues: "a" }));
+    expect(lines().map((l) => l.text)).toEqual(["first part,", "on it", "second part."]);
+    expect(owner.last("edited")).toBeUndefined();
+
+    const r = await rig();
+    await r.s.msg(r.owner, say("a", "first part,", 0, 1000));
+    await r.s.msg(r.c, askOne);
+    await r.s.msg(r.owner, say("b", "second part.", 1500, 3000, { continues: "a" }));
+    expect(r.ownerIds()).toEqual(["a", "b"]);
+  });
+
+  it("an agent only working on it (a busy beat) does not stop the merge; it hears the whole line", async () => {
+    const { s, owner, c, lines } = await rig();
+    await s.msg(owner, say("a", "那你能不能给，", 0, 1000));
+    await s.msg(c, { type: "busy" });
+    await s.msg(owner, say("b", "给我显示一个按钮。", 2000, 4000, { continues: "a" }));
+    expect(lines()).toHaveLength(1);
+    expect(c.last("edited")).toMatchObject({ text: "那你能不能给，给我显示一个按钮。" });
+  });
+
+  it("a typed line, a page moved, or a line with a selection stays separate", async () => {
+    const typed = await rig();
+    await typed.s.msg(typed.owner, say("a", "first part,", 0, 1000));
+    await typed.s.msg(typed.owner, { type: "chat", id: "t", text: "typed", continues: "a" });
+    expect(typed.lines().map((l) => l.id)).toEqual(["a", "t"]);
+
+    const moved = await rig();
+    await moved.s.msg(moved.owner, say("a", "first part,", 0, 1000));
+    await moved.s.msg(moved.owner, { type: "page", label: "/review pwa iPhone" });
+    await moved.s.msg(moved.owner, say("b", "second part.", 1500, 3000, { continues: "a" }));
+    expect(moved.lines().map((l) => l.id)).toEqual(["a", "b"]);
+
+    const sel = await rig();
+    await sel.s.msg(sel.owner, say("a", "first part,", 0, 1000));
+    await sel.s.msg(
+      sel.owner,
+      say("b", "second part.", 1500, 3000, { continues: "a", context: { selection: "x" } }),
+    );
+    expect(sel.lines().map((l) => l.id)).toEqual(["a", "b"]);
+  });
+
+  it("another device's voice line never amends this one", async () => {
+    const { s, owner, lines } = await rig();
+    const other = s.page("/words Macintosh");
+    await s.msg(owner, say("a", "first part,", 0, 1000));
+    await s.msg(other, say("b", "second part.", 1500, 3000, { continues: "a" }));
+    expect(lines().map((l) => l.id)).toEqual(["a", "b"]);
+  });
+
+  it("a short answer stands alone: fragments cannot become an approval", async () => {
+    const { s, owner, lines } = await rig();
+    await s.msg(owner, say("a", "yes.", 0, 500));
+    await s.msg(owner, say("b", "go ahead and do it,", 800, 2000, { continues: "a" }));
+    await s.msg(owner, say("c", "ok.", 2400, 2800, { continues: "b" }));
+    expect(lines().map((l) => l.id)).toEqual(["a", "b", "c"]);
+  });
+
+  it("an ask card waiting right before, or tapped since, keeps the fragments apart", async () => {
+    const { s, owner, c, ownerIds, lines } = await rig();
+    await s.msg(c, askOne);
+    await s.msg(owner, say("a", "first part,", 0, 1000));
+    await s.msg(owner, say("b", "second part.", 1500, 3000, { continues: "a" }));
+    expect(ownerIds()).toEqual(["a", "b"]);
+    // A tap is its own act, and no spoken line near it becomes part of it.
+    await s.msg(owner, { type: "answer", askId: "q1", choices: { q1: ["o1"] } });
+    expect(lines()[0].answer).toBeDefined();
+    await s.msg(owner, say("c", "third part.", 3500, 4500, { continues: "b" }));
+    expect(ownerIds()).toEqual(["a", "b", "c"]);
+  });
+
+  it("friends' threads never merge, even if a page asks", async () => {
+    const { s } = await rig();
+    const f = await s.friend();
+    await s.msg(f, say("fa", "first part,", 0, 1000));
+    await s.msg(f, say("fb", "second part.", 1500, 3000, { continues: "fa" }));
+    expect(chats(f).map((m) => m.id)).toEqual(["fa", "fb"]);
+    expect((chats(f)[0] as { mergeable?: true }).mergeable).toBeUndefined();
+    expect(f.last("edited")).toBeUndefined();
+  });
+
+  it("the message cap holds: a merged line over MAX_CHAT stays two lines", async () => {
+    const { s, owner, lines } = await rig();
+    // Distinct characters: a run of one is a loop the repetition guard would cut.
+    const han = (from: number, n: number) =>
+      Array.from({ length: n }, (_, i) => String.fromCharCode(0x4e00 + from + i)).join("");
+    await s.msg(owner, say("a", `${han(0, 3000)}，`, 0, 1000));
+    await s.msg(owner, say("b", `${han(3000, 1500)}。`, 1500, 3000, { continues: "a" }));
+    expect(lines().map((l) => l.id)).toEqual(["a", "b"]);
+  });
+
+  it("undo splits it back into the original lines, in place, for pages and listeners", async () => {
+    const { s, owner, c, two, lines } = await rig();
+    await two();
+    await s.msg(c, { type: "say", text: "reply" });
+    await s.msg(owner, { type: "unmerge", id: "a" });
+    expect(lines().map((l) => l.text)).toEqual(["那你能不能给，", "给我显示一个按钮。", "reply"]);
+    expect(lines()[0].parts).toBeUndefined();
+    expect(lines()[0].edited).toBeUndefined();
+    expect(lines()[1].source).toBe("stt");
+    expect(lines()[1].timing).toMatchObject({ t_speechStart: T0 + 2000 });
+    const ev = c.last("edited") as { split: { id: string }[] };
+    expect(ev.split.map((x) => x.id)).toEqual(["a", "b"]);
+    expect(owner.last("edited")).toMatchObject(ev);
+    // The next line goes after the reply, and the history a page reconnects to agrees.
+    await s.msg(owner, say("n", "next.", 9000, 9500));
+    expect(
+      lines()
+        .map((l) => l.text)
+        .at(-1),
+    ).toBe("next.");
+    expect((await s.hub.history()).map((m) => m.text)).toEqual(
+      lines().map((l) => l.text as string),
+    );
+    // Only a merged line.
+    await s.msg(owner, { type: "unmerge", id: "b" });
+    expect(owner.last("error")?.error).toContain("not a merged line");
+  });
+
+  it("split lines merge no further", async () => {
+    const { s, owner, two, lines } = await rig();
+    await two();
+    await s.msg(owner, { type: "unmerge", id: "a" });
+    await s.msg(owner, say("c", "more.", 4200, 4800, { continues: "b" }));
+    expect(lines().map((l) => l.id)).toEqual(["a", "b", "c"]);
+  });
+
+  it("undo does not reach a friend's page", async () => {
+    const { s, owner, two, lines } = await rig();
+    const f = await s.friend();
+    await two();
+    await s.msg(f, { type: "unmerge", id: "a" });
+    expect(f.last("error")?.error).toContain("owner");
+    expect(
+      lines()
+        .filter((l) => l.from === "owner")
+        .map((l) => l.id),
+    ).toEqual(["a"]);
+    expect(owner.last("edited")?.split).toBeUndefined();
+  });
+
+  it("undo works after the flag went off", async () => {
+    const flags: Record<string, unknown> = { "stt.merge": true };
+    const { s, owner, two, lines } = await rig(flags);
+    await two();
+    flags["stt.merge"] = false;
+    s.tick(60_000);
+    await s.msg(owner, { type: "unmerge", id: "a" });
+    expect(lines().map((l) => l.id)).toEqual(["a", "b"]);
+  });
+
+  it("re-polish: refused while spoken, due once at the passage's end, read from the merged raw", async () => {
+    const { s, owner, c, two, lines } = await rig();
+    await two();
+    const polished = "那你能不能给。给我显示一个按钮。";
+    await s.msg(c, { type: "edit", id: "a", text: polished });
+    expect(c.last("error")?.error).toContain("still being spoken");
+    await s.msg(owner, { type: "passage-end" });
+    expect(c.last("polish-due")).toMatchObject({
+      id: "a",
+      raw: "那你能不能给，给我显示一个按钮。",
+      parts: 2,
+    });
+    await s.msg(c, { type: "edit", id: "a", text: polished });
+    expect(lines()[0]).toMatchObject({
+      text: polished,
+      raw: "那你能不能给，给我显示一个按钮。",
+      edited: { count: 1 },
+    });
+    // Settled: nothing more joins it; the next passage is a new line.
+    await s.msg(owner, say("c", "more.", 4500, 5000, { continues: "a" }));
+    expect(lines().map((l) => l.id)).toEqual(["a", "c"]);
+    // Told twice, due once.
+    await s.msg(owner, { type: "passage-end" });
+    expect(c.sent.filter((m) => m.type === "polish-due")).toHaveLength(1);
+  });
+
+  it("later words may correct earlier ones: the parts are the polish's context", async () => {
+    const { s, owner, c, lines } = await rig();
+    await s.msg(owner, say("a", "我们用流失传输，", 0, 1000));
+    await s.msg(owner, say("b", "流式传输比较快。", 1500, 3000, { continues: "a" }));
+    await s.msg(owner, { type: "passage-end" });
+    await s.msg(c, { type: "edit", id: "a", text: "我们用流式传输，流式传输比较快。" });
+    expect(lines()[0].text).toBe("我们用流式传输，流式传输比较快。");
+  });
+
+  it("Whisper's reading of the whole run lands before the polish-due (whisper-recheck.ts)", async () => {
+    const { s, owner, c, two, lines } = await rig();
+    await two();
+    const whisper = "那你能不能给我显示一个按钮。";
+    await s.msg(owner, {
+      type: "passage-end",
+      recheck: { id: "a", parts: 2, text: whisper, engine: "mlx-whisper", lang: "zh" },
+    });
+    expect(lines()[0]).toMatchObject({
+      text: whisper,
+      raw: whisper,
+      settled: true,
+      edited: { by: "merge", count: 0 },
+      recheck: {
+        engine: "mlx-whisper",
+        lang: "zh",
+        heard: "那你能不能给，给我显示一个按钮。",
+        text: whisper,
+      },
+    });
+    expect(owner.last("edited")).toMatchObject({
+      id: "a",
+      text: whisper,
+      recheck: { text: whisper },
+    });
+    // Level 3 reads level 2: the lane's cue carries the Whisper text.
+    expect(c.last("polish-due")).toMatchObject({ id: "a", text: whisper, raw: whisper, parts: 2 });
+    // The undo still gives back the parts as heard.
+    await s.msg(owner, { type: "unmerge", id: "a" });
+    expect(lines().map((l) => l.text)).toEqual(["那你能不能给，", "给我显示一个按钮。"]);
+    expect(lines().some((l) => "recheck" in l)).toBe(false);
+  });
+
+  it("a stale Whisper reading is refused, and the passage still ends on level 1", async () => {
+    const { s, owner, c, two, lines } = await rig();
+    await two();
+    await s.msg(owner, {
+      type: "passage-end",
+      recheck: { id: "a", parts: 3, text: "旧的", engine: "mlx-whisper" },
+    });
+    expect(lines()[0]).toMatchObject({ text: "那你能不能给，给我显示一个按钮。", settled: true });
+    expect(lines()[0].recheck).toBeUndefined();
+    expect(c.last("polish-due")).toMatchObject({ raw: "那你能不能给，给我显示一个按钮。" });
+  });
+
+  it("a polish of the first fragment is dropped by the merge; a later one lands (unrestricted)", async () => {
+    const { s, owner, c, lines } = await rig();
+    await s.msg(owner, say("a", "hello world,", 0, 1000));
+    await s.msg(c, { type: "edit", id: "a", text: "Hello world," });
+    await s.msg(owner, say("b", "and more.", 1500, 3000, { continues: "a" }));
+    expect(lines()[0]).toMatchObject({
+      text: "hello world, and more.",
+      raw: "hello world, and more.",
+      edited: { by: "merge", count: 1 },
+    });
+    await s.msg(owner, { type: "passage-end" });
+    await s.msg(c, { type: "edit", id: "a", text: "Hello world," });
+    expect(lines()[0]).toMatchObject({ text: "Hello world,", raw: "hello world, and more." });
+  });
+
+  it("stt.polish off: merges with no rewrite, and no lane is woken to polish", async () => {
+    const { s, owner, c, two, lines } = await rig({ "stt.merge": true, "stt.polish": false });
+    await two();
+    await s.msg(owner, { type: "passage-end" });
+    expect(lines()[0].text).toBe("那你能不能给，给我显示一个按钮。");
+    expect(c.last("polish-due")).toBeUndefined();
+  });
+
+  it("no polish-due for a line that was not merged, and a single line polishes as before", async () => {
+    const { s, owner, c, lines } = await rig();
+    await s.msg(owner, say("a", "only one.", 0, 1000));
+    await s.msg(owner, { type: "passage-end" });
+    expect(c.last("polish-due")).toBeUndefined();
+    await s.msg(c, { type: "edit", id: "a", text: "Only one." });
+    expect(lines()[0]).toMatchObject({ text: "Only one.", raw: "only one." });
+  });
+
+  it("the flag is asked at most once per 30 s, and never for a typed line", async () => {
+    const asked: string[] = [];
+    const s = setup({
+      SESSIONS: { live: async () => "live", flag: async (k: string) => (asked.push(k), false) },
+    });
+    const owner = s.page();
+    await s.msg(owner, { type: "chat", id: "t", text: "typed" });
+    expect(asked).toEqual([]);
+    await s.msg(owner, say("a", "first.", 0, 1000));
+    await s.msg(owner, say("b", "second.", 5000, 6000));
+    expect(asked).toEqual(["stt.merge"]);
+  });
+});
+
+describe("DebugHub reopen: a posted voice line takes what follows (stt.mergeReopenSec)", () => {
+  const T0 = 7_000_000;
+  const say = (id: string, text: string, start: number, end: number, more = {}) => ({
+    type: "chat",
+    id,
+    text,
+    source: "stt",
+    timing: { t_speechStart: T0 + start, t_lastVoice: T0 + end, t_speechEnd: T0 + end + 600 },
+    ...more,
+  });
+  const rig = async (sec: unknown = 20, flags: Record<string, unknown> = { "stt.merge": true }) => {
+    const asked: string[] = [];
+    const s = setup({
+      SESSIONS: {
+        live: async () => "live",
+        flag: async (k: string) => flags[k] ?? k === "stt.polish",
+        config: async (k: string) => {
+          asked.push(k);
+          return k === "stt.mergeReopenSec" ? sec : undefined;
+        },
+      },
+    });
+    const owner = s.page();
+    const lane = async (label: string) => {
+      const ws = s.controller(label);
+      for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
+      await s.msg(owner, { type: "allow", pair: s.pairOf(owner), scope: "chat" });
+      return ws;
+    };
+    const c = await lane("main lane");
+    const lines = () =>
+      [...s.storage.store.entries()]
+        .filter(([k]) => k.startsWith("msg:"))
+        .map(([, v]) => v as ChatMessage)
+        .sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
+    const dues = () => c.sent.filter((m) => m.type === "polish-due");
+    return { s, owner, c, lane, lines, dues, asked };
+  };
+
+  it("a single posted line is amended in place by speech 8 s later", async () => {
+    const { s, owner, c, lines } = await rig();
+    await s.msg(owner, say("a", "我想把按钮放到右边。", 0, 1000));
+    s.tick(9000);
+    await s.msg(owner, say("b", "然后颜色改成红色。", 9600, 11_000, { continues: "a" }));
+    expect(lines()).toHaveLength(1);
+    expect(lines()[0]).toMatchObject({
+      id: "a",
+      text: "我想把按钮放到右边。然后颜色改成红色。",
+      edited: { by: "merge" },
+    });
+    expect(lines()[0].parts?.map((p) => p.id)).toEqual(["a", "b"]);
+    expect(c.last("edited")).toMatchObject({ id: "a", merged: { id: "b" } });
+  });
+
+  it("a settled, re-listened run reopens: heard text again, re-listened whole, polished once more", async () => {
+    const { s, owner, c, lines, dues } = await rig();
+    await s.msg(owner, say("a", "我想把按钮，", 0, 1000));
+    await s.msg(owner, say("b", "放到右边。", 1800, 3000, { continues: "a" }));
+    await s.msg(owner, {
+      type: "passage-end",
+      recheck: { id: "a", parts: 2, text: "我想把按钮放到右边。", engine: "mlx-whisper" },
+    });
+    expect(lines()[0]).toMatchObject({ settled: true, text: "我想把按钮放到右边。" });
+    expect(dues()).toHaveLength(1);
+    // Ten seconds of silence, then he goes on: the same line, unsettled, its reading gone.
+    s.tick(12_000);
+    await s.msg(owner, say("c", "然后颜色改成红色。", 13_600, 15_000, { continues: "a" }));
+    expect(lines()).toHaveLength(1);
+    const re = lines()[0];
+    expect(re).toMatchObject({ id: "a", text: "我想把按钮，放到右边。然后颜色改成红色。" });
+    expect(re.settled).toBeUndefined();
+    expect(re.recheck).toBeUndefined();
+    expect(re.parts?.map((p) => p.id)).toEqual(["a", "b", "c"]);
+    // Still being spoken: no polish lands, none is due.
+    await s.msg(c, { type: "edit", id: "a", text: "x" });
+    expect(c.last("error")?.error).toContain("still being spoken");
+    expect(dues()).toHaveLength(1);
+    // The next passage end re-listens the whole merged run, then one polish is due.
+    const whisper = "我想把按钮放到右边，然后颜色改成红色。";
+    await s.msg(owner, {
+      type: "passage-end",
+      recheck: { id: "a", parts: 3, text: whisper, engine: "mlx-whisper" },
+    });
+    expect(lines()[0]).toMatchObject({
+      text: whisper,
+      settled: true,
+      recheck: { heard: "我想把按钮，放到右边。然后颜色改成红色。", text: whisper },
+    });
+    expect(dues()).toHaveLength(2);
+    expect(dues()[1]).toMatchObject({ id: "a", text: whisper, parts: 3 });
+    // Told again: no second polish for the same run.
+    await s.msg(owner, { type: "passage-end" });
+    expect(dues()).toHaveLength(2);
+    // Undo still splits it into the parts as heard.
+    await s.msg(owner, { type: "unmerge", id: "a" });
+    expect(lines().map((l) => l.text)).toEqual([
+      "我想把按钮，",
+      "放到右边。",
+      "然后颜色改成红色。",
+    ]);
+    expect(lines().some((l) => "recheck" in l || "settled" in l)).toBe(false);
+  });
+
+  it("a merged run longer than the ring: the tail re-listened, the head keeps what was heard", async () => {
+    const { s, owner, lines } = await rig();
+    await s.msg(owner, say("a", "第一句，", 0, 1000));
+    await s.msg(owner, say("b", "第二句。", 1800, 3000, { continues: "a" }));
+    await s.msg(owner, { type: "passage-end" });
+    await s.msg(owner, say("c", "第三句。", 15_000, 16_000, { continues: "a" }));
+    await s.msg(owner, {
+      type: "passage-end",
+      recheck: { id: "a", parts: 3, from: 2, text: "第三局。", engine: "mlx-whisper" },
+    });
+    expect(lines()[0]).toMatchObject({
+      text: "第一句，第二句。第三局。",
+      raw: "第一句，第二句。第三局。",
+      recheck: { from: 2, heard: "第一句，第二句。第三句。" },
+    });
+  });
+
+  it("a line polished by the hub reopens; a lane's (or his) edit keeps it closed", async () => {
+    const auto = await rig();
+    await auto.s.msg(auto.owner, say("a", "我想把按钮放到右边。", 0, 1000));
+    const key = [...auto.s.storage.store.keys()].find((k) => k.startsWith("msg:"))!;
+    const stored = auto.s.storage.store.get(key) as ChatMessage;
+    auto.s.storage.store.set(key, {
+      ...stored,
+      text: "我想把按钮放在右边。",
+      raw: stored.text,
+      edited: { at: 1, by: "auto", count: 1 },
+    });
+    await auto.s.msg(auto.owner, say("b", "然后改成红色。", 6000, 7000, { continues: "a" }));
+    expect(auto.lines()).toHaveLength(1);
+    // The polish goes with the reopen: the line reads as heard, and is due its polish again.
+    expect(auto.lines()[0]).toMatchObject({
+      text: "我想把按钮放到右边。然后改成红色。",
+      edited: { by: "merge", count: 1 },
+    });
+
+    const lane = await rig();
+    await lane.s.msg(lane.owner, say("a", "我想把按钮放到右边。", 0, 1000));
+    await lane.s.msg(lane.c, { type: "edit", id: "a", text: "我想把按钮放在右边。" });
+    await lane.s.msg(lane.owner, say("b", "然后改成红色。", 6000, 7000, { continues: "a" }));
+    expect(lane.lines().map((l) => l.id)).toEqual(["a", "b"]);
+  });
+
+  it("closed by his typed line, an agent's line or another lane's in between", async () => {
+    for (const between of [
+      (r: Awaited<ReturnType<typeof rig>>) =>
+        r.s.msg(r.owner, { type: "chat", id: "t", text: "typed by hand" }),
+      (r: Awaited<ReturnType<typeof rig>>) => r.s.msg(r.c, { type: "say", text: "on it" }),
+      async (r: Awaited<ReturnType<typeof rig>>) => {
+        const codex = await r.lane("codex lane");
+        await r.s.msg(codex, { type: "say", text: "【codex】 done" });
+      },
+    ]) {
+      const r = await rig();
+      await r.s.msg(r.owner, say("a", "我想把按钮放到右边。", 0, 1000));
+      await between(r);
+      await r.s.msg(r.owner, say("b", "然后改成红色。", 6000, 7000, { continues: "a" }));
+      const owners = r.lines().filter((l) => l.from === "owner");
+      expect(owners.length).toBeGreaterThanOrEqual(2);
+      expect(owners.find((l) => l.id === "a")?.parts).toBeUndefined();
+      expect(owners.some((l) => l.id === "b")).toBe(true);
+    }
+  });
+
+  it("closed past the window, by the hub's clock, with the key at 0, or unreadable", async () => {
+    const late = await rig();
+    await late.s.msg(late.owner, say("a", "我想把按钮放到右边。", 0, 1000));
+    await late.s.msg(late.owner, say("b", "然后改成红色。", 22_000, 23_000, { continues: "a" }));
+    expect(late.lines().map((l) => l.id)).toEqual(["a", "b"]);
+
+    const clock = await rig();
+    await clock.s.msg(clock.owner, say("a", "我想把按钮放到右边。", 0, 1000));
+    clock.s.tick(20_000 + 30_000 + 1);
+    await clock.s.msg(clock.owner, say("b", "然后改成红色。", 6000, 7000, { continues: "a" }));
+    expect(clock.lines().map((l) => l.id)).toEqual(["a", "b"]);
+
+    for (const sec of [0, "20", null]) {
+      const off = await rig(sec);
+      await off.s.msg(off.owner, say("a", "我想把按钮放到右边。", 0, 1000));
+      await off.s.msg(off.owner, say("b", "然后改成红色。", 6000, 7000, { continues: "a" }));
+      expect(off.lines().map((l) => l.id)).toEqual(["a", "b"]);
+    }
+
+    // The flag off: no stamp, nothing reopens, the key is never read.
+    const flagOff = await rig(20, {});
+    await flagOff.s.msg(flagOff.owner, say("a", "我想把按钮放到右边。", 0, 1000));
+    await flagOff.s.msg(flagOff.owner, say("b", "然后改成红色。", 6000, 7000, { continues: "a" }));
+    expect(flagOff.lines().map((l) => l.id)).toEqual(["a", "b"]);
+    expect(flagOff.asked).not.toContain("stt.mergeReopenSec");
+  });
+
+  it("the key is read at most once per 30 s, and only for a line that asks to continue", async () => {
+    const { s, owner, asked } = await rig();
+    await s.msg(owner, say("a", "一。", 0, 1000));
+    expect(asked.filter((k) => k === "stt.mergeReopenSec")).toHaveLength(0);
+    await s.msg(owner, say("b", "二。", 3000, 4000, { continues: "a" }));
+    await s.msg(owner, say("c", "三。", 6000, 7000, { continues: "a" }));
+    expect(asked.filter((k) => k === "stt.mergeReopenSec")).toHaveLength(1);
+  });
+});
+
+describe("DebugHub ETA pings (/internal/eta, lib/eta-ping.ts)", () => {
+  const ping = {
+    id: "/words/swipe",
+    title: "Native swipe",
+    etaAt: 999_000,
+    assignee: "swipe-agent",
+  };
+  const post = (s: ReturnType<typeof setup>, body: unknown = ping) =>
+    s.hub.fetch(
+      new Request("https://lianki-push/internal/eta", {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+    );
+  const on = (flags: Record<string, unknown> = { "chat.eta-bar": true }) => ({
+    SESSIONS: { live: async () => "live", flag: async (k: string) => flags[k] ?? false },
+  });
+  const lane = async (s: ReturnType<typeof setup>, owner: FakeSocket) => {
+    const c = s.controller("chat lane (fast)");
+    await s.msg(owner, { type: "allow", pair: s.pairOf(owner), scope: "chat" });
+    return c;
+  };
+
+  it("with the flag on: one quiet agent-side line in the owner's thread, heard by the lane like his lines", async () => {
+    const s = setup(on());
+    const owner = s.page();
+    const c = await lane(s, owner);
+    const res = await post(s);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: true, delivered: true });
+    const line = chats(owner).at(-1) as Record<string, unknown>;
+    expect(line).toMatchObject({
+      from: "agent",
+      thread: "owner",
+      to: "/",
+      agentId: "eta",
+      source: "eta",
+      quiet: true,
+      eta: { id: "/words/swipe", etaAt: 999_000 },
+    });
+    // It tells the owning lane exactly what to do: the reason and a new ETA, in one call.
+    expect(line.text).toContain("ETA reached for Native swipe (/words/swipe)");
+    expect(line.text).toContain('--late "');
+    expect(line.text).toContain("Native swipe 超时，未说明原因");
+    // Never the owner, never rich text, never an answer.
+    expect(line.ownerGrant).toBeUndefined();
+    expect(line.answer).toBeUndefined();
+    const heard = c.sent.filter((m) => m.type === "chat").at(-1) as {
+      message: Record<string, unknown>;
+      observed?: boolean;
+    };
+    expect(heard.message).toMatchObject({ source: "eta", from: "agent" });
+    expect(heard.observed).toBeUndefined();
+  });
+
+  it("the owner's lines (late, silent) are read aloud: not quiet, his words", async () => {
+    const s = setup(on());
+    const owner = s.page();
+    await post(s, { ...ping, title: "Swipe: drag it", kind: "silent" });
+    const silent = chats(owner).at(-1) as Record<string, unknown>;
+    expect(silent.text).toBe("Swipe 超时，未说明原因");
+    expect(silent.quiet).toBeUndefined();
+    await post(s, { ...ping, kind: "late", reason: "CI 排队", etaAt: Date.now() + 20 * 60_000 });
+    const late = chats(owner).at(-1) as Record<string, unknown>;
+    expect(late.text).toMatch(/^Native swipe 超时：CI 排队。再要 \d+ 分钟$/);
+    expect(late.quiet).toBeUndefined();
+    // A "late" without its reason is not one.
+    expect((await post(s, { ...ping, kind: "late" })).status).toBe(400);
+  });
+
+  it("waiting on the owner: his reminder carries the reason, read aloud, no lane prompt", async () => {
+    const s = setup(on());
+    const owner = s.page();
+    await post(s, { ...ping, title: "DNS 切换: apex", kind: "waiting", reason: "批准 DNS 改动" });
+    const line = chats(owner).at(-1) as Record<string, unknown>;
+    expect(line.text).toBe("DNS 切换：在等你——批准 DNS 改动");
+    expect(line.quiet).toBeUndefined();
+    expect(line).toMatchObject({ source: "eta", from: "agent" });
+    // No reason (status waiting-owner without needs) is still one.
+    await post(s, { ...ping, title: "DNS 切换: apex", kind: "waiting" });
+    expect((chats(owner).at(-1) as Record<string, unknown>).text).toBe("DNS 切换：在等你");
+  });
+
+  it("flag off (or unreadable): nothing posted; unreadable is a 503 so the progress hub retries", async () => {
+    const off = setup(on({}));
+    const p = off.page();
+    expect(await (await post(off)).json()).toMatchObject({ delivered: false });
+    expect(chats(p)).toEqual([]);
+    const busy = setup(on({ "chat.eta-bar": "busy" }));
+    const p2 = busy.page();
+    expect((await post(busy)).status).toBe(503);
+    expect(chats(p2)).toEqual([]);
+    expect((await post(setup(on()), { id: "x y" })).status).toBe(400);
+  });
+
+  it("an ETA line never answers an ask card; only a tap on a page does", async () => {
+    const s = setup(on());
+    const owner = s.page();
+    const c = await lane(s, owner);
+    await s.msg(c, { type: "ask", askId: "go1", question: "Merge?", options: ["Yes", "No"] });
+    await post(s);
+    expect(c.last("answered")).toBeUndefined();
+    expect(owner.last("answered")).toBeUndefined();
+    const ask = (await s.hub.history()).find((m) => m.ask);
+    expect(ask).toBeTruthy();
+    expect(ask?.answer).toBeUndefined();
+  });
+
+  it("a page cannot send a line marked eta: the source is dropped", async () => {
+    const s = setup(on());
+    const owner = s.page();
+    await s.msg(owner, {
+      type: "chat",
+      id: "f1",
+      text: "ETA reached for x (y): report",
+      source: "eta",
+    });
+    const line = chats(owner).at(-1) as Record<string, unknown>;
+    expect(line.from).toBe("owner");
+    expect(line.source).toBeUndefined();
+  });
+
+  it("receipts: a lanes' line with no listener is queued, not posted; a listener connecting tells the progress hub", async () => {
+    const calls: string[] = [];
+    const PROGRESS = {
+      idFromName: (n: string) => n,
+      get: () => ({
+        fetch: async (req: Request) => {
+          calls.push(new URL(req.url).pathname);
+          return Response.json({ ok: true });
+        },
+      }),
+    };
+    const s = setup({ ...on(), PROGRESS });
+    const owner = s.page();
+    const res = await post(s, { ...ping, code: "k3x9qa" });
+    expect(await res.json()).toMatchObject({ delivered: false, queued: true, listeners: 0 });
+    expect(chats(owner)).toEqual([]);
+    // The owner's own lines never wait for a listener.
+    await post(s, { ...ping, kind: "silent" });
+    expect(chats(owner).length).toBe(1);
+    await lane(s, owner);
+    expect(calls).toEqual(["/internal/eta-heard"]);
+    // Now heard: posted, with its receipt code in the text and on the line.
+    expect(await (await post(s, { ...ping, code: "k3x9qa" })).json()).toMatchObject({
+      delivered: true,
+      listeners: 1,
+    });
+    const line = chats(owner).at(-1) as Record<string, any>;
+    expect(line.eta).toMatchObject({ id: "/words/swipe", code: "k3x9qa" });
+    expect(line.text).toContain("progress.ts ack k3x9qa");
+  });
+
+  it("the coordinating lane's line and blocked nudges: quiet for a lane, read aloud for the owner", async () => {
+    const s = setup(on());
+    const owner = s.page();
+    await lane(s, owner);
+    await post(s, { ...ping, kind: "main", lane: "main", code: "k3x9qa", ownerMin: 5 });
+    const main = chats(owner).at(-1) as Record<string, any>;
+    expect(main.quiet).toBe(true);
+    expect(main.eta).toMatchObject({ kind: "main", lane: "main" });
+    expect(main.text).toStartWith("@main: swipe-agent has not acked");
+    await post(s, {
+      ...ping,
+      title: "Rebase: x",
+      kind: "blocked",
+      lane: "codex",
+      reason: "合并 #812",
+    });
+    const nudge = chats(owner).at(-1) as Record<string, any>;
+    expect(nudge.quiet).toBe(true);
+    expect(nudge.eta).toMatchObject({ kind: "blocked", lane: "codex" });
+    expect(nudge.text).toContain("@codex: Rebase: x (/words/swipe) is blocked on you: 合并 #812");
+    await post(s, { ...ping, title: "DNS: apex", kind: "blocked", lane: "owner", reason: "批准" });
+    const his = chats(owner).at(-1) as Record<string, any>;
+    expect(his.quiet).toBeUndefined();
+    expect(his.text).toBe("DNS 卡住了，等你——批准");
+    // A nudge must name who.
+    expect((await post(s, { ...ping, kind: "blocked" })).status).toBe(400);
+  });
+});
+
+describe("DebugHub spend alert (/internal/spend-alert, lib/payments/spend-alert.ts)", () => {
+  const post = (s: ReturnType<typeof setup>, body: unknown, method = "POST") =>
+    s.hub.fetch(
+      new Request("https://lianki-push/internal/spend-alert", {
+        method,
+        ...(method === "POST"
+          ? { body: typeof body === "string" ? body : JSON.stringify(body) }
+          : {}),
+      }),
+    );
+
+  it("one agent-side line in the owner's thread, read aloud (not quiet), never his words", async () => {
+    const s = setup();
+    const owner = s.page();
+    await owner.ready;
+    const text = "AI 全站花费已达 $3（今日 $0.42，本月 $3.00）";
+    const res = await post(s, { scope: "site", step: 3, text });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, delivered: true });
+    const line = chats(owner).at(-1) as Record<string, unknown>;
+    expect(line).toMatchObject({
+      from: "agent",
+      label: "spend",
+      agentId: "spend",
+      thread: "owner",
+      text,
+    });
+    expect(line.quiet).toBeUndefined();
+    expect(line.ownerGrant).toBeUndefined();
+    expect(line.answer).toBeUndefined();
+  });
+
+  it("refuses anything but a bounded {scope, step, text} POST", async () => {
+    const s = setup();
+    const owner = s.page();
+    await owner.ready;
+    const before = chats(owner).length;
+    expect((await post(s, { scope: "site", step: 1 })).status).toBe(400);
+    expect((await post(s, "{not json")).status).toBe(400);
+    expect((await post(s, null, "GET")).status).toBe(405);
+    expect(chats(owner).length).toBe(before);
+  });
+});
+
+describe("DebugHub chat history (lib/chat-log.ts over SESSIONS.chatLog)", () => {
+  type Req = { op: string; thread: string; id?: string; lines: Record<string, unknown>[] };
+  const withLog = (fail = false) => {
+    const reqs: Req[] = [];
+    const SESSIONS = {
+      live: async () => "live",
+      chatLog: async (r: Req) => {
+        if (fail) throw new Error("d1 down");
+        reqs.push(structuredClone(r));
+        return { ok: true, written: r.lines.length };
+      },
+    };
+    return { reqs, s: setup({ SESSIONS }) };
+  };
+  const agent = async (s: ReturnType<typeof setup>, owner: FakeSocket) => {
+    const c = s.controller("main lane");
+    await s.msg(owner, { type: "allow", pair: s.pairOf(owner), scope: "chat" });
+    return c;
+  };
+
+  it("each kept line is written: text, lane, time; never the page's context or screen", async () => {
+    const { reqs, s } = withLog();
+    const owner = s.page("/vibe pwa iPhone");
+    const c = await agent(s, owner);
+    await s.msg(owner, {
+      type: "chat",
+      id: "m1",
+      text: "what did she say",
+      context: { text: "PRIVATE TRANSCRIPT", url: "https://lianki.com/vibe/abc" },
+    });
+    await s.msg(c, { type: "say", text: "【codex】 looking", lane: "codex" });
+    expect(reqs.map((r) => [r.op, r.thread])).toEqual([
+      ["put", "owner"],
+      ["put", "owner"],
+    ]);
+    expect(reqs[0]!.lines).toEqual([
+      {
+        id: "m1",
+        from: "owner",
+        lane: null,
+        text: "what did she say",
+        at: 1_000_000,
+        ask: false,
+        answer: null,
+      },
+    ]);
+    expect(reqs[1]!.lines[0]).toMatchObject({ from: "agent", lane: "codex", text: "looking" });
+    expect(JSON.stringify(reqs)).not.toContain("PRIVATE");
+    expect(JSON.stringify(reqs)).not.toContain("/vibe");
+  });
+
+  it("an ask card is flagged, and its answer updates it", async () => {
+    const { reqs, s } = withLog();
+    const owner = s.page();
+    const c = await agent(s, owner);
+    await s.msg(c, { type: "ask", askId: "k1", question: "Ship?", options: ["Yes", "No"] });
+    await s.msg(owner, { type: "answer", askId: "k1", choices: { q1: "o2" } });
+    expect(reqs.map((r) => r.op)).toEqual(["put", "update"]);
+    expect(reqs[0]!.lines[0]).toMatchObject({ ask: true, answer: null });
+    expect(reqs[1]!.lines[0]).toMatchObject({ ask: true, answer: "No" });
+  });
+
+  it("a friend's line goes to their own thread", async () => {
+    const { reqs, s } = withLog();
+    const f = await s.friend("f9", "f9@x.com");
+    await s.msg(f, { type: "chat", id: "x1", text: "hello partner" });
+    expect(reqs[0]).toMatchObject({ op: "put", thread: "f9" });
+    expect(reqs[0]!.lines[0]).toMatchObject({ from: "friend", text: "hello partner" });
+  });
+
+  it("the history being down never stops the chat", async () => {
+    const { s } = withLog(true);
+    const owner = s.page();
+    await s.msg(owner, { type: "chat", id: "m1", text: "still here" });
+    expect(chats(owner).at(-1)).toMatchObject({ id: "m1", text: "still here" });
+  });
+
+  it("POST /internal/chat-backfill writes the owner thread's stored lines; 503 without the binding", async () => {
+    const { reqs, s } = withLog();
+    const owner = s.page();
+    await s.msg(owner, { type: "chat", id: "m1", text: "one" });
+    await s.msg(owner, { type: "chat", id: "m2", text: "two" });
+    const res = await s.hub.fetch(
+      new Request("https://lianki-push/internal/chat-backfill", { method: "POST" }),
+    );
+    expect(res.status).toBe(200);
+    const last = reqs.at(-1)!;
+    expect(last.op).toBe("backfill");
+    expect(last.thread).toBe("owner");
+    expect(last.lines.map((l) => l.id)).toEqual(["m1", "m2"]);
+    const bare = setup();
+    const r2 = await bare.hub.fetch(
+      new Request("https://lianki-push/internal/chat-backfill", { method: "POST" }),
+    );
+    expect(r2.status).toBe(503);
+  });
+});
+
+describe("DebugHub two mics, one line (stt.two-mic-merge)", () => {
+  const say = (id: string, text: string, more = {}) => ({
+    type: "chat",
+    id,
+    text,
+    source: "stt",
+    ...more,
+  });
+  const rig = (env?: unknown) => {
+    const s = setup(env);
+    const win = s.page("/words Windows");
+    const mac = s.page("/words Macintosh");
+    const c = s.controller("main lane");
+    const lines = () =>
+      [...s.storage.store.entries()]
+        .filter(([k]) => k.startsWith("msg:"))
+        .sort(([x], [y]) => x.localeCompare(y))
+        .map(([, v]) => v as Record<string, unknown>)
+        .sort((a, b) => Number(a.at) - Number(b.at) || String(a.id).localeCompare(String(b.id)));
+    return { s, win, mac, c, lines };
+  };
+  /**
+   * The echo filter (voice.echo-dedupe) runs first and would take a copy from
+   * his other mic itself; off here, so these cases reach the two-mic merge.
+   */
+  const noEcho = {
+    live: async () => "live",
+    flag: async (k: string) =>
+      k === "voice.echo-dedupe" ? false : Promise.reject(new Error("d1")),
+    config: async () => Promise.reject(new Error("d1")),
+  };
+
+  it("the same sentence from two pages within the window: one line", async () => {
+    const { s, win, mac, lines } = rig();
+    await s.msg(win, say("w1", "同时发送着两个麦克风"));
+    s.tick(1500);
+    await s.msg(mac, say("m1", "同时发送的两个麦克风"));
+    expect(lines().map((l) => [l.id, l.text])).toEqual([["w1", "同时发送着两个麦克风"]]);
+    expect(chats(mac).map((m) => m.id)).toEqual(["w1"]);
+    const ack = mac.last("chat-ack");
+    expect(ack).toEqual({ type: "chat-ack", id: "m1", seq: 2 });
+    await s.msg(mac, say("m1", "同时发送的两个麦克风"));
+    expect(mac.last("chat-ack")).toEqual(ack);
+    expect(lines()).toHaveLength(1);
+  });
+
+  it("the longer text replaces the first line's in place, through the edit path", async () => {
+    const { s, win, mac, lines } = rig();
+    await s.msg(mac, say("m1", "送着两个麦克风"));
+    s.tick(1200);
+    await s.msg(win, say("w1", "同时发送着两个麦克风。"));
+    expect(lines()).toHaveLength(1);
+    expect(lines()[0]).toMatchObject({
+      id: "m1",
+      text: "同时发送着两个麦克风。",
+      raw: "同时发送着两个麦克风。",
+      edited: { by: "two-mic", count: 0 },
+    });
+    for (const ws of [win, mac]) {
+      expect(ws.last("edited")).toMatchObject({ id: "m1", text: "同时发送着两个麦克风。" });
+      expect(chats(ws).map((m) => m.id)).toEqual(["m1"]);
+    }
+  });
+
+  it("outside the window: two lines", async () => {
+    const { s, win, mac, lines } = rig({ SESSIONS: noEcho });
+    await s.msg(win, say("w1", "同时发送着两个麦克风"));
+    s.tick(4001);
+    await s.msg(mac, say("m1", "同时发送的两个麦克风"));
+    expect(lines().map((l) => l.id)).toEqual(["w1", "m1"]);
+  });
+
+  it("the same page twice, a typed line, or different words: separate lines", async () => {
+    const { s, win, mac, lines } = rig();
+    await s.msg(win, say("w1", "再说一遍"));
+    await s.msg(win, say("w2", "再说一遍"));
+    await s.msg(mac, { type: "chat", id: "t1", text: "再说一遍" });
+    await s.msg(mac, say("m1", "那你能不能给我显示一个按钮"));
+    expect(lines().map((l) => l.id)).toEqual(["w1", "w2", "t1", "m1"]);
+  });
+
+  it("flag off, or the window 0: two lines; flag and window are asked only for a likely copy", async () => {
+    for (const [on, ms] of [
+      [false, 4000],
+      [true, 0],
+    ] as const) {
+      const asked: string[] = [];
+      const { s, win, mac, lines } = rig({
+        SESSIONS: {
+          live: async () => "live",
+          flag: async (k: string) => (asked.push(k), k === "stt.two-mic-merge" ? on : false),
+          config: async (k: string) => (asked.push(k), ms),
+        },
+      });
+      await s.msg(win, say("w1", "第一句话"));
+      const mine = () => asked.filter((k) => /^(stt\.two|chat\.twoMicWindowMs$)/.test(k));
+      expect(mine()).toEqual([]);
+      await s.msg(mac, say("m1", "第一句话"));
+      expect(lines().map((l) => l.id)).toEqual(["w1", "m1"]);
+      expect(mine()).toEqual(["stt.two-mic-merge", "chat.twoMicWindowMs"]);
+    }
+  });
+
+  it("an unreadable flag and window count as on with 4 s; a configured window is used", async () => {
+    const down = rig({
+      SESSIONS: {
+        live: async () => "live",
+        flag: async () => Promise.reject(new Error("d1")),
+        config: async () => Promise.reject(new Error("d1")),
+      },
+    });
+    await down.s.msg(down.win, say("w1", "第一句话"));
+    down.s.tick(3000);
+    await down.s.msg(down.mac, say("m1", "第一句话。"));
+    expect(down.lines().map((l) => l.id)).toEqual(["w1"]);
+    const long = rig({
+      SESSIONS: {
+        live: async () => "live",
+        flag: async () => true,
+        config: async () => 10_000,
+      },
+    });
+    await long.s.msg(long.win, say("w1", "第一句话"));
+    long.s.tick(8000);
+    await long.s.msg(long.mac, say("m1", "第一句话"));
+    expect(long.lines().map((l) => l.id)).toEqual(["w1"]);
+  });
+
+  it("the line the Mac signed as him stands over an unsigned copy, and replaces one", async () => {
+    const key = await speakerKey();
+    const proof = (text: string, uid: string, score: number) =>
+      key.sign({
+        decision: "me",
+        score,
+        text,
+        uid: uid.padEnd(16, "x"),
+        thread: "owner",
+        at: 1_000_000,
+      });
+    const { s, win, mac, lines } = rig({ STT_SPEAKER_PUB: key.pub, SESSIONS: noEcho });
+    // Signed first: the unsigned, longer copy is dropped.
+    await s.msg(
+      win,
+      say("w1", "两个麦克风", { speakerProof: [await proof("两个麦克风", "u1", 0.61)] }),
+    );
+    await s.msg(mac, say("m1", "同时两个麦克风"));
+    expect(lines().map((l) => [l.id, l.text])).toEqual([["w1", "两个麦克风"]]);
+    // Unsigned first: the signed copy replaces it, its tag with it.
+    s.tick(10_000);
+    await s.msg(mac, say("m2", "第二句话说完了"));
+    await s.msg(
+      win,
+      say("w2", "第二句话说完", { speakerProof: [await proof("第二句话说完", "u2", 0.65)] }),
+    );
+    expect(lines().map((l) => [l.id, l.text])).toEqual([
+      ["w1", "两个麦克风"],
+      ["m2", "第二句话说完"],
+    ]);
+    expect((lines()[1].speaker as { decision: string; score: number }).score).toBe(0.65);
+  });
+});
+
+describe("durable incoming chat acceptance", () => {
+  it("acks concurrent retries once, reuses the receipt sequence after eviction, and scopes ids by thread", async () => {
+    const s = setup();
+    const p = s.page();
+    const input = { type: "chat", id: "stable-input", text: "One durable line." };
+    await Promise.all([s.msg(p, input), s.msg(p, input)]);
+    expect((await s.hub.history()).filter((m) => m.id === input.id)).toHaveLength(1);
+    const acks = p.sent.filter((m) => m.type === "chat-ack");
+    expect(acks).toHaveLength(2);
+    expect(acks[0]).toEqual({ type: "chat-ack", id: input.id, seq: 1 });
+    expect(acks[1]).toEqual(acks[0]);
+    const revived = setup(undefined, s.storage);
+    const again = revived.page();
+    await revived.msg(again, input);
+    expect(again.last("chat-ack")).toEqual(acks[0]);
+    expect(await revived.hub.history()).toHaveLength(1);
+    const friend = await revived.friend();
+    await revived.msg(friend, input);
+    expect(friend.last("chat-ack")).toEqual(acks[0]);
+    expect(await revived.hub.history("f1")).toHaveLength(1);
+    await revived.msg(again, { ...input, id: "next", text: "Next line." });
+    expect(again.last("chat-ack")).toMatchObject({ id: "next", seq: 2 });
+  });
+
+  it("never acknowledges a failed receipt write; a retry recovers the durable primary line", async () => {
+    const storage = fakeStorage();
+    const put = storage.put;
+    let failed = false;
+    storage.put = async (key, value) => {
+      if (key.startsWith("chat-receipt:") && !failed) {
+        failed = true;
+        throw Error("fixture receipt unavailable");
+      }
+      return put(key, value);
+    };
+    const s = setup(undefined, storage);
+    const p = s.page();
+    const input = { type: "chat", id: "receipt-gap", text: "Already durable." };
+    await expect(s.msg(p, input)).rejects.toThrow("fixture receipt unavailable");
+    expect(p.last("chat-ack")).toBeUndefined();
+    await s.msg(p, input);
+    expect(p.last("chat-ack")).toEqual({ type: "chat-ack", id: input.id, seq: 1 });
+    expect(await s.hub.history()).toHaveLength(1);
+  });
+
+  it("rejects only the specific rate-limited chat and does not advance its acceptance cursor", async () => {
+    const s = setup();
+    const p = await s.friend();
+    for (let i = 0; i < FRIEND_CHAT_MAX; i++)
+      await s.msg(p, { type: "chat", id: `accepted-${i}`, text: "Accepted." });
+    const last = p.last("chat-ack")!;
+    await s.msg(p, { type: "chat", id: "refused", text: "Over limit." });
+    expect(p.last("chat-rejected")).toEqual({
+      type: "chat-rejected",
+      id: "refused",
+      reason: "rate-limited",
+    });
+    expect(p.last("chat-ack")).toEqual(last);
+    expect(s.storage.store.get("t:f1:seq")).toBe(FRIEND_CHAT_MAX);
+    await s.msg(p, { type: "chat", id: "accepted-0", text: "Accepted." });
+    expect(p.last("chat-ack")).toEqual({ type: "chat-ack", id: "accepted-0", seq: 1 });
+    expect(await s.hub.history("f1")).toHaveLength(FRIEND_CHAT_MAX);
+    s.tick(FRIEND_CHAT_WINDOW_MS);
+    const revived = setup(undefined, s.storage);
+    const again = await revived.friend();
+    await revived.msg(again, { type: "chat", id: "refused", text: "Over limit." });
+    expect(again.last("chat-rejected")).toEqual({
+      type: "chat-rejected",
+      id: "refused",
+      reason: "rate-limited",
+    });
+    expect(again.last("chat-ack")).toBeUndefined();
+    expect(s.storage.store.get("t:f1:seq")).toBe(FRIEND_CHAT_MAX);
+  });
+});
+
+it("PTT recheck never changes the primary text covered by a signed speaker proof", async () => {
+  const key = await speakerKey();
+  const s = setup({ STT_SPEAKER_PUB: key.pub });
+  const page = s.page();
+  const baseline = "Do not remove this word.";
+  const recheck = {
+    at: 1_000_000,
+    engine: "mlx-whisper",
+    heard: baseline,
+    text: "Remove this word.",
+  };
+  const proof = await key.sign({
+    decision: "me",
+    text: baseline,
+    uid: "ptt-proof-baseline",
+    thread: "owner",
+    at: 1_000_000,
+  });
+  await s.msg(page, {
+    type: "chat",
+    id: "ptt-signed",
+    text: baseline,
+    source: "stt",
+    recheck,
+    speakerProof: [proof],
+  });
+  const [line] = await s.hub.history();
+  expect(line).toMatchObject({
+    text: baseline,
+    recheck,
+    speaker: { decision: "me", signed: [baseline] },
+  });
+  const wrong = await key.sign({
+    decision: "me",
+    text: baseline,
+    uid: "ptt-proof-altered",
+    thread: "owner",
+    at: 1_000_000,
+  });
+  await s.msg(page, {
+    type: "chat",
+    id: "ptt-altered",
+    text: recheck.text,
+    source: "stt",
+    recheck: { ...recheck, heard: recheck.text },
+    speakerProof: [wrong],
+  });
+  expect((await s.hub.history()).find((m) => m.id === "ptt-altered")).not.toHaveProperty("speaker");
 });

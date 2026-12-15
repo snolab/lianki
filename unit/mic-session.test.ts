@@ -30,6 +30,7 @@ function fakes(over: Partial<MicDeps> = {}) {
     return { id, getTracks: () => [track] };
   };
   const deps: MicDeps = {
+    guard: { minFrameRms: 0 }, // the fake audio is zeros; unit/stt-guard.test.ts has the gate
     getStream: async () => {
       calls.gum++;
       return makeStream();
@@ -63,6 +64,130 @@ afterEach(() => {
 });
 
 describe("mic session", () => {
+  it("reopen: a new stream with the constraints in force now, the off in between not shown", async () => {
+    let mode = "aec";
+    const opened: string[] = [];
+    const f = fakes();
+    const base = f.deps.getStream;
+    const states: string[] = [];
+    const s = createMicSession({
+      ...f.deps,
+      getStream: async () => {
+        opened.push(mode);
+        return base();
+      },
+      onState: (st) => void states.push(st),
+    });
+    expect(await s.reopen()).toBe(false); // off: nothing to reopen
+    expect(f.calls.gum).toBe(0);
+    await s.toggle();
+    const first = s.stream()?.id;
+    const views: string[] = [];
+    s.subscribe((v) => views.push(v.state));
+    mode = "raw";
+    expect(await s.reopen()).toBe(true);
+    expect(opened).toEqual(["aec", "raw"]);
+    expect(f.calls.stops).toBe(1); // the old track stopped
+    expect(s.stream()?.id).not.toBe(first);
+    expect(s.view().state).toBe("listening");
+    expect(views).not.toContain("off");
+    expect(states).not.toContain("off");
+    expect(f.store.get(MIC_ON_KEY)).toBe("1"); // a reload still resumes it
+    expect(f.logs.some((e) => e.ev === "mic-reopen" && e.ok === true)).toBe(true);
+  });
+
+  it("reopen: an explicit off meanwhile wins; toggles during one run one more pass, never two at once", async () => {
+    const f = fakes();
+    let inFlight = 0;
+    let most = 0;
+    const s = createMicSession({
+      ...f.deps,
+      getStream: async () => {
+        inFlight++;
+        most = Math.max(most, inFlight);
+        await tick();
+        inFlight--;
+        return f.deps.getStream();
+      },
+    });
+    await s.toggle();
+    // Three toggles in a row: one reopen, then one more pass.
+    const a = s.reopen();
+    const b = s.reopen();
+    const c = s.reopen();
+    expect(await Promise.all([a, b, c])).toEqual([true, true, true]);
+    expect(most).toBe(1);
+    expect(f.logs.filter((e) => e.ev === "mic-reopen").length).toBe(2);
+    expect(s.view().state).toBe("listening");
+    // An explicit off while it reopens: it stays off, and shows it.
+    const r = s.reopen();
+    await s.off();
+    expect(await r).toBe(false);
+    await tick();
+    expect(s.view().state).toBe("off");
+    expect(f.store.get(MIC_ON_KEY)).toBeUndefined();
+  });
+
+  it("an off while the browser opens the mic: the new track is stopped, not kept", async () => {
+    const f = fakes();
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const s = createMicSession({
+      ...f.deps,
+      getStream: async () => {
+        await gate;
+        return f.deps.getStream();
+      },
+    });
+    const on = s.toggle();
+    await tick();
+    await s.off();
+    release();
+    await on;
+    await tick();
+    expect(s.stream()).toBeNull();
+    expect(f.calls.stops).toBe(1);
+    expect(s.view().state).toBe("off");
+  });
+
+  it("an off, then the VAD fails and the fallback asks for the mic: that track is stopped too", async () => {
+    const f = fakes();
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const s = createMicSession({
+      ...f.deps,
+      load: async () => {
+        await gate;
+        throw new Error("vad failed");
+      },
+      fallback: f.deps.load,
+    });
+    const on = s.toggle();
+    await tick();
+    await s.off();
+    release();
+    await on;
+    await tick();
+    expect(s.stream()).toBeNull();
+    expect(f.calls.gum).toBe(2); // the VAD's, then the fallback's
+    expect(f.calls.stops).toBe(2); // both stopped
+    expect(s.view().state).toBe("off");
+  });
+
+  it("reopen while capturing: the voice session still hears the speech end", async () => {
+    const f = fakes();
+    const seen: string[] = [];
+    const s = createMicSession({ ...f.deps, onState: (st, was) => void seen.push(`${was}>${st}`) });
+    await s.toggle();
+    f.events()?.onSpeechStart?.();
+    await tick();
+    expect(s.view().state).toBe("capturing");
+    seen.length = 0;
+    expect(await s.reopen()).toBe(true);
+    expect(seen).toContain("capturing>listening");
+    expect(seen.some((x) => x.endsWith(">off"))).toBe(false);
+  });
+
   it("survives a detach: the stream stays live, only an explicit off stops it", async () => {
     const f = fakes();
     const s = createMicSession(f.deps);
@@ -219,6 +344,57 @@ describe("mic session after a reload", () => {
   });
 });
 
+describe("mic session: the local STT kept open while the mic is on", () => {
+  it("mic on keeps it, a URL set while on keeps the new client, off and a removed URL stop it", async () => {
+    const made: { url: string; keeps: boolean[]; closed: boolean }[] = [];
+    const f = fakes({
+      localStt: (url) => {
+        const c = { url, keeps: [] as boolean[], closed: false };
+        made.push(c);
+        return {
+          begin: () => null,
+          keep: (on: boolean) => void c.keeps.push(on),
+          close: () => void (c.closed = true),
+          state: () => "idle" as const,
+          subscribe: () => () => {},
+        };
+      },
+    });
+    const s = createMicSession(f.deps);
+    s.configure({ label: "", localStt: "wss://a.ts.net/x" });
+    expect(made[0].keeps).toEqual([]); // mic off: nothing opened
+    await s.toggle();
+    expect(made[0].keeps).toEqual([true]);
+    s.configure({ label: "", localStt: "wss://b.ts.net/x" });
+    expect(made[0].closed).toBe(true);
+    expect(made[1].keeps).toEqual([true]);
+    await s.toggle(); // off
+    expect(made[1].keeps).toEqual([true, false]);
+  });
+
+  it("recheck goes to the socket in use, only while it is up (whisper-recheck.ts)", async () => {
+    let st: "idle" | "ready" = "idle";
+    const asked: unknown[] = [];
+    const f = fakes({
+      localStt: () => ({
+        begin: () => null,
+        keep: () => {},
+        close: () => {},
+        state: () => st,
+        subscribe: () => () => {},
+        request: async (m, o) => (asked.push([m, o]), { ok: true, text: "整段" }),
+      }),
+    });
+    const s = createMicSession(f.deps);
+    await expect(s.recheck({ t: "recheck" }, 5000)).rejects.toThrow("no local stt");
+    s.configure({ label: "", localStt: "wss://a.ts.net/x" });
+    await expect(s.recheck({ t: "recheck" }, 5000)).rejects.toThrow("no local stt");
+    st = "ready";
+    expect(await s.recheck({ t: "recheck" }, 5000)).toEqual({ ok: true, text: "整段" });
+    expect(asked).toEqual([[{ t: "recheck" }, { timeoutMs: 5000 }]]);
+  });
+});
+
 describe("mic session wiring", () => {
   it("tells subscribers, the voice hooks and the upload what they need", async () => {
     const states: string[] = [];
@@ -263,5 +439,94 @@ describe("mic session wiring", () => {
     unsub();
     await s.off();
     expect(seen.at(-1)).toBe("listening"); // unsubscribed: no more updates
+  });
+});
+
+describe("mic session: voiceprint enrolment", () => {
+  it("the consent tap turns the mic on for enrolment, and off again after", async () => {
+    const f = fakes();
+    const s = createMicSession(f.deps);
+    const finals: unknown[] = [];
+    await s.enrolCapture(true, (p) => void finals.push(p), "E1");
+    expect(s.view().state).toBe("listening");
+    expect(s.enrolling()).toBe(true);
+    // No local STT configured: each sentence is dropped (null), never uploaded.
+    f.events()?.onSpeechStart();
+    f.events()?.onSpeechEnd(new Float32Array(1600));
+    expect(finals).toEqual([null]);
+    await s.enrolCapture(false, () => {});
+    expect(s.enrolling()).toBe(false);
+    expect(s.view().state).toBe("off");
+  });
+
+  it("a mic already on stays on afterwards; a refused mic throws and routes nothing", async () => {
+    const f = fakes();
+    const s = createMicSession(f.deps);
+    await s.toggle();
+    await s.enrolCapture(true, () => {}, "E1");
+    await s.enrolCapture(false, () => {});
+    expect(s.view().state).toBe("listening");
+    const g = fakes({
+      getStream: async () => {
+        throw Object.assign(new Error("denied"), { name: "NotAllowedError" });
+      },
+    });
+    const t = createMicSession(g.deps);
+    await expect(t.enrolCapture(true, () => {}, "E1")).rejects.toThrow("microphone not available");
+    expect(t.enrolling()).toBe(false);
+  });
+
+  it("no voiceprint request on the page-wide session (globalThis.__lkMic)", () => {
+    const s = createMicSession(fakes().deps);
+    expect((s as Record<string, unknown>).voiceprint).toBeUndefined();
+  });
+
+  it("no enrolment id: enrolCapture routes nothing", async () => {
+    const s = createMicSession(fakes().deps);
+    await s.enrolCapture(true, () => {});
+    expect(s.enrolling()).toBe(false);
+  });
+});
+
+describe("mic session: the account's recordings", () => {
+  const speak = async (f: ReturnType<typeof fakes>) => {
+    f.events()!.onSpeechStart();
+    f.events()!.onSpeechEnd(new Float32Array(16_000).fill(0.05));
+    await new Promise((r) => setTimeout(r, 10));
+  };
+  it("hands each kept utterance to `record` with the config in force", async () => {
+    const kept: [string, string][] = [];
+    const f = fakes({ record: { keep: (r, cfg) => void kept.push([r.text, cfg.label]) } });
+    const s = createMicSession(f.deps);
+    s.configure({ label: "phone" });
+    await s.toggle();
+    await speak(f);
+    expect(kept).toEqual([["hello there.", "phone"]]);
+    await s.off();
+  });
+
+  it("asks `local` (with the config) for a passive utterance's transcript", async () => {
+    const asked: string[] = [];
+    const f = fakes({
+      kws: () => ({ load: async () => {}, spot: async () => ({ hit: false }) }),
+      record: { keep: () => {}, local: (cfg) => (asked.push(cfg.label), false) },
+    });
+    const s = createMicSession(f.deps);
+    s.configure({ label: "phone" });
+    await s.toggle();
+    s.wake("passive");
+    await speak(f);
+    expect(asked).toEqual(["phone"]);
+    // A sink without `local` says no.
+    const g = fakes({
+      kws: () => ({ load: async () => {}, spot: async () => ({ hit: false }) }),
+      record: { keep: () => {} },
+    });
+    const t = createMicSession(g.deps);
+    await t.toggle();
+    t.wake("passive");
+    await speak(g);
+    await s.off();
+    await t.off();
   });
 });

@@ -1,10 +1,10 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 /**
  * The Learning Partner chat (packages/debug-chat) over a long session, on the
  * local /harness page with the hot widget: does anything it holds grow?
  *
- *   node scripts/dev/debug-chat-soak.mjs            # 10 minutes
- *   SOAK_MIN=3 node scripts/dev/debug-chat-soak.mjs
+ *   bun scripts/dev/debug-chat-soak.mjs            # 10 minutes
+ *   SOAK_MIN=3 bun scripts/dev/debug-chat-soak.mjs
  *
  * iPhone-sized, muted Chromium. The harness keeps the last 200 lines
  * (`?cap=200`, as the app's trimHistory does), and an agent line arrives every
@@ -20,6 +20,7 @@
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import { chromium, devices } from "playwright";
+import { launchSilent, newSilentContext } from "../qa/silent.mjs";
 
 const MINUTES = Number(process.env.SOAK_MIN || 10);
 const port = await new Promise((resolve, reject) => {
@@ -47,7 +48,7 @@ await new Promise((resolve, reject) => {
   server.on("exit", (c) => reject(new Error(`widget server exited (${c})`)));
 });
 
-const browser = await chromium.launch({
+const browser = await launchSilent(chromium, {
   args: [
     "--mute-audio",
     "--use-fake-device-for-media-stream",
@@ -55,7 +56,10 @@ const browser = await chromium.launch({
     "--autoplay-policy=no-user-gesture-required",
   ],
 });
-const ctx = await browser.newContext({ ...devices["iPhone 13"], permissions: ["microphone"] });
+const ctx = await newSilentContext(browser, {
+  ...devices["iPhone 13"],
+  permissions: ["microphone"],
+});
 await ctx.addInitScript((src) => {
   localStorage.setItem("lk:debug-widget-src", src);
   const live = { timeouts: new Set(), intervals: new Set(), rafs: new Set() };
@@ -190,7 +194,8 @@ for (let minute = 1; minute <= MINUTES; minute++) {
     await sleep(1500);
     await click("debug-chat-pill-min"); // expand
     await sleep(800);
-    if (await click("debug-chat-tree-button")) {
+    // The state tree is in the + menu (its View group).
+    if ((await click("debug-chat-attach")) && (await click("debug-chat-attach-tree"))) {
       await sleep(1200);
       await page.keyboard.press("Escape");
     }

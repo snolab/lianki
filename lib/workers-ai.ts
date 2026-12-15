@@ -17,6 +17,7 @@
 
 import { createOpenAI } from "@ai-sdk/openai";
 import OpenAI from "openai";
+import type { SttSignals } from "@lianki/debug-chat/stt-guard";
 import { type SttHint, type SttModel, readStt, sttPrompt } from "./stt";
 
 /** Replaces gpt-4o-mini: the everyday model for short, cheap generations. */
@@ -72,6 +73,16 @@ export function workersAiProvider() {
 export const MELOTTS_LANGS = new Set(["en", "es", "fr", "zh", "ja", "ko"]);
 
 /**
+ * Deepgram Aura-2 on Workers AI: several voices (speakers), English and
+ * Spanish only. The chat's lanes use it for a voice of their own
+ * (packages/debug-chat/src/voices.ts); everything else stays on MeloTTS.
+ */
+export const AURA2_MODEL: Readonly<Record<string, string>> = {
+  en: "@cf/deepgram/aura-2-en",
+  es: "@cf/deepgram/aura-2-es",
+};
+
+/**
  * Resolve the language to synthesize in. An explicit locale from the caller
  * wins — several clients already send one, and it beats guessing — but a
  * region-tagged or unsupported value falls back to the script heuristic rather
@@ -82,6 +93,16 @@ export function resolveTtsLang(text: string, locale?: string): string {
   if (base && MELOTTS_LANGS.has(base)) return base;
   return guessTtsLang(text);
 }
+
+/**
+ * The app speaks ISO 639-1 (`ja`, `ko`), but MeloTTS on Workers AI wants its
+ * own codes and rejects the ISO ones: "Unsupported language 'ja'. Supported:
+ * ['en', 'es', 'fr', 'jp', 'kr', 'zh']" (HTTP 400, seen 2026-10-31 — every
+ * generated Japanese and Korean clip failed with "Failed to generate speech").
+ * Mapped only at the request; keys, routes and MELOTTS_LANGS stay ISO.
+ */
+const MELOTTS_CODE: Record<string, string> = { ja: "jp", ko: "kr" };
+export const melottsCode = (lang: string) => MELOTTS_CODE[lang] ?? lang;
 
 export function guessTtsLang(text: string): string {
   if (/[぀-ゟ゠-ヿ]/.test(text)) return "ja"; // hiragana / katakana
@@ -124,18 +145,25 @@ export function sniffAudioType(buf: Uint8Array): string {
 export async function workersAiSpeech(opts: {
   text: string;
   lang?: string;
+  /** An Aura-2 speaker (AURA2_MODEL's languages only): that voice instead of MeloTTS's one. */
+  speaker?: string;
   signal?: AbortSignal;
 }): Promise<{ audio: Buffer<ArrayBuffer>; contentType: string }> {
   const { apiToken } = requireConfig();
   const lang = opts.lang || guessTtsLang(opts.text);
+  const aura = opts.speaker ? AURA2_MODEL[lang] : undefined;
 
-  const res = await fetch(`${apiBase()}/run/${speechModel()}`, {
+  const res = await fetch(`${apiBase()}/run/${aura ?? speechModel()}`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${apiToken}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ prompt: opts.text, lang }),
+    body: JSON.stringify(
+      aura
+        ? { text: opts.text, speaker: opts.speaker, encoding: "mp3" }
+        : { prompt: opts.text, lang: melottsCode(lang) },
+    ),
     signal: opts.signal,
   });
 
@@ -199,7 +227,7 @@ export async function workersAiTranscribe(opts: {
   lang?: string;
   hint?: SttHint;
   signal?: AbortSignal;
-}): Promise<{ text: string; language?: string }> {
+}): Promise<{ text: string; language?: string; signals?: SttSignals }> {
   const { apiToken } = requireConfig();
   const auth = { Authorization: `Bearer ${apiToken}` };
   let url = `${apiBase()}/run/${opts.model}`;

@@ -1,19 +1,42 @@
 name: Deploy Worker
 
-# Deploys the OpenNext build of main to the `lianki` Worker
-# (https://lianki.snomiao.workers.dev), so the CF cutover target tracks what
-# Vercel serves instead of drifting. Before this existed the Worker was only
-# deployed by hand and fell weeks behind (userscript 2.24.1 vs 2.24.5, no /lab),
-# which failed the differential gate for reasons that had nothing to do with
-# the Workers runtime. See docs/cf-d1-migration.md.
+# Deploys the OpenNext build of `prod` (the release branch: one `main` → `prod`
+# PR a day, docs/shipping.md "Daily release") to the `lianki` Worker, which
+# serves lianki.com. Before this existed the Worker was only deployed by hand
+# and fell weeks behind (docs/cf-d1-migration.md).
 #
-# Runs only after CI passes on main — never deploys a red commit.
+# Runs only after CI passes on prod — never deploys a red commit — or when
+# started by hand / by another workflow, always on the prod ref. A merge into
+# prod made with the workflow token (the daily release) starts no CI, so
+# daily-release.yml starts this workflow itself; a merge made by a person (a
+# hot fix PR to prod) starts CI on prod, and this follows it.
+#
+# Held while full QA is red (docs/shipping.md, "Full QA and the deploy hold"):
+# the `hold` job reads the latest finished run of nightly-qa.yml ("Full QA",
+# on main after merges) and deploys nothing while it failed, starting a new full
+# run if none is queued. A green full run that follows a red one lifts the
+# hold: Full QA dispatches this workflow on prod with lifted_by (its run) and
+# sha (the main commit it tested), checked here before prod deploys. To deploy
+# anyway, run this workflow by hand with override_hold.
 on:
   workflow_run:
     workflows: [CI]
     types: [completed]
-    branches: [main]
+    branches: [prod]
   workflow_dispatch:
+    inputs:
+      override_hold:
+        description: Deploy even though full QA is red on main
+        type: boolean
+        default: false
+      lifted_by:
+        description: (Full QA sets this) the green Full QA run that lifts the hold
+        type: string
+        default: ""
+      sha:
+        description: (Full QA sets this) the main commit that run tested
+        type: string
+        default: ""
 
 # Queue rather than cancel: a cancelled deploy can leave the D1 migration
 # applied with the old Worker still serving.
@@ -25,8 +48,52 @@ env:
   NEXT_TELEMETRY_DISABLED: "1"
 
 jobs:
-  deploy:
+  # The full-QA hold, as a check this workflow reads (scripts/ci/full-qa.ts).
+  hold:
+    name: Full QA hold
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # read Full QA's runs; start one while held
+      contents: read
+    outputs:
+      deploy: ${{ steps.hold.outputs.deploy }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-bun # pinned, cached, retried
+      - id: hold
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OVERRIDE: ${{ inputs.override_hold }}
+          LIFTED_BY: ${{ inputs.lifted_by }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          # prod is the only branch that deploys (a dispatch can name any ref).
+          if [ "$GITHUB_REF" != "refs/heads/prod" ] && [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            echo "reason=Deploy Worker deploys prod only; started on $GITHUB_REF_NAME (gh workflow run deploy-worker.yml --ref prod)" >> "$GITHUB_OUTPUT"
+          elif [ "$OVERRIDE" = "true" ]; then
+            echo "::warning title=Full QA hold overridden::deploying by hand regardless of full QA"
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          elif [ -n "$LIFTED_BY" ]; then
+            bun scripts/ci/full-qa.ts lifted "$LIFTED_BY" "$SHA"
+          else
+            bun scripts/ci/full-qa.ts hold
+          fi
+      # Held: this run goes red on purpose, so a held deploy (or a lift that
+      # does not check out) is seen, not mistaken for one that happened.
+      - name: Held?
+        if: steps.hold.outputs.deploy != 'true'
+        env:
+          REASON: ${{ steps.hold.outputs.reason }}
+        run: |
+          echo "::error title=Deploy held::$REASON. A green full QA run deploys prod; to deploy now, run this workflow by hand on prod with override_hold."
+          exit 1
+
+  deploy:
+    needs: hold
+    if: needs.hold.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -35,14 +102,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # The commit CI just passed, not whatever main is by now.
+          # The prod commit CI just passed, not whatever prod is by now; on a
+          # dispatch (daily release, a lift, by hand) prod's tip.
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       # wrangler requires Node >= 22.
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - uses: oven-sh/setup-bun@v2
+      - uses: ./.github/actions/setup-bun # pinned, cached, retried
       - run: bun install --frozen-lockfile
+      # The Learning Partner for other sites (docs/dev-debug-widget.md, "On every
+      # site"): built here, served as /partner-embed.js, never committed.
+      - name: Partner embed build
+        run: bun scripts/build-partner-embed.ts
       # Same flags as qa:all's build. NEXT_PUBLIC_* is inlined at build time, so
       # the real Turnstile site key must be present here, not as a Worker var.
       - name: OpenNext build
@@ -50,7 +122,25 @@ jobs:
         env:
           CF_BUILD: "1"
           DB_BACKEND: d1
+          # The page's data-build: under workflow_run github.sha is the default
+          # branch's head, not the prod commit checked out above, and the runner
+          # refuses an env override of GITHUB_SHA, so the build reads this instead.
+          LIANKI_BUILD_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
           NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.NEXT_PUBLIC_TURNSTILE_SITE_KEY }}
+          # The owner's own hosts (repo variables, never in the tree): live-view origins,
+          # local TTS/clone-TTS bases and his local STT. Empty = the code's defaults.
+          NEXT_PUBLIC_LIANKI_LIVE_VIEW_ORIGINS: ${{ vars.NEXT_PUBLIC_LIANKI_LIVE_VIEW_ORIGINS }}
+          NEXT_PUBLIC_LIANKI_LOCAL_TTS_BASE: ${{ vars.NEXT_PUBLIC_LIANKI_LOCAL_TTS_BASE }}
+          NEXT_PUBLIC_LIANKI_CLONE_TTS_BASE: ${{ vars.NEXT_PUBLIC_LIANKI_CLONE_TTS_BASE }}
+          NEXT_PUBLIC_LIANKI_OWNER_LOCAL_STT: ${{ vars.NEXT_PUBLIC_LIANKI_OWNER_LOCAL_STT }}
+      # Smart refresh (docs/shipping.md): per-route hashes of the client chunks,
+      # served as /_lk/route-fp.json and handed to lianki-push on the first
+      # request, so only pages whose code changed offer "New version · Refresh".
+      # A `Force-Refresh: yes` trailer on the commit makes every page offer it.
+      - name: Route fingerprints
+        run: bun scripts/build/route-fingerprints.ts --out .open-next/assets/_lk/route-fp.json
+        env:
+          LIANKI_BUILD_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
       # The exact files the Worker will serve as static assets: no secrets, env
       # files, keys or server source maps (docs/security-measures.md).
       - name: Static asset hygiene
@@ -59,16 +149,28 @@ jobs:
       # never leaves the schema a migration behind the code.
       - name: D1 migrations
         run: bunx wrangler d1 migrations apply lianki --remote
-      # The monitor and the push service first: the main Worker names them
-      # (tail consumer; service binding). lianki-push owns the zone route
-      # lianki.com/api/version/*, so the token needs Zone · Workers Routes ·
-      # Edit on lianki.com (granted 2026-10-29; docs/monitoring.md).
+      # worker.ts must keep every export of the OpenNext build (its Durable
+      # Object classes, the default handler) and add only DebugSessions.
+      - name: Worker exports unchanged
+        run: bun scripts/ci/check-worker-exports.ts
+      # Order: the monitor, then the main Worker, then lianki-push (docs/shipping.md,
+      # "Deploy order"). The monitor first: the main Worker names it as its tail
+      # consumer. The main Worker before lianki-push: lianki-push binds a named
+      # entrypoint of it (SESSIONS → lianki#DebugSessions), and a binding to an
+      # entrypoint the callee does not export yet can be refused at deploy;
+      # Cloudflare's advice is callee first. The other way round needs nothing
+      # new: the main Worker's PUSH binding is to lianki-push's default fetch,
+      # which already exists, and a route lianki-push gains later (e.g.
+      # /internal/signed-out) is only called with a fallback (the outbox).
+      # lianki-push owns the zone route lianki.com/api/version/*, so the token
+      # needs Zone · Workers Routes · Edit on lianki.com (granted 2026-10-29;
+      # docs/monitoring.md).
       - name: Deploy the monitor
         run: bunx wrangler deploy -c workers/monitor/wrangler.jsonc
-      - name: Deploy the push service
-        run: bunx wrangler deploy -c workers/push/wrangler.jsonc
       - name: Deploy
         run: bunx wrangler deploy
+      - name: Deploy the push service
+        run: bunx wrangler deploy -c workers/push/wrangler.jsonc
       # lianki-voice owns the zone route lianki.com/api/words/tts* (word clips
       # at the edge, workers/voice) and passes the rest to the main Worker.
       # After the main Deploy and never blocking it: without lianki-voice the
@@ -78,6 +180,17 @@ jobs:
         id: voice
         continue-on-error: true
         run: bunx wrangler deploy -c workers/voice/wrangler.jsonc
+      # lianki-mcp owns the zone route lianki.com/mcp* (the remote MCP server,
+      # workers/mcp) and calls the main Worker and lianki-push over service
+      # bindings, so it goes after both. Non-blocking like the voice service:
+      # a failure leaves the previous lianki-mcp serving and only warns.
+      - name: Deploy the MCP service
+        id: mcp
+        continue-on-error: true
+        run: bunx wrangler deploy -c workers/mcp/wrangler.jsonc
+      - name: MCP service deployed?
+        if: steps.mcp.outcome == 'failure'
+        run: echo "::warning title=lianki-mcp not deployed::The app deployed, but lianki-mcp did not (see 'Deploy the MCP service'); lianki.com/mcp still runs its previous version."
       # Differential check against lianki.com. Advisory until cutover: Vercel
       # deploys the same commit on its own schedule, so the asset comparison can
       # race it.

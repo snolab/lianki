@@ -1,8 +1,8 @@
+import { PROGRESS_SCALE_DAYS, wordScore } from "@/lib/words/progress";
 import type { Card } from "ts-fsrs";
 import type { D1Like, D1StmtLike } from "@/lib/d1/types";
 import {
   reviewTime,
-  newRemaining,
   normalizeParams,
   parseCard,
   reviewWord,
@@ -29,6 +29,12 @@ export type WordList = {
   learning: number;
   /** Next interval of a year or more. */
   mastered: number;
+  /**
+   * The words' progress scores summed (lib/words/progress.ts): each studied
+   * word 0..1 by its stability against a year (or the list's shorter cap).
+   * Divided by the list's word count, it is the picker's percentage.
+   */
+  progress: number;
   /** Words an imported list holds (word_list_entries); 0 for a catalog list. */
   size: number;
   createdAt: string;
@@ -100,6 +106,7 @@ const toList = (r: ListRow): WordList => ({
   due: r.due ?? 0,
   learning: r.learning ?? 0,
   mastered: r.mastered ?? 0,
+  progress: 0,
   size: r.size ?? 0,
   createdAt: r.created_at,
 });
@@ -140,7 +147,7 @@ export class WordsD1Repo {
     const { results } = await this.db
       .prepare(
         `SELECT l.*, s.cards, s.due, s.learning, s.mastered,
-           CASE WHEN l.source LIKE 'anki:%' THEN (SELECT COUNT(*) FROM word_list_entries e
+           CASE WHEN l.source LIKE 'anki:%' OR l.source LIKE 'book:%' THEN (SELECT COUNT(*) FROM word_list_entries e
              WHERE e.email = l.email AND e.list_id = l.id) ELSE 0 END AS size
          FROM word_lists l
          LEFT JOIN (
@@ -164,7 +171,28 @@ export class WordsD1Repo {
           : [now.toISOString(), this.email, this.email]),
       )
       .all<ListRow>();
-    return results.map(toList);
+    const lists = results.map(toList);
+    // Progress needs a logarithm per card: summed here, not in SQL (D1 may
+    // lack SQLite's math functions). One narrow row per card.
+    const { results: cards } = await this.db
+      .prepare(
+        `SELECT c.list_id AS list_id,
+           json_extract(c.card, '$.stability') AS s,
+           json_extract(c.card, '$.scheduled_days') AS d,
+           MIN(${PROGRESS_SCALE_DAYS}, COALESCE(json_extract(wl.params, '$.maxIntervalDays'), ${PROGRESS_SCALE_DAYS})) AS cap
+         FROM word_cards c JOIN word_lists wl ON wl.email = c.email AND wl.id = c.list_id
+         WHERE c.email = ?${id ? " AND c.list_id = ?" : ""}`,
+      )
+      .bind(...(id ? [this.email, id] : [this.email]))
+      .all<{ list_id: string; s: number | null; d: number | null; cap: number }>();
+    const sums = new Map<string, number>();
+    for (const c of cards)
+      sums.set(
+        c.list_id,
+        (sums.get(c.list_id) ?? 0) + wordScore({ stability: c.s, interval: c.d }, c.cap),
+      );
+    for (const l of lists) l.progress = sums.get(l.id) ?? 0;
+    return lists;
   }
 
   async lists(now = new Date()): Promise<WordList[]> {
@@ -235,6 +263,82 @@ export class WordsD1Repo {
     return p;
   }
 
+  /** Give a list (or group) a new name; the caller trims and bounds it. */
+  async renameList(id: string, name: string): Promise<void> {
+    await this.db
+      .prepare("UPDATE word_lists SET name = ?, updated_at = ? WHERE email = ? AND id = ?")
+      .bind(name, new Date().toISOString(), this.email, id)
+      .run();
+  }
+
+  private async deleteListChildren(
+    id: string,
+    claim?: { jobId: string; updatedAt: string },
+  ): Promise<void> {
+    const guard = claim
+      ? " AND EXISTS (SELECT 1 FROM import_jobs WHERE id = ? AND email = ? AND status = 'writing' AND updated_at = ?)"
+      : "";
+    const extra = claim ? [claim.jobId, this.email, claim.updatedAt] : [];
+    for (const table of ["word_reviews", "word_cards", "word_list_entries"]) {
+      await this.db
+        .prepare(`DELETE FROM ${table} WHERE email = ? AND list_id = ?${guard}`)
+        .bind(this.email, id, ...extra)
+        .run();
+    }
+  }
+
+  /** Insert a reserved list id only while an import_jobs writing claim stays active. */
+  async createClaimedList(
+    input: { id: string; name: string; lang: string; source: string; params?: unknown },
+    claim: { jobId: string; updatedAt: string },
+  ): Promise<boolean> {
+    const at = new Date().toISOString();
+    const res = (await this.db
+      .prepare(
+        `INSERT INTO word_lists (email, id, name, lang, source, cursor, params, created_at, updated_at, position)
+         SELECT ?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, ?7,
+           (SELECT COALESCE(MAX(position), -1) + 1 FROM word_lists WHERE email = ?1)
+         WHERE EXISTS (
+           SELECT 1 FROM import_jobs
+           WHERE id = ?8 AND email = ?1 AND status = 'writing' AND updated_at = ?9
+         )`,
+      )
+      .bind(
+        this.email,
+        input.id,
+        input.name,
+        input.lang,
+        input.source,
+        JSON.stringify(normalizeParams(input.params)),
+        at,
+        claim.jobId,
+        claim.updatedAt,
+      )
+      .run()) as { meta?: { changes?: number } };
+    return (res?.meta?.changes ?? 0) > 0;
+  }
+
+  /** Remove a newly created list only while the caller still owns the writing claim. */
+  async deleteClaimedList(
+    id: string,
+    claim: { jobId: string; updatedAt: string },
+  ): Promise<boolean> {
+    const res = (await this.db
+      .prepare(
+        `DELETE FROM word_lists
+         WHERE email = ?1 AND id = ?2
+           AND EXISTS (
+             SELECT 1 FROM import_jobs
+             WHERE id = ?3 AND email = ?1 AND status = 'writing' AND updated_at = ?4
+           )`,
+      )
+      .bind(this.email, id, claim.jobId, claim.updatedAt)
+      .run()) as { meta?: { changes?: number } };
+    if ((res?.meta?.changes ?? 0) === 0) return false;
+    await this.deleteListChildren(id, claim);
+    return true;
+  }
+
   async deleteList(id: string): Promise<void> {
     // A deleted group's children move up to its own parent.
     await this.db
@@ -245,12 +349,7 @@ export class WordsD1Repo {
       )
       .bind(this.email, id, this.email, id)
       .run();
-    for (const table of ["word_reviews", "word_cards", "word_list_entries"]) {
-      await this.db
-        .prepare(`DELETE FROM ${table} WHERE email = ? AND list_id = ?`)
-        .bind(this.email, id)
-        .run();
-    }
+    await this.deleteListChildren(id);
     await this.db
       .prepare("DELETE FROM word_lists WHERE email = ? AND id = ?")
       .bind(this.email, id)
@@ -258,31 +357,27 @@ export class WordsD1Repo {
   }
 
   /**
-   * Due words for several lists in one query, most overdue first, and each
-   * list's remaining new-word allowance. `more` is true when the limit was
-   * reached, i.e. more due words are waiting.
+   * Due words for several lists in one query, most overdue first. `more` is
+   * true when the limit was reached, i.e. more due words are waiting. No
+   * new-word allowance: there is no daily cap. `_day` is kept for callers.
    */
   async sessionMany(
     ids: string[],
-    day: string,
+    _day: string,
     now = new Date(),
     limit = 400,
   ): Promise<{
-    lists: Record<string, { due: WordCard[]; newRemaining: number }>;
+    lists: Record<string, { due: WordCard[] }>;
     more: boolean;
   }> {
-    const out: Record<string, { due: WordCard[]; newRemaining: number }> = {};
+    const out: Record<string, { due: WordCard[] }> = {};
     if (!ids.length) return { lists: out, more: false };
     const marks = ids.map(() => "?").join(",");
     const { results: rows } = await this.db
       .prepare(`SELECT * FROM word_lists WHERE email = ? AND id IN (${marks})`)
       .bind(this.email, ...ids)
       .all<ListRow>();
-    for (const r of rows)
-      out[r.id] = {
-        due: [],
-        newRemaining: newRemaining(r, normalizeParams(safeJson(r.params)), day),
-      };
+    for (const r of rows) out[r.id] = { due: [] };
     const { results } = await this.db
       .prepare(
         `SELECT list_id, term, reading, back, card, card_due, reps FROM word_cards
@@ -293,6 +388,25 @@ export class WordsD1Repo {
       .all<CardRow & { list_id: string }>();
     for (const r of results) out[r.list_id]?.due.push(toCard(r));
     return { lists: out, more: results.length >= limit };
+  }
+
+  /**
+   * Today's goal (lib/today/goal.ts): per list, the cards reviewed since
+   * `since` that are not due again by `now` (a card still in its learning
+   * steps is counted as left, not done).
+   */
+  async doneSince(since: string, now = new Date()): Promise<Record<string, number>> {
+    const { results } = await this.db
+      .prepare(
+        `SELECT r.list_id AS list_id, COUNT(DISTINCT r.term) AS n
+         FROM word_reviews r
+         JOIN word_cards c ON c.email = r.email AND c.list_id = r.list_id AND c.term = r.term
+         WHERE r.email = ? AND r.reviewed_at >= ? AND c.card_due > ?
+         GROUP BY r.list_id`,
+      )
+      .bind(this.email, since, now.toISOString())
+      .all<{ list_id: string; n: number }>();
+    return Object.fromEntries(results.map((r) => [r.list_id, r.n]));
   }
 
   /** Words due by `now`, most overdue first. */
@@ -413,7 +527,7 @@ export class WordsD1Repo {
      * the highest index reviewed would skip the ones left behind.
      */
     nextCursor?: number | null,
-  ): Promise<{ cards: WordCard[]; newRemaining: number } | null> {
+  ): Promise<{ cards: WordCard[] } | null> {
     const list = await this.db
       .prepare("SELECT * FROM word_lists WHERE email = ? AND id = ?")
       .bind(this.email, listId)
@@ -559,8 +673,7 @@ export class WordsD1Repo {
       reps: s.reps,
       card: JSON.stringify(s.card),
     }));
-    const used = (list.new_day === day ? list.new_today : 0) + introduced;
-    return { cards, newRemaining: newRemaining({ new_day: day, new_today: used }, params, day) };
+    return { cards };
   }
 
   /** Store swipe telemetry (db/migrations/0010_swipe_log.sql). At most 200 per call. */

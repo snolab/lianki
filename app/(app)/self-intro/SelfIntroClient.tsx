@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useIntlayer } from "next-intlayer";
+import ImportStep from "./ImportStep";
 
 type Language = {
   code: string;
@@ -68,10 +69,20 @@ const QUESTIONS: Question[] = [
   },
 ];
 
-export default function SelfIntroClient() {
+export default function SelfIntroClient({
+  importOn = false,
+  filesOn = false,
+}: {
+  importOn?: boolean;
+  /** Files can be added (the user's file store, `import.any`). */
+  filesOn?: boolean;
+}) {
   const { selectLanguage, interview, review, errors, success } = useIntlayer("self-intro-page");
 
-  const [step, setStep] = useState<"select-language" | "interview" | "review">("select-language");
+  // The flow starts by importing material about the user (behind `self-intro.import`).
+  const [step, setStep] = useState<"import" | "select-language" | "interview" | "review">(
+    importOn ? "import" : "select-language",
+  );
   const [selectedLanguage, setSelectedLanguage] = useState<Language | null>(null);
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   const [answers, setAnswers] = useState<Record<string, string>>({});
@@ -190,6 +201,20 @@ export default function SelfIntroClient() {
     }
   };
 
+  if (step === "import") {
+    return (
+      <ImportStep
+        filesOn={filesOn}
+        onSkip={() => setStep("select-language")}
+        onDone={(fields) => {
+          // The confirmed fields become the interview's answers, still editable there.
+          setAnswers(Object.fromEntries(Object.entries(fields).filter(([, v]) => v.trim())));
+          setStep("select-language");
+        }}
+      />
+    );
+  }
+
   if (step === "select-language") {
     return (
       <div className="min-h-screen p-8">
@@ -220,7 +245,7 @@ export default function SelfIntroClient() {
           <div className="mb-8">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-2xl font-bold">
-                {interview.learning
+                {interview.learning.value
                   .replace("{lang}", selectedLanguage!.nativeName)
                   .replace("{name}", selectedLanguage!.name)}
               </h2>
@@ -238,7 +263,7 @@ export default function SelfIntroClient() {
               />
             </div>
             <p className="text-sm text-gray-600 mt-2">
-              {interview.questionProgress
+              {interview.questionProgress.value
                 .replace("{current}", (currentQuestionIndex + 1).toString())
                 .replace("{total}", QUESTIONS.length.toString())}
             </p>
@@ -267,7 +292,7 @@ export default function SelfIntroClient() {
             </details>
 
             {generatedSentences[currentQuestion.id] && (
-              <div className="mb-4 p-4 bg-green-50 dark:bg-green-900 rounded-lg">
+              <div className="mb-4 p-4 bg-gold-50 dark:bg-gold-950 rounded-lg">
                 <div className="flex items-center justify-between mb-2">
                   <p className="font-semibold">{interview.generated}</p>
                   {!isEditing[currentQuestion.id] && (
@@ -471,7 +496,7 @@ export default function SelfIntroClient() {
                     )}
                   </div>
                   <p className="text-gray-600 dark:text-gray-400 mb-4">
-                    {review.yourAnswer.replace("{answer}", answers[q.id])}
+                    {review.yourAnswer.value.replace("{answer}", answers[q.id])}
                   </p>
 
                   {isEditing[q.id] ? (

@@ -19,13 +19,21 @@
  * prefetch" and a left border by node), one addresses another ("from →
  * to"), and the owner's line to a node shows "→ /words › prefetch". Typing
  * "@/" offers the listed nodes; `?target=/words/prefetch` starts with that chip.
+ * `?eta`: the ETA bar on (eta.ts), the tree a feed of timed tasks set with
+ * `__etaSet([{id, title, start, at, done?, doneAt?, sent?, pct?, queued?, created?, queuedMs?}])`; `__etaDue`
+ * records each {type:"eta"} the page's timer would send.
+ * `?full` passes the full-screen flag (partner.fullscreen on), with the app's Back handling.
  */
+import { type Ask, askText } from "@lianki/debug-chat/ask";
 import { createRoot } from "react-dom/client";
 import { useEffect, useState } from "react";
 import type { ChatMessage } from "@/lib/dev-eval";
+import type { TreeEta, TreeNode } from "@lianki/debug-chat/state-tree";
+import { openBackToClose } from "@/lib/back-to-close";
 import { DebugChatHost } from "@lianki/debug-chat/DebugChatHost";
 import { DebugPairModal } from "@lianki/debug-chat/DebugPairModal";
 import { voice } from "@lianki/debug-chat/voice";
+import { clipPosted, onClipsState, setClipsSender } from "@lianki/debug-chat/clips-store";
 
 {
   // Before the first render: the chat reads it once, when it mounts.
@@ -45,6 +53,7 @@ voice().setLog((ev) => {
 import { STATE_TREE_MD } from "@/lib/state-tree.generated";
 import { LiagentMark } from "@lianki/debug-chat/LiagentMark";
 import { setTarget } from "@lianki/debug-chat/DebugChat";
+import { setAddItems } from "@lianki/debug-chat/attach";
 
 /** A made-up profile picture: no network, so the harness works offline. */
 const PIC = `data:image/svg+xml,${encodeURIComponent(
@@ -113,6 +122,45 @@ const NODES: ChatMessage[] = [
 ];
 const HARNESS_NODES = ["/words", "/words/prefetch", "/words/audio", "/home/sites"];
 
+/** `?eta`: a live tree feed whose nodes carry estimates, set by `__etaSet`. */
+type HarnessEta = TreeEta & { title: string };
+const etaFeed = (() => {
+  let tasks: HarnessEta[] = [];
+  const subs = new Set<(v: TreeNode) => void>();
+  const root = (): TreeNode => ({
+    title: "",
+    links: [],
+    children: [
+      {
+        title: "/words",
+        links: [],
+        children: tasks.map((t) => ({
+          title: t.title,
+          status: t.done ? ("done" as const) : t.queued ? ("blocked" as const) : ("doing" as const),
+          done: !!t.done,
+          live: true,
+          // Everything the feed carries: pct and the queue fields too (the Gantt QA).
+          eta: { ...t, title: undefined } as TreeEta,
+          links: [],
+          children: [],
+        })),
+      },
+    ],
+  });
+  (globalThis as { __etaSet?: (t: HarnessEta[]) => void }).__etaSet = (t) => {
+    tasks = t;
+    for (const s of subs) s(root());
+  };
+  return {
+    subscribe(onUpdate: (v: TreeNode, meta?: { live?: boolean }) => void) {
+      const s = (v: TreeNode) => onUpdate(v, { live: true });
+      subs.add(s);
+      s(root());
+      return () => void subs.delete(s);
+    },
+  };
+})();
+
 function Harness() {
   /** `__remount()`: the chat unmounts and mounts again, as a hot swap does. */
   const [gen, setGen] = useState(0);
@@ -158,6 +206,48 @@ function Harness() {
         at,
       }),
     );
+  // Any line, e.g. an owner voice line with the Mac's speaker tag: `__line({ text, from, speaker })`.
+  (globalThis as { __line?: (m: Partial<ChatMessage>) => void }).__line = (m) =>
+    setMessages((l) =>
+      add(l, {
+        id: crypto.randomUUID(),
+        from: "owner",
+        label: "/harness",
+        text: "",
+        at: Date.now(),
+        ...m,
+      }),
+    );
+  // An ask card from the agent (ask.ts): `__ask({ askId, questions })`.
+  (globalThis as { __ask?: (ask: Ask) => void }).__ask = (ask) =>
+    setMessages((l) =>
+      add(l, {
+        id: `ask-${ask.askId}`,
+        from: "agent",
+        label: "agent",
+        text: askText(ask),
+        at: Date.now(),
+        ask,
+      }),
+    );
+  // The hub's `answered` from another device: the stamp on the line, no tap here.
+  (globalThis as { __answerAsk?: (askId: string) => void }).__answerAsk = (askId) =>
+    setMessages((l) =>
+      l.map((m) =>
+        m.ask?.askId === askId
+          ? {
+              ...m,
+              answer: {
+                choices: { [m.ask.questions[0]!.id]: [m.ask.questions[0]!.options[0]!.id] },
+                source: "tap" as const,
+                thread: "owner",
+                label: "/other device",
+                at: Date.now(),
+              },
+            }
+          : m,
+      ),
+    );
   (globalThis as { __polish?: (text: string) => void }).__polish = (text) =>
     setMessages((l) => {
       const i = l.findLastIndex((m) => m.from === "owner" && !m.thread);
@@ -178,8 +268,36 @@ function Harness() {
     { id: "p2", label: "/words pwa Mozilla/5.0 (iPhone)", at: 0 },
     { id: "p3", label: "/home Mozilla/5.0 (Macintosh)", at: 0 },
   ];
+  // The + menu's Add group, as the bottom island registers it in the app.
+  useEffect(() => {
+    setAddItems([
+      {
+        id: "create:link",
+        title: "Add a link as a card",
+        icon: "link",
+        onPick: () => record("__picked", "create:link"),
+      },
+      {
+        id: "create:deck",
+        title: "Words from an Anki deck",
+        icon: "textAa",
+        onPick: () => record("__picked", "create:deck"),
+      },
+    ]);
+    return () => setAddItems([]);
+  }, []);
   return (
     <>
+      {/* Page text to select for the + menu's "Page selection", and a field that must never be read. */}
+      <main className="p-4 text-base">
+        <p data-testid="harness-text">Le chat noir dort sur le canapé depuis ce matin.</p>
+        <input
+          data-testid="harness-password"
+          type="password"
+          defaultValue="hunter2"
+          className="border"
+        />
+      </main>
       {pending && (
         <DebugPairModal
           pending={{
@@ -201,6 +319,8 @@ function Harness() {
         hot
         agentAvatar={<LiagentMark size={14} />}
         viewer={{ id: "v1", name: "Harness Owner", avatars: q.has("nopic") ? [] : [PIC] }}
+        fullScreen={q.has("full")}
+        backToClose={(onBack) => openBackToClose(window, onBack)}
         live
         listeners={q.has("offline") ? 0 : 1}
         messages={messages}
@@ -213,7 +333,15 @@ function Harness() {
         selfPage="p1"
         // The tree: docs/state-tree.md (`?statictree`: a small static outline;
         // `?notree`: none, for the lk:tree-src fallback).
-        treeSource={q.has("notree") || q.has("statictree") ? undefined : () => STATE_TREE_MD}
+        treeSource={
+          q.has("eta")
+            ? etaFeed
+            : q.has("notree") || q.has("statictree")
+              ? undefined
+              : () => STATE_TREE_MD
+        }
+        etaBar={q.has("eta")}
+        onEtaDue={(id) => record("__etaDue", id)}
         treeRepo="snolab/lianki"
         renderTree={q.has("statictree") ? () => <HarnessTree /> : undefined}
         // Minimized: a single title, a group (collapsed; tap to list it), a next
@@ -233,8 +361,33 @@ function Harness() {
           (w.__ended ??= []).push(x.pair);
         }}
         nodes={HARNESS_NODES}
+        // As the hub would: record the tap, then stamp the answer onto the ask's line.
+        onAnswer={(askId, choices) => {
+          record("__answers", { askId, choices });
+          setTimeout(
+            () =>
+              setMessages((l) =>
+                l.map((m) =>
+                  m.ask?.askId === askId
+                    ? {
+                        ...m,
+                        answer: {
+                          choices,
+                          source: "tap",
+                          thread: "owner",
+                          label: "/harness",
+                          at: Date.now(),
+                        },
+                      }
+                    : m,
+                ),
+              ),
+            50,
+          );
+          return !q.has("noanswer");
+        }}
         onSend={(text, to, opts) => {
-          record("__sent", { text, source: opts?.source ?? null });
+          record("__sent", { text, source: opts?.source ?? null, context: opts?.context ?? null });
           setMessages((l) =>
             add(l, {
               id: crypto.randomUUID(),
@@ -244,6 +397,7 @@ function Harness() {
               at: Date.now(),
               ...(to ? { to } : {}),
               ...(opts?.source ? { source: opts.source } : {}),
+              ...(opts?.context ? { context: opts.context } : {}),
             }),
           );
           return true;
@@ -315,6 +469,47 @@ function HarnessTree() {
       ))}
     </ul>
   );
+}
+
+/**
+ * `?clips=on|failing|remind|continue`: the recording badge with a made-up
+ * hub (clips-store.ts): on with 3 clips saved; a failed save; 4 min left of
+ * an auto-stop; another window's session offered. Stop and Continue answer
+ * as the hub would (with a sink set up, so the menu offers "Record voice clips").
+ */
+{
+  const q = new URLSearchParams(location.search);
+  const mode = q.get("clips");
+  if (mode) {
+    const sid = "harnessSESSIONsid0001";
+    const device = "harnessDEVICEid000001";
+    const sink = "https://example.ts.net/lianki-widget";
+    const on = (extra: Record<string, unknown> = {}) =>
+      onClipsState({ type: "clips", sid, device, on: true, since: Date.now(), sink, ...extra });
+    setClipsSender((m) => {
+      if (m.type === "clips-off")
+        onClipsState({ type: "clips", sid, device, on: false, canStart: true });
+      else if (m.type === "clips-on" || m.type === "clips-adopt")
+        on(m.type === "clips-on" && m.minutes ? { left: m.minutes * 60_000 } : {});
+      return true;
+    });
+    if (mode === "continue")
+      onClipsState({
+        type: "clips",
+        sid,
+        device,
+        on: false,
+        canStart: true,
+        resumable: [
+          { sid: "otherWINDOWsession01", label: "/words pwa Android", since: Date.now() },
+        ],
+      });
+    else {
+      on(mode === "remind" ? { left: 4 * 60_000 } : {});
+      if (mode !== "remind") for (let i = 0; i < 3; i++) clipPosted({ ok: true }, sink);
+      if (mode === "failing") clipPosted({ ok: false, status: 502, error: "sink 502" }, sink);
+    }
+  }
 }
 
 createRoot(document.getElementById("root") as HTMLElement).render(<Harness />);

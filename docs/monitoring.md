@@ -40,7 +40,9 @@ alerted on, again as the main Worker's request.
 (`/api/version/ws`, hibernation API — idle sockets cost nothing). The first
 request a new isolate of the main Worker serves announces its build id over
 the `PUSH` service binding (`lib/announce-build.ts`); a new id is stored and
-pushed to every page, which then shows "New version · Refresh". No CI step,
+pushed to every page, which then shows "New version · Refresh" (the owner's
+debug devices reload by themselves once the page holds no unsaved work:
+[ui-state.md](ui-state.md), "Unsaved work"). No CI step,
 no secret, no timer. Pages connect only while visible and focused, and get
 the current build on connect. `/api/version/stream` answers pages from the
 old SSE design once with "new version" and asks them not to reconnect.
@@ -91,17 +93,57 @@ the **pairing modal** (`packages/debug-chat/src/DebugPairModal.tsx`). The modal 
 at least half the screen on every open page of its audience, so on both
 devices, and answering on one closes it everywhere. It shows the
 requester's label, the 4-hex code the sender prints too, one sentence of what
-Allow grants ("<label> wants to run code on your debug pages for 8 hours" /
-"… wants to chat with you for 30 days"), for an eval request the audience's
+Allow grants ("<label> wants to run code on your pages for 8 hours" — the
+length and, with "all", "on all your pages, on every device", come from the
+hub with the request, so the sentence is always what Allow will grant; 16
+locales, UiStrings `pairEval`…`grantDays` / "… wants to chat with you for 30
+days"), for an eval request the audience's
 open pages with a checkbox each (path, device hint; only this page ticked at
 first), and large
 buttons: **Authorize this page** (or "Authorize N pages" / "Authorize all
 pages", following the ticks), **Authorize all pages**, and **Deny**. There is
 no scope choice on the page: Allow grants what was asked for. An eval request
-gets the 8-hour **eval grant** (`EVAL_GRANT_MS`; eval and chat); a chat
-request gets the 30-day chat grant. Both are resumable (Scopes, below), so
+gets the **eval grant** (eval and chat); a chat request gets the 30-day chat
+grant.
+
+**The eval grant's length and pages are live config** (docs/config-store.md):
+`debug.evalGrantHours` (default 8 in code, 1–720; 720 = 30 days) and
+`debug.evalGrantPages` (`chosen`, the default: the pages ticked; `all`: every
+page of the owner, on every device, also pages opened later — never a
+friend's, whose previews keep their hour on their own pages). lianki-push has
+no D1: at each eval knock it asks the main Worker over
+`DebugSessions.config(key)` (`lib/eval-grant-config.ts`; anything unreadable
+gives the defaults; an older main Worker with no `config` is not waited on)
+and keeps both with the pairing, so the modal says them and Allow grants
+exactly them. A grant keeps its length (`ms`), and a renewal extends by it.
+A change reaches only new pairings: a grant already given keeps its `until`
+and pages. End (or Deny) still deletes the grant at once, and every eval is
+still logged. Both are resumable (Scopes, below), so
 the owner is asked once per sender, not once per command or per reconnect.
 (A page from before still sends `scope:"chat"`, and that still counts.)
+
+**After a reload (rejoin).** A page id lives in sessionStorage, so it
+survives a reload but not an app restart: an installed app the system killed
+and opened again (Android does this to a PWA in the background) comes back
+as a new page, and a page-scoped grant did not cover it — the sender resumed
+its grant fine, but every eval reached 0 pages (`[]`), and no prompt showed,
+since the grant was still valid. Now a page-scoped grant also notes each
+granted page's device (`devices`, the page's `dev=` id, recorded whenever the
+grant is written), and an owner page that connects on that device under a
+new id, while the granted page of that device is gone, takes its place
+(`debug.rejoin`): the sender reaches it at once, no prompt. Never another
+device, never while the granted page is still open, never a friend's or a
+chat-only page. Grants made before this have no `devices`: "Add this page"
+in the pill's menu, or an `all` grant, covers them.
+
+The page's own side: remote eval runs where debug mode is on and either the
+server rendered the page for a `dev` holder or the hub put this socket in the
+owner's thread (`lib/debug-rejoin.ts` `mayRunEval`). Both answers come from
+the permission snapshot, which fails closed for one request when it cannot
+be read; one such "no" used to stick for the page's whole life (evals
+dropped silently). A friend verdict on a page the server rendered for a
+`dev` holder (or on a device that was the owner's last time,
+`lk:debug-was-owner`) reconnects after 2 s, 8 s and 30 s, then is accepted.
 
 **Which pages.** A chat grant always covers every page of the owner: a
 phone's page drops its socket after 30 s in the background and comes back,
@@ -124,7 +166,7 @@ closes that socket with 4409. Only the socket: the stored grant (and its
 page ids) stays, so the sender reconnects with its token — silently — once
 a page is back. No timer: the hub notes when the pages went and checks on
 the next event of any kind, the way it checks expiry; a granted page coming
-back resets the clock. **Deny** or **End** deletes the grant; the 8 hours
+back resets the clock. **Deny** or **End** deletes the grant; its length
 running out ends it. One pairing may wait at a time (2 minutes at most), so
 prompts cannot be spammed; with no debug page open the sender is turned
 away at once.
@@ -175,6 +217,74 @@ the token on the next command; End or Deny stops it. Without a running
 `serve`, each command resumes the saved grant. The session's local port and
 a random token are kept in `~/.config/lianki/eval-session.json` (mode 600)
 while `serve` runs.
+
+#### Renewal
+
+The owner's eval grant renews itself, so the Allow prompt does not come back
+every 8 hours (owner's decision, 2026-11-01). The rules, in the hub
+(`workers/push/src/debug.ts`, "Renewal"; tests in `unit/debug-hub-renew.test.ts`):
+
+- **Bound at the tap.** The Allow stores, with the grant, the answering
+  page's device id (the `dev=` it connects with) and its sign-in session —
+  as a tag, `sessionTag(session id)`, a SHA-256, never the id or the cookie
+  token. `/api/debug/identity` answers `session` and `sessionUntil`;
+  lianki-push passes them to the hub as `x-debug-session(-until)`, set by
+  itself only (a page's or a sender's own are removed).
+- **When.** With at most 2 hours left (`EVAL_RENEW_BEFORE_MS`), the grant
+  is extended to 8 hours from now on the next event: a message from a socket
+  holding it, a resume with its token, that device's page connecting, or the
+  one Durable Object alarm set for `until − 2 h` (a grant not yet due always
+  sets it strictly later than now). No polling.
+- **Only on that device and session.** At that moment an owner page with
+  the same device id and the same, unexpired session must be connected.
+  Another device, a new session (signed out and in again), or a friend's
+  page (the hub keeps no session or device for one) renews nothing.
+- **The auth db has the last word.** Right before renewing, the hub asks the
+  main Worker — `SESSIONS.live(user, session)`, the `DebugSessions` RPC
+  entrypoint that `worker.ts` adds to the OpenNext build, a D1 lookup of the
+  owner's unexpired sessions by tag (`lib/debug-session.ts`). It is not an
+  HTTP route: an RPC entrypoint has no URL, only lianki-push's service
+  binding reaches it, so no shared secret is needed. Inputs are bounded
+  before any DB work; it allows 60 checks a minute per isolate ("busy"
+  after), and the hub asks at most once per grant per 30 s. Only `"live"`
+  renews. An error, `"busy"`, an odd answer or no binding renews nothing
+  (fail closed) and keeps the chain for a later try; `"gone"` drops the
+  chain and the session from the pages, as a sign-out notice would. So a
+  lost sign-out notice cannot keep a grant renewing.
+- **No stale write.** The answer may take a while. After it, the hub
+  re-reads the grant and writes the renewal only if it is still there, with
+  the same `until`, the same chain (start, count, device, session, user) and
+  an approving page still connected with that session — all inside
+  `blockConcurrencyWhile`, so an End or sign-out that landed meanwhile wins
+  and a revoked token stays dead (`debug.renew-skip` is logged).
+- **Cap.** Never past 30 days from the tap (`EVAL_CHAIN_MS`); then the grant
+  lapses and the next pairing asks again.
+- **Stops at once.** End (live or on the sleeping `idle` entry) deletes the
+  grant. Sign-out deletes the session, and better-auth's
+  `session.delete.after` hook (`auth-impl.ts` → `lib/push-signed-out.ts`)
+  posts its tag to lianki-push's `/internal/signed-out` over the PUSH
+  binding: every grant bound to it stops renewing and ends at its current
+  `until`, and every owner page attachment carrying that session loses it
+  (a stale tab can no longer vouch for a renewal). The notice is durable: one
+  that is not acknowledged (2xx) is written to the D1 outbox
+  `debug_signout_outbox` (migration 0023) before sign-out returns, retried
+  after the response (1 s, 4 s, 15 s), then when the owner's debug page
+  connects (`/api/debug/identity`, signed in as the owner; after the
+  response, at most one flush a minute per isolate, 20 rows), each row on an
+  exponential backoff (1 min doubling, at most 1 h), until acknowledged or
+  no chain could still use it (30 days).
+- **Never for anyone else.** Chat grants, friends' previews, and grants
+  approved on a page with no session (the dev bridge) are never renewed.
+- **The sender.** Each socket holding the grant hears
+  `{type:"renewed", until, count}`; `eval-socket.ts` moves the token file's
+  `until` (on a resumed socket and on a freshly paired one, and on a resume's
+  `approved`), so the next run resumes instead of pairing. The file's `until`
+  is only a hint: a renewal made while no sender was connected (the alarm,
+  the page coming back) reaches no file, so the saved eval token is always
+  tried with the hub first, and dropped only on its 4498. The first
+  `approved` says `renewsUntil` (the cap). Tests: `unit/eval-socket.test.ts`.
+- **Logs.** `debug.renew` {via, label, device, count, until, chainEnds} and
+  `debug.renew-stop` {why, device, count} — never code.
 
 ### Chat with the agent
 
@@ -242,10 +352,20 @@ bun scripts/dev/eval.ts chat --label "agent on $(hostname -s)" --out /tmp/lianki
 # Reply (uses the saved grant; exits once the hub has it):
 bun scripts/dev/eval.ts say "On it — fixing the swipe now."
 echo "multi-line reply" | bun scripts/dev/eval.ts say -
+# FYI / progress / deploy notices: shown, never read aloud
+# (docs/dev-debug-widget.md, "Quiet lines"):
+bun scripts/dev/eval.ts say --quiet "PR #390 opened, CI running."
 
 # A line with "source":"stt" was spoken: polish its misheard words first
 # (docs/dev-debug-widget.md, "Agent edits of voice messages"):
 bun scripts/dev/eval.ts edit --last --no-pair "Fix the sync button on /words."
+# Several of his voice lines in a row, one topic, nothing between them: merge the
+# run into ONE fluent passage (a reply, an ask card or a topic change ends a run;
+# unsure about the topic: don't). docs/dev-debug-widget.md, "Merged passages":
+bun scripts/dev/eval.ts edit --merge m1,m2,m3 --text "one fluent passage" --no-pair
+# With flag stt.merge on, {"type":"edited",…,"merged":…} means a line you were shown
+# grew: read `text` again. {"type":"polish-due",…}: polish it now, from `raw`
+# (docs/dev-debug-widget.md, "Continuous speech amends the last line").
 ```
 
 The listener reconnects whenever its socket closes, backing off from 1 s to
@@ -280,19 +400,31 @@ session listing carry the current path) and sends the listeners
 JSON line. Silent on the page, never stored, never in the chat log. A
 friend's page can only relabel its own socket.
 
+**Page errors.** The owner's pages also send `{type:"page-error", kind,
+message, stack?, path, status?, at, rev?}` — uncaught errors, rejections,
+console.error, failed `/api/*` calls, media load errors — scrubbed on the
+page; the hub adds `label` and `hubAt` and forwards them live to the
+approved listeners only, never stored, a friend's dropped. `chat` prints
+them; `eval.ts errors --out <file>` prints only them.
+docs/dev-debug-widget.md, "Page errors".
+
 **The chat bar, the state tree and the menu.** No title bar: the controls
 and the input are one rounded glass container (`debug-chat-pill`): the mark,
-the tree button, the input, then the mic at the far right, in that focus
-order, each control a 40px tap target (`tap-40`). The mark
+the + (`debug-chat-attach`), the input, then the mic at the far right, in that
+focus order, each control a 40px tap target (`tap-40`). The mark
 (`debug-chat-pill-min`, with `aria-expanded`) holds the liagent mark
 (`packages/debug-chat/src/LiagentMark.tsx`) and a dot, green while the socket
 is live: a tap minimizes or restores the box (after 280 ms, so that a double
 tap can cancel it), and a double tap opens the menu — the only way to it
-(`packages/debug-chat/src/tap-gesture.ts`). The tree button
-(`debug-chat-tree-button`, "State tree", with the eval/preview sessions'
-count on it, pulsing when code just ran) toggles the state tree
-(`debug-chat-tree`, content from the `renderTree` prop, else "No tree
-source"). Only one of the menu and the tree is open at a time.
+(`packages/debug-chat/src/tap-gesture.ts`). There is no tree button in the
+bar (owner, 2026-11-03: 状态树藏到加号里): the + menu's last group, View
+(查看), has a "State tree" row (状态树, `debug-chat-attach-tree`, a
+`menuitemcheckbox`, checked while the tree is open, with the eval/preview
+sessions' count on it) that toggles the state tree (`debug-chat-tree`,
+content from the `renderTree` prop, else "No tree source"); while there are
+such sessions the + carries a small dot (`debug-chat-evals`, pulsing when code
+just ran). Minimized there is no +: the mark's menu has Tree (with a
+`treeSource`). Only one of the menu and the tree is open at a time.
 The tree is shown as the log is, with no box: translucent text with the halo,
 click-through except for the rows (`log-surface.ts`). With a `treeSource` it
 is a row of top-level chips (title, status glyph, 〔open count〕; the row
@@ -301,27 +433,25 @@ scrolls sideways) with one branch open below it as indented lines
 depth per node along the one open branch, end-stops at leaves (and
 min(3, subtree height)) and at the top row. Expanded, the tree heads the
 chat's one column, the messages below it, one scroller (newest at the
-bottom); minimized it heads the floating box. On the tree button a
-horizontal drag (locked after 8 px) moves through 40 px detents — right
-opens the focused node a level per cell, left folds it — previewed live,
-resisting past a limit, committed on release; a tap toggles the tree; ←/→/↑/↓
-on the focused button move the focus. An expand scrolls the new rows into
+bottom); minimized it heads the floating box. A tap on a chip opens it;
+←/→/↑/↓ on a focused row move the focus (the tree button's sideways drag
+through detents went with the button). An expand scrolls the new rows into
 view unless the user is scrolling; a fold keeps the focused row in place.
 In-progress items (the ◐ glyph, the ▶ frontier line, a fragment's `.d`)
 blink gently (opacity 1 → 0.35, 1.6 s; none under reduced motion). On a
 `zh` page the widget's and the tree's strings are Chinese
 (`ui-strings.ts`) unless the host passes its own. Without a `treeSource`:
 `renderTree`, else the lk:tree-src fragment. A small ✕
-(`debug-chat-tree-close`), Escape or the tree button close it; taps
+(`debug-chat-tree-close`), Escape or the + menu's row close it; taps
 elsewhere are the page's. It never takes the input's focus or its draft, and
 its Escape never stops the mic. A drag on the mark or the bar's edge moves the box,
 and never counts as a tap.
 
 Minimizing animates the bar's width in 180 ms (two grid columns trading
-`1fr` ⇄ `0fr`; at once under reduced motion) down to `[mark | tree | mic]`
+`1fr` ⇄ `0fr`; at once under reduced motion) down to `[mark | mic]`
 (`debug-chat-minimized`, at 0.6 opacity, with an unread badge
 `debug-chat-pill-unread`): the input's slot closes to 0, so the mic, always
-the same node, slides in beside the tree button. The input is then inert and
+the same node, slides in beside the mark. The input is then inert and
 aria-hidden, so it can take neither focus nor taps, and the log is hidden.
 The mic keeps its live state, so hands-free voice goes on while minimized.
 
@@ -340,12 +470,25 @@ dot, colon or slash, or over 64 characters, is hidden
 (`packages/debug-chat/src/frontier-view.ts`). Expanded, the lines go: the
 tree has it all.
 
+Without a host `frontier`, the lines come from the tree (`treeFrontier`,
+`frontier-view.ts`), and only what is live: items an agent reported to the
+progress hub (`TreeNode.live`, set by `overlayProgress`) that are in progress
+or wait on the owner, as one ▶ line. Its text is their ≈ summary in the
+page's language (else zh, en), or "In progress" in it, never an item's title;
+a tap lists the items. No ✓ and no › from the tree: the bundled outline's
+items are developer notes, often finished days ago (the owner, 2026-11-03,
+asked what "iOS glass: first card under the toolbar…" on /words was). The
+live feed hands over the document root, so the top ≈ lines are kept.
+
 Minimized, messages float above the frontier instead of the log
 (`debug-chat-float`, `packages/debug-chat/src/float-lines.ts`): the latest
 message at the moment of minimizing (unless over 10 minutes old), and those
 that arrive while minimized, newest at the bottom. Each stays fully visible
 for `max(2.5 s, 2 × its reading time)` from when it floats up, reading CJK at
-6 characters a second and anything else at 15, then fades out over 10 s
+6 characters a second and anything else at 15, but never less than what is
+left of the line above it, so lines leave in the order they came: a short
+line after a long one waits for it (`fifoDwellMs`; the owner, 2026-11-03).
+Then it fades out over 10 s
 (opacity only; gone at once under reduced motion). Hovering or touching the
 lines holds them: mid-fade they snap back to full, and the fade starts over
 on release. A vertical drag on the mic (locked after 8 px; a horizontal one
@@ -366,7 +509,7 @@ event. Disconnecting this page takes two taps. Eval and preview sessions keep
 a light End. The menu has no End chat: the chat hibernates and wakes by
 itself.
 
-**Voice commits.** Every final spoken transcript is punctuated, then committed and sent at once (上屏), with a soft tick: two sine tones (880 Hz, then 1320 Hz 30 ms later) through one gain, 5 ms attack to 0.08 and an exponential decay, 80 ms in all (`scheduleTick` in `mic.ts`, tested with a fake AudioContext), played on the mic's own AudioContext (made on the mic tap, a gesture) and never while the agent speaks. It is Web Audio only, no `<audio>` element, so a muted iPhone stays silent. Typed sends make no sound. Each spoken send also fires `lk:voice-sent` on `window` (`detail.sound`: whether the tick played): if Whisper left no stop, `punctuate()` adds one that fits the text (。/？ for CJK, ./? otherwise, a question by its particle or opening word). A short "好" or "OK" goes out too. Partials never send. Typed text arriving in one burst of 3+ characters that ends a sentence (an outside dictation IME) is also sent at once.
+**Voice commits.** Every final spoken transcript is punctuated, then committed and sent at once (上屏), with the send cue (`cues.ts`, [voice-mode.md](voice-mode.md), "Cues"). Typed sends make no sound. Each spoken send also fires `lk:voice-sent` on `window` (`detail.sound`: whether the cue plays): if Whisper left no stop, `punctuate()` adds one that fits the text (。/？ for CJK, ./? otherwise, a question by its particle or opening word). A short "好" or "OK" goes out too. Partials never send. Typed text arriving in one burst of 3+ characters that ends a sentence (an outside dictation IME) is also sent at once.
 
 **Mic.** A mic button sits at the chat bar's right end
 (`debug-chat-mic`; hidden where the browser lacks getUserMedia or Web Audio).
@@ -385,8 +528,12 @@ stops them until the next turn-on. A final transcript that leaves the
 draft a sentence of 3 characters or more (trimmed, ending in 。．.!?！？) is
 sent at once (`appendDictation`); otherwise the debounce waits while
 listening or while transcripts are out, partials never send, and Enter sends
-as usual. While audio is captured the button has a red pulsing ring and "REC"
-(`debug-chat-mic-rec`); listening but quiet, a faint steady ring; while the
+as usual. While audio is captured the button's ring is red and pulses
+(`debug-chat-mic-ring` with `data-rec`; opacity and a slight scale, held
+still and thicker under reduced motion); listening but quiet, a faint steady
+ring. The button carries no text (owner, 2026-11-03): the ring shows the
+state, and a polite live region (`debug-chat-mic-live`) says it for screen
+readers; while the
 agent's reply is read, a slow blue ring (`debug-chat-mic-speaking`,
 `data-status="speaking"`, labelled "Agent speaking; tap to interrupt and
 talk"). Replies are read aloud while listening (Hands-free voice). A short note
@@ -443,9 +590,29 @@ fakes in `unit/voice-session.test.ts`):
   speech probability over that window ≥ 0.7 (`BARGE_IN_PROB`; weaker speech
   stays ducked and is judged again), is it a barge-in: the reading pauses and
   resumes as below. The utterance is transcribed and sent either way.
-  `localStorage["lk:voice-aec"] = "0"` brings back the old way: the mic holds
-  capture while an utterance plays (VAD paused, what it hears dropped) and for
-  400 ms after the last one ends, with the old constraints.
+  `localStorage["lk:voice-aec"] = "0"` (the **Echo cancellation** switch,
+  in the chat's ⋯ menu and in /words' Settings sheet; `aec.ts`) is the
+  half-duplex way: the mic is opened with no processing at all
+  (`RAW_CONSTRAINTS`: echoCancellation, noiseSuppression and
+  autoGainControl all `false`), and it holds capture (VAD paused, what it
+  hears dropped) while anything the page plays is playing and for 400 ms
+  after the last one ends: the chat's read-aloud (`voice.ts` `hold`) and
+  /words' word audio, clips and browser voices alike (`page-audio.ts`,
+  signalled by `useSpeech` in `WordsClient.tsx`; a sound whose end never
+  comes lets go after 30 s). Plus the text echo guard. With flag
+  `voice.talk-over` the chat's read-aloud no longer holds: he can talk over
+  her, and echo is told from his words by time and text together
+  ([voice-mode.md](voice-mode.md), "Talking over Li with echo cancellation
+  off"). It is the A/B against
+  Chrome for Android, where an echo-cancelled mic moves playback to the
+  call stream (a thinner speaker). A switch flipped while the mic is on
+  reopens it at once (`mic-session.ts` `reopen`, a new track with the new
+  constraints, logged `mic-reopen`), so the difference is heard right away;
+  with the mic off it applies when it next opens. The setting stays on the
+  device (docs/prefs-sync.md). The hold, barge-in and clip metadata go by
+  the mode the open track was opened with (`micAec`), not the switch alone.
+  Each clip in the clip sink carries `aec: true | false` and the track's
+  applied settings beside its transcript, to compare recognition by mode.
 - _Output_ (`lk:voice-out`): `"speech"` (default) is the phone's own
   speechSynthesis. Its volume cannot change mid-utterance on iOS, so a duck
   applies from the next sentence; and on iOS it is probably _not_ in the
@@ -492,6 +659,21 @@ Echo rate per mode = `voice-utt` with `during && drop` ÷ `voice-utt` with
 `during`, read over a few replies talked over and a few left alone; a
 `voice-barge-in` followed by a dropped transcript is echo pausing the reading.
 
+**Never silent without saying so** (2026-11-03: his Android PWA read nothing
+for ~3 minutes). After a reload the page has had no tap, so Chrome refuses
+the cloud clip (`play()` NotAllowedError, or an AudioContext whose
+`resume()` stays pending; voice-out.ts waits `CTX_RESUME_MS` for it). The
+old fallback handed that sentence to speechSynthesis, which on a phone with
+no voices never fires start, end or error, so the whole queue waited behind
+it in silence. Now: a refused play with no voice to fall back on keeps the
+sentence and pauses the reading (`voice-blocked`, state `blocked`); the bar
+shows "🔊 点一下恢复朗读" and the next tap anywhere reads on
+(`voice-unblocked`); lines arriving meanwhile queue behind it. A cloud
+failure with no voice skips that sentence (`voice-out` route `none`), and a
+voiceless speechSynthesis utterance that has not started after
+`SPEECH_START_MS` is given up on (`voice-stuck`). Each reports a `media`
+page-error (`voice-out: …`), so `eval.ts errors` sees it.
+
 **One voice per device.** Every tab of a thread shows every message, but
 only one reads a reply aloud: a tab with the mic on (the latest to turn it
 on), else the focused tab, or else the one focused most recently. Tabs agree over `BroadcastChannel("lk-debug-chat")`
@@ -509,18 +691,18 @@ Each line spoken into the mic gets one timing record, voice → reply
 (`packages/debug-chat/src/latency.ts`, tested in `unit/latency.test.ts`).
 Every stamp is the page's own `Date.now()`, so no stage mixes clocks:
 
-| Stage (ms)     | From → to                                                   | Stamped in                    |
-| -------------- | ----------------------------------------------------------- | ----------------------------- |
-| `vadMs`        | last frame Silero scored ≥ 0.5 → the VAD ends the utterance | `mic.ts` createMic            |
-| `encodeMs`     | VAD end → the WAV upload starts                             | `mic.ts`                      |
-| `sttMs`        | `/api/debug/stt` round trip (`sttServerMs` = its own `ms`)  | `mic.ts`, `MicButton.tsx`     |
-| `waitMs`       | transcript back → in the input (an earlier one still out)   | `DebugChat.tsx` dictated      |
-| `sendMs`       | in the input → sent on the socket                           | `DebugChat.tsx` submit        |
-| `hubMs`        | sent → the hub's copy of the line back on this page         | `DebugEval.tsx`               |
-| `ackMs`        | sent → the first busy beat (a listener's "heard you")       | `DebugEval.tsx`               |
-| `agentMs`      | hub copy back → the agent's reply here                      | `DebugEval.tsx`               |
-| `voiceMs`      | reply here → it starts playing (utterance `start` / `play`) | `voice.ts` onStart            |
-| `totalMs`      | end of speech → the reply audible (unspoken: here)          |                               |
+| Stage (ms) | From → to                                                   | Stamped in                |
+| ---------- | ----------------------------------------------------------- | ------------------------- |
+| `vadMs`    | last frame Silero scored ≥ 0.5 → the VAD ends the utterance | `mic.ts` createMic        |
+| `encodeMs` | VAD end → the WAV upload starts                             | `mic.ts`                  |
+| `sttMs`    | `/api/debug/stt` round trip (`sttServerMs` = its own `ms`)  | `mic.ts`, `MicButton.tsx` |
+| `waitMs`   | transcript back → in the input (an earlier one still out)   | `DebugChat.tsx` dictated  |
+| `sendMs`   | in the input → sent on the socket                           | `DebugChat.tsx` submit    |
+| `hubMs`    | sent → the hub's copy of the line back on this page         | `DebugEval.tsx`           |
+| `ackMs`    | sent → the first busy beat (a listener's "heard you")       | `DebugEval.tsx`           |
+| `agentMs`  | hub copy back → the agent's reply here                      | `DebugEval.tsx`           |
+| `voiceMs`  | reply here → it starts playing (utterance `start` / `play`) | `voice.ts` onStart        |
+| `totalMs`  | end of speech → the reply audible (unspoken: here)          |                           |
 
 The owner line carries the mic's stamps as an optional `timing` object
 (`VoiceTiming` in `wire.ts`: `t_lastVoice`, `t_speechEnd`, `t_uploadStart`,
@@ -529,8 +711,9 @@ The owner line carries the mic's stamps as an optional `timing` object
 stored line; an older hub or page ignores it. `eval.ts chat` prints it, plus
 `lagMs` (hub → listener, two clocks) on live lines.
 
-**Where to see it.** The chat's ⋯ menu shows the latest record
-(`debug-menu-latency`, while the mic is on or once there is one): "Latency,
+**Where to see it.** The chat's ⋯ menu shows the latest record in its
+collapsed Dev group (`debug-menu-dev`, the owner's pages only; owner,
+2026-11-08) (`debug-menu-latency`, while the mic is on or once there is one): "Latency,
 last voice line 8.7 s", then `silence 1.4 · STT 0.9 · send 0.0 · hub 0.1 ·
 reply 6.0 · voice 0.3` (zh/ja/en in `ui-strings.ts`). Each record is also
 logged once as `{ev: "voice-latency", id, chars, replied, …stages, timing}`
@@ -602,19 +785,22 @@ End still reaches it.
 tests:
 
 - The chat box: `debug-chat` (root), `debug-chat-minimized` (minimized),
-  `debug-chat-pill`, `debug-chat-pill-min`, `debug-chat-tree-button`,
+  `debug-chat-pill`, `debug-chat-pill-min`, `debug-chat-attach` (the +),
+  `debug-chat-attach-menu`, `debug-chat-attach-tree`, `debug-chat-evals`,
   `debug-chat-tree` (with `data-mode`: `inline` or `column`), `debug-chat-tree-body`,
   `debug-chat-tree-close`, `debug-chat-tree-empty`,
   `debug-chat-pill-unread`, `debug-chat-log`, `debug-chat-line` (with
   `data-from`), `debug-chat-floats`, `debug-chat-float`, `debug-chat-input-slot`,
   `debug-chat-input`, `debug-chat-drag-hint`,
   `debug-chat-bottom`, `debug-chat-busy`, `debug-chat-mic` (with
-  `data-state` and `data-status`), `debug-chat-mic-rec`,
+  `data-state` and `data-status`), `debug-chat-mic-ring`, `debug-chat-mic-live`,
   `debug-chat-mic-pending`, `debug-chat-mic-note`, `debug-chat-notice` and
   `debug-chat-warning`.
 - The pill's menu: `debug-menu`, `debug-menu-status`, `debug-menu-note` (where
   the widget came from, or why it fell back), `debug-menu-speak`,
-  `debug-menu-latency` (the last voice line's breakdown),
+  `debug-menu-dev` (the collapsed Dev group, the owner's pages only:
+  `debug-menu-aec`, `debug-menu-latency` for the last voice line's breakdown,
+  `debug-menu-adapt`),
   `debug-menu-minimize`, `debug-menu-page` (`data-self` on this one),
   `debug-menu-page-open`, `debug-menu-page-end`, `debug-menu-session`,
   `debug-menu-session-add` and `debug-menu-session-end`.
@@ -650,6 +836,11 @@ line carries `thread`, `email` and `label` — the page's path plus user
 agent, so the agent knows which page a friend means. A friend's first
 message ever also sends the listener `{type:"friend-new", userId, email}`;
 the agent tells the owner in Slack.
+
+**AI replies.** With `partner.ai-reply` on, every non-owner thread is also
+answered by DeepSeek on Workers AI, and ordinary signed-in users get the chat
+without debug mode; a lane's reply in the meantime wins:
+[partner-ai.md](partner-ai.md).
 
 **Limits.** A friend may send 30 messages per 10 minutes; past that the hub
 drops the message and tells the page ("Too many messages…"). The owner has
@@ -714,3 +905,81 @@ messages said while it was away are in `/dev/friends?thread=…`.
 
 Fallback, if lianki-push is down: run code in a desktop lianki.com tab of
 the owner's Chrome with `rech eval` — it reaches only that tab, not the phone.
+
+
+### Remembering an eval controller
+
+The developer pairing modal offers **This approval only** (the existing finite
+approval and renewal chain) and an explicit **Remember until revoked** option.
+Remembered trust belongs to the approving account and device, and the hash of
+that controller's random credential. It covers that account's pages on that
+device in the currently verified sign-in session, including pages opened later;
+it never expands to another developer sharing the owner chat thread or another
+device. The device id is the existing browser device identifier, not a hardware
+attestation. Protect the controller credential as before.
+
+A remembered credential has a separate revocable `eval-trust:<hash>` record.
+Execution leases remain numeric, at most the existing eight-hour lease and no
+later than the current login session expiry. Every controller message validates
+the login and current developer permission through the internal Sessions RPC;
+unavailable or uncertain answers pause access. Logout immediately closes the
+associated controller sockets and removes the lease, retaining the remembered
+trust. Signing in to the same account on that device lets the credential resume
+without a new approval. **End** removes both trust and grant, including dormant
+ones; a late auth reply cannot recreate either. Existing grants and renewal
+chain caps are unchanged. No previously issued grant is upgraded automatically.
+
+## Chat hub idle work and cancellation
+
+`/dev/session` and `GET /api/dev/hub-diagnostics` (both `isDev`, otherwise
+404) read one snapshot through the private PUSH binding. It contains the
+current wake cycle's start, last activity, pending service calls (method and
+start time only), and pending automatic-polish state. No identities, message
+text, tokens or polling. An inspection itself wakes the Durable Object: a
+snapshot is **not** continuous active duration or proof of billed sleep.
+A new wake starts a new in-memory snapshot; alarms and socket attachments
+remain the existing durable source of truth.
+
+The hub already accepts WebSockets with the hibernation API and answers
+listener `ping` using runtime auto-responses. There is no permanent hub
+polling timer. Automatic polish has a short tail timeout; the partner's
+busy interval exists only while a reply is in progress and is cleared in
+`finally`. Grant renewal, idle pages, proofs and recording deadlines retain
+their necessary alarms. Silence does not disconnect sockets.
+
+All DebugHub SESSIONS calls now use a bounded private binding HTTP lifetime,
+while the existing RPC methods remain compatible with other callers. The
+main Worker's named DebugSessions entrypoint accepts only a fixed method
+allowlist. `AbortSignal.timeout` reaches binding fetch and, for model calls,
+is combined with the provider's own deadline. It bounds headers **and** body
+reading; timeout follows the existing failure paths (raw polish retained,
+partner failure reported and busy heartbeat stopped). No unbounded background
+`waitUntil` is added. A failed config read uses the last valid value/default;
+config refresh is request-driven and never polls.
+
+Live keys are `chat.hubRpcTimeoutMs` (default 20 s),
+`chat.polishRpcTimeoutMs` (20 s), `chat.partnerRpcTimeoutMs` (60 s), and
+`chat.partnerModelTimeoutMs` (60 s). Existing `voice.autoPolishTimeoutMs`
+and `chat.prepareTimeoutMs` continue to bound their provider calls.
+The hub reads timeout values through bounded calls and caches them for one
+minute. A cold call can spend one ordinary deadline loading config before
+its operation deadline begins. This is bounded, not a single combined budget.
+
+The main Worker explicitly enables `enable_request_signal`: our compatibility
+date precedes 2026-11-17, when Cloudflare makes it the default. A real workerd
+regression proves a hanging binding request is aborted remotely and both
+pending counts return to zero; a caller-side promise race alone is insufficient.
+See [Request cancellation](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/http/)
+and [Durable Object lifecycle](https://developers.cloudflare.com/durable-objects/concepts/durable-object-lifecycle/).
+
+For online duration use Cloudflare's aggregate Analytics API, including
+`durableObjectsInvocationsAdaptiveGroups`, rather than the snapshot. A read-only baseline query of the DebugHub namespace from
+2026-11-11 14:00 UTC to 2026-11-14 14:01 UTC covered one object: about
+3,752.8 active seconds (62.5 minutes), 38.6 CPU seconds, and 480.36 GB*s of
+reported duration. Day boundaries were UTC and the first/last days partial.
+These sampled aggregates show the existing hub is not continuously active;
+they do not establish which individual quiet periods hibernated. Request
+wall-time totals include overlapping long-lived WebSockets and must not be
+used as billed active time. No before/after savings have been measured.
+Local cancellation proves a bounded failure path, not a new production
+hibernation rate.
