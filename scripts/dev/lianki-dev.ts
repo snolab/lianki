@@ -36,6 +36,8 @@ import {
 import { PROGRESS_USAGE, formatStats, parseProgressArgs, settleDoneKind } from "./progress-args";
 import { postProgress, prMerged, progressToken } from "./progress-client";
 import { laneToken } from "./lane-listen-lib";
+import { parseSupportArgs } from "./support-cli";
+import { runSupportConnect, runSupportHistory, runSupportWatch } from "./support";
 import { askAnswer, askNode, askQuestions, nodeNote } from "./ask-node";
 import { type ProgressDone, type ProgressEntry, progressStats } from "../../lib/progress";
 
@@ -429,6 +431,38 @@ async function main(): Promise<number> {
     );
     for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => child.kill(sig));
     return await child.exited;
+  }
+  if (sub === "support") {
+    const stdin =
+      (rest[0] === "say" || rest[0] === "send") && rest.includes("-")
+        ? await Bun.stdin.text()
+        : undefined;
+    const cmd = parseSupportArgs(rest, g, stdin);
+    if (cmd instanceof Error)
+      fail(EXIT.usage, `${cmd.message}\n${json ? "" : USAGE.support}`.trim());
+    if (cmd.op === "history") return runSupportHistory(cmd, json);
+    if (!g.pair) {
+      const chatPath = grantFile(repo, ".debug-chat-token.json", "LIANKI_CHAT_TOKEN_FILE");
+      const evalPath = grantFile(repo, ".debug-eval-token.json", "LIANKI_EVAL_TOKEN_FILE");
+      const hasChat = existsSync(chatPath);
+      const hasEval = existsSync(evalPath);
+      const missingGrant = `no saved grant in ${dirname(chatPath)}: a human runs \`lianki-dev listen --pair\` once and the owner taps Allow; lanes never pair`;
+      if (cmd.op === "connect" || cmd.op === "watch") {
+        if (!hasChat) {
+          fail(
+            EXIT.notReady,
+            hasEval
+              ? `support ${cmd.op} needs a saved chat grant (.debug-chat-token.json), not an eval-only grant (eval.ts chat only loads the chat grant): a human runs \`lianki-dev listen --pair\` once and the owner taps Allow`
+              : missingGrant,
+          );
+        }
+      } else if (!hasChat && !hasEval) {
+        fail(EXIT.notReady, missingGrant);
+      }
+    }
+    if (cmd.op === "connect") return runSupportConnect(cmd, repo, g.pair);
+    if (cmd.op === "watch") return runSupportWatch(cmd, repo, g.pair);
+    return runEval(cmd.op, repo, cmd.evalArgv);
   }
   // A lane's own token in ~/.config/lianki/lanes/<lane>.token stands for LIANKI_TOKEN
   // (read here, never printed), so `say --as codex` posts with codex's token.

@@ -53,6 +53,7 @@ export const SUBCOMMANDS = [
   "listen",
   "lane-listen",
   "lanes",
+  "support",
   "serve",
   "ui",
   "progress",
@@ -81,6 +82,7 @@ export const USAGE: Record<Sub | "main", string> = {
   listen    listen to the chat (eval.ts chat), one JSON line per event
   lane-listen  a lane's own listener: the owner lines addressed to it, handed to its agent
   lanes     the lanes manager: every agent on Lianki and its repos joins the chat (全员入群)
+  support   developer-side support channel for any user's Li chat thread
   serve     hold an eval session (eval.ts serve)
   ui        change his chat's view, shown as it happens: ui fullscreen --on|--off
   progress  report to the state tree (progress.ts)
@@ -188,6 +190,21 @@ ${EXITS}`,
   new lane greets once with its own token (~/.config/lianki/lanes/<lane>.token);
   the names still waiting for one are said once in the chat (never minted here).
   --once: one look, then exit. --dry-run: log the actions, do none.
+${GLOBAL}
+${EXITS}`,
+  support: `usage: lianki-dev support connect (<email|userId> | --all) [--deliver <target>] [--cwd <dir>] [--ai off] [--dry-run]
+       lianki-dev support watch (<email|userId> | --all)
+       lianki-dev support say <email|userId> [--quiet] [--voice <id>] "text" | -
+       lianki-dev support ask <email|userId> --q "question" --opt "a" --opt "b" [--multi] [--wait] [--timeout <s>]
+       lianki-dev support history <email|userId> [--limit N]
+  Developer-side support channel for a user's Li chat thread (saved owner chat grant only; never uses LIANKI_TOKEN).
+  connect  streams eval.ts chat into lianki chat bridge (--reply-transport grant,
+           --ai off, authority: friend-chat-only). Matches by email or userId, or --all.
+           Without --deliver/--cwd, defaults to --dry-run (prints handoff JSON).
+  watch    streams filtered eval.ts chat JSON lines for that user (or --all friends).
+  say/ask  posts to that user's thread via the chat grant, labelled 【<lane>】 (or 【Support】).
+  history  unavailable: exits 2 (not_ready) until a server-authorized friend-thread history op exists
+           (no direct D1 or own-thread fallback; use /dev/friends?thread=<userId>).
 ${GLOBAL}
 ${EXITS}`,
   serve: `usage: lianki-dev serve [--label "…"]
