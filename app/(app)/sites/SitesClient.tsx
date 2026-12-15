@@ -1,9 +1,11 @@
 "use client";
+import { useSignedIn } from "@/app/components/BoxApiBridge";
 
 import Link from "next/link";
 import { Icon } from "@/app/components/icons";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useIntlayer } from "next-intlayer";
+import { notePrefWrite } from "@lianki/ui-state";
 import { rankSites, siteStats, type SiteStat } from "@/lib/home-sites";
 import {
   IMMERSION_DOMAINS,
@@ -39,7 +41,7 @@ function hostLabel(url: string): string {
 function StatBadge({ stat, dueLabel }: { stat: SiteStat | undefined; dueLabel: string }) {
   if (!stat) return null;
   return (
-    <span className="ms-auto shrink-0 flex items-center gap-1 text-[11px] tabular-nums">
+    <span className="ms-auto shrink-0 flex items-center gap-1 fs-11 tabular-nums">
       <span className="rounded bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 text-gray-600 dark:text-gray-300">
         {stat.count}
       </span>
@@ -103,13 +105,15 @@ function SiteRow({
 
 export default function SitesClient({
   locale,
-  isLoggedIn,
+  isLoggedIn: serverSignedIn,
   preferred,
 }: {
   locale: string;
   isLoggedIn: boolean;
   preferred: ImmersionLanguage[];
 }) {
+  // On a box, from lianki.com (BoxApiBridge); else the server's answer.
+  const isLoggedIn = useSignedIn(serverSignedIn);
   const t = useIntlayer("home-page");
   const ordered = useMemo(() => orderImmersionLanguages(preferred), [preferred]);
   const focus = preferred[0] ?? null;
@@ -165,6 +169,7 @@ export default function SitesClient({
     try {
       localStorage.setItem(LANG_KEY, code);
     } catch {}
+    notePrefWrite(); // home.lang follows the account (docs/prefs-sync.md)
   }
 
   function togglePin(url: string) {
@@ -173,6 +178,7 @@ export default function SitesClient({
       try {
         localStorage.setItem(PINS_KEY, JSON.stringify(next));
       } catch {}
+      notePrefWrite(); // home.pins: the matrix's sites follow the account
       return next;
     });
   }
@@ -324,7 +330,7 @@ export default function SitesClient({
               >
                 <h3
                   lang={locale}
-                  className="text-[11px] font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500 truncate mb-1"
+                  className="fs-11 font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500 truncate mb-1"
                   title={d.blurb}
                 >
                   {d.title}
@@ -354,9 +360,6 @@ export default function SitesClient({
 
       <footer className="mt-8 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-500 dark:text-gray-400">
         <span>{t.hint}</span>
-        <Link href="/lab/immersion" className="text-blue-600 dark:text-blue-400 hover:underline">
-          {t.fullMatrix} →
-        </Link>
       </footer>
     </main>
   );

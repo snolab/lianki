@@ -1,8 +1,10 @@
 "use client";
+import { useSignedIn } from "@/app/components/BoxApiBridge";
 
 import { useEffect, useState } from "react";
 import { readLocalStore } from "@/app/lib/localStore";
 import { pickNextDue } from "@/lib/next-card";
+import { useIntlayer } from "next-intlayer";
 
 /**
  * "Next card", for whichever store actually holds your deck.
@@ -12,10 +14,11 @@ import { pickNextDue } from "@/lib/next-card";
  * it to the cloud, it reports an empty deck while the userscript is still
  * serving those cards on every page. Either way the button did nothing.
  *
- * The cloud path is left exactly as it was — it opens the card and hands you the
- * grading page, which is the only review UI for someone without the userscript.
- * What is new is the fallback: when the cloud has nothing due (or there is no
- * cloud, because you are a guest), the local mirror gets a turn.
+ * Signed in with a cloud card due, it goes to /review, the in-site review page
+ * (owner, 2026-11-01). The bare HTML flow it used to hand over to
+ * (/api/fsrs/next → /api/fsrs/repeat) is unchanged and still reachable,
+ * linked from /review's footer. When the cloud has nothing due (or there is
+ * no cloud, because you are a guest), the local mirror gets a turn.
  *
  * That mirror is the userscript's own store. `syncToSiteDB()` writes GM storage
  * into `lianki-keyval` on every visit here, so reading it reaches the cards the
@@ -27,27 +30,30 @@ import { pickNextDue } from "@/lib/next-card";
 type Phase = { state: "looking" } | { state: "empty" } | { state: "going"; url: string };
 
 export default function NextCardClient({
-  isLoggedIn,
+  isLoggedIn: serverSignedIn,
   listHref,
 }: {
   isLoggedIn: boolean;
   listHref: string;
 }) {
+  // On a box, from lianki.com (BoxApiBridge); else the server's answer.
+  const isLoggedIn = useSignedIn(serverSignedIn);
   const [phase, setPhase] = useState<Phase>({ state: "looking" });
+  const t = useIntlayer("list-ui").next;
+  const [before, after] = t.opening.value.split("{url}");
 
   useEffect(() => {
     let cancelled = false;
 
     (async () => {
-      // Cloud first, and unchanged: if it has something due, the server flow
-      // takes over exactly as before.
+      // Cloud first: if it has something due, /review takes over.
       if (isLoggedIn) {
         try {
           const res = await fetch("/api/fsrs/next-url");
           if (res.ok) {
             const { url } = (await res.json()) as { url: string | null };
             if (url) {
-              location.href = "/api/fsrs/next";
+              location.replace("/review");
               return;
             }
           }
@@ -82,31 +88,30 @@ export default function NextCardClient({
   return (
     <div className="mx-auto max-w-xl px-6 py-16 text-center">
       {phase.state === "looking" && (
-        <p className="text-lg text-gray-600 dark:text-gray-300">Finding your next card…</p>
+        <p className="text-lg text-gray-600 dark:text-gray-300">{t.looking}</p>
       )}
 
       {phase.state === "going" && (
         <p className="text-lg text-gray-600 dark:text-gray-300">
-          Opening{" "}
+          {before}
           <a href={phase.url} className="break-all text-blue-600 underline dark:text-blue-400">
             {phase.url}
           </a>
+          {after}
         </p>
       )}
 
       {phase.state === "empty" && (
         <>
-          <p className="mb-2 text-2xl font-semibold">Nothing due right now</p>
+          <p className="mb-2 text-2xl font-semibold">{t.empty}</p>
           <p className="mb-6 text-gray-600 dark:text-gray-300">
-            {isLoggedIn
-              ? "Every card in your cloud and local decks is scheduled for later."
-              : "Nothing is due in this browser's deck. Sign in to review cards saved on other devices."}
+            {isLoggedIn ? t.emptySignedIn : t.emptyGuest}
           </p>
           <a
             href={listHref}
             className="rounded-lg bg-blue-600 px-6 py-3 font-medium text-white hover:bg-blue-700"
           >
-            Back to your cards
+            {t.back}
           </a>
         </>
       )}

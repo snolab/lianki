@@ -11,9 +11,11 @@ import {
 } from "@lianki/ui-state";
 import {
   anchorTop,
+  centredTop,
   cleanWordsUi,
   migrateCollapsed,
   setAnchor,
+  setFocusKey,
   toggleCollapsed,
   topIndex,
   wordsUiStore,
@@ -197,6 +199,7 @@ describe("/words UI store", () => {
       helpOpen: false,
       anchors: { L1: "L1\u0000chat" },
       collapsed: [],
+      focus: {},
     });
   });
 
@@ -213,6 +216,27 @@ describe("/words UI store", () => {
     setAnchor(w, "L24", null);
     expect(w.getState().anchors.L24).toBeUndefined();
     setAnchor(w, "nope", null);
+  });
+
+  it("a scoped review's focused card: kept per review, survives a refresh, capped at 20", () => {
+    browser();
+    const w = wordsUiStore("/words");
+    setFocusKey(w, "review:b:p3", "L\u0000dollar");
+    const before = w.getState();
+    setFocusKey(w, "review:b:p3", "L\u0000dollar");
+    expect(w.getState()).toBe(before);
+    setFocusKey(w, "review:b:p3", "L\u0000cent");
+    expect(w.getState().focus).toEqual({ "review:b:p3": "L\u0000cent" });
+    const kept = session.m.get("lk:ui:words")!;
+    resetUiStores();
+    browser({ "lk:ui:words": kept });
+    expect(wordsUiStore("/words").getState().focus).toEqual({ "review:b:p3": "L\u0000cent" });
+    const w2 = wordsUiStore("/words");
+    for (let i = 0; i < 25; i++) setFocusKey(w2, `r${i}`, `k${i}`);
+    expect(Object.keys(w2.getState().focus)).toHaveLength(20);
+    expect(w2.getState().focus.r24).toBe("k24");
+    expect(cleanWordsUi({ focus: { a: "k", b: 1 } })).toEqual({ focus: { a: "k" } });
+    expect(cleanWordsUi({ focus: ["k"] })).toEqual({});
   });
 
   it("cleans what it reads", () => {
@@ -259,5 +283,14 @@ describe("/words UI store", () => {
     expect(anchorTop(5, { ...o, max: 300 })).toBe(300);
     expect(topIndex(420, o)).toBe(5);
     expect(topIndex(0, o)).toBe(0);
+  });
+
+  it("a list opens with its first card in the middle of the screen", () => {
+    // Over-scroll 0.8 × 700 above the first row: its centre at 350.
+    expect(centredTop({ pad: 560, rowH: 66, viewH: 700 })).toBe(243);
+    const top = centredTop({ pad: 560, rowH: 66, viewH: 700 });
+    expect(560 + 33 - top).toBe(350);
+    // Never above the top of the list.
+    expect(centredTop({ pad: 10, rowH: 44, viewH: 700 })).toBe(0);
   });
 });

@@ -150,3 +150,52 @@ export function restRating(offset: number, a = SWIPE_ROW_PX): SwipeRating | null
 export function revealShown(k: number): { good: 3 | 4; hard: 2 | 1 } {
   return { good: k >= 2 ? 4 : 3, hard: k <= -2 ? 1 : 2 };
 }
+
+/**
+ * The mirror (Settings → "Mirror swipe sides", owner 2026-11-03): every side
+ * swaps. Slid left grades as slid right did, and the other way round: Hard ↔
+ * Good, Again ↔ Easy (5 − r). The physics, the levels and the reveal's
+ * movement stay as they are; only which grade a side means changes. Undo and
+ * a locked ("↓ back") slip are not touched.
+ */
+export const SWIPE_MIRROR_KEY = "lk:words-swipe-mirror";
+export const mirrorRating = (r: SwipeRating): SwipeRating => (5 - r) as SwipeRating;
+/** A grade read off a side under the default mapping, as the mirror (if on) makes it. */
+export const sideRating = <R extends SwipeRating | null>(r: R, mirror: boolean): R =>
+  (mirror && r !== null ? mirrorRating(r) : r) as R;
+/** The one-level grade a side gives (voice 左/右, the help strip): ← Hard, → Good, or mirrored. */
+export const sideGrade = (side: "left" | "right", mirror: boolean): SwipeRating =>
+  sideRating(levelRating(side === "left" ? -1 : 1)!, mirror);
+/** What the reveal at level `k` shows (revealShown), mirrored: a level right shows the left grades. */
+export const revealShownSide = (k: number, mirror: boolean) => revealShown(mirror ? -k : k);
+
+/**
+ * The grade keys, by `KeyboardEvent.code` (the key's place, not its letter,
+ * so a layout never moves them): 1–4 for the left hand; the right hand
+ * mirrors it, so the outer fingers agree: L K J H = Again Hard Good Easy (1
+ * and L are both the outer edge's Again). One map for every screen that
+ * grades like /words (/words, the reader v2): a reader that read H as Again
+ * turned his /words habit (H = Easy) into Again (owner, 2026-11-04). Keys name
+ * grades, not sides: the mirror never applies to them.
+ */
+export const KEY_RATING: Readonly<Record<string, SwipeRating>> = {
+  KeyL: 1,
+  KeyK: 2,
+  KeyJ: 3,
+  KeyH: 4,
+  Digit1: 1,
+  Digit2: 2,
+  Digit3: 3,
+  Digit4: 4,
+};
+/**
+ * What a click or tap on a slip does: on a computer it focuses the row, as
+ * the cursor keys do; on touch it reveals the row and reads it. Never a
+ * grade: grades are keys, swipes and grade buttons only (owner, 2026-11-04
+ * 19:35 JST: "why click on card marks it to Again? should only focus it").
+ */
+export const rowTap = (touch: boolean): "focus" | "reveal" => (touch ? "reveal" : "focus");
+
+/** The grade a key press gives, or null (Shift held: not a grade). */
+export const keyRating = (e: Pick<KeyboardEvent, "code" | "shiftKey">): SwipeRating | null =>
+  e.shiftKey ? null : (KEY_RATING[e.code] ?? null);

@@ -1,4 +1,5 @@
-import { describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it } from "bun:test";
+import { stubGlobals } from "./support/globals";
 import push, { type Env } from "@/workers/push/src/index";
 import {
   GRANT_MAX_MS,
@@ -17,7 +18,9 @@ import {
   type ProgressEntry,
   type ProgressEvent,
   applyProgressMessage,
+  PROGRESS_STATS_TTL_MS,
   autoNode,
+  checkTaskTitle,
   filterWaiting,
   foldProgress,
   mergeProgress,
@@ -25,14 +28,16 @@ import {
   parseProgressReport,
   parseTtl,
   progressAgo,
+  progressDone,
   progressEvent,
+  progressStats,
   progressLabel,
   progressSlug,
   progressTodo,
   waitBadge,
 } from "@/lib/progress";
 import { mintProgressToken, verifyProgressToken } from "@/lib/progress-token";
-import { parseProgressArgs } from "@/scripts/dev/progress-args";
+import { formatStats, parseProgressArgs } from "@/scripts/dev/progress-args";
 
 const ROOT = "root-secret";
 
@@ -50,10 +55,14 @@ class FakeSocket implements Socket {
     return null;
   }
 }
-(globalThis as unknown as { WebSocketPair: unknown }).WebSocketPair = class {
-  0 = new FakeSocket();
-  1 = new FakeSocket();
-};
+afterAll(
+  stubGlobals({
+    WebSocketPair: class {
+      0 = new FakeSocket();
+      1 = new FakeSocket();
+    },
+  }),
+);
 
 function fakeStorage(): Storage & { store: Map<string, unknown>; alarm: number | null } {
   const store = new Map<string, unknown>();
@@ -202,6 +211,8 @@ describe("parseProgressReport", () => {
       pr: 3,
       needs: "",
       eta: "5m",
+      // A duration: the hub adds it to its own clock (etaAt).
+      etaIn: 300_000,
       link: "https://x",
     });
     expect(ok({ id: "/words/prefetch", kind: "feedback" })).toMatchObject({
@@ -642,5 +653,271 @@ describe("lianki-push progress routes", () => {
     expect(await go(U, { headers: ws }, env(true))).toBe("200 p");
     expect(seen.at(-1)!.headers.get(PROGRESS_OWNER_HEADER)).toBe("1");
     expect(progressGate(new Request(U), ROOT)!.status).toBe(401);
+  });
+});
+
+describe("task titles: name: description", () => {
+  it("checks the name before the colon by display width: CJK and emoji count 2 columns", () => {
+    expect(checkTaskTitle("Swipe fix: the card snaps back")).toEqual({});
+    expect(checkTaskTitle("标题格式：progress.ts 校验")).toEqual({});
+    // 10 CJK characters (20 columns, 30 bytes) and 10 emoji with a modifier fit; one more does not.
+    expect(checkTaskTitle(`${"字".repeat(10)}: x`)).toEqual({});
+    expect(checkTaskTitle(`${"👍🏽".repeat(10)}: x`)).toEqual({});
+    expect(checkTaskTitle(`${"字".repeat(11)}: x`)).toBeInstanceOf(Error);
+    expect(checkTaskTitle(`${"字".repeat(9)}abc: x`)).toBeInstanceOf(Error);
+    expect(checkTaskTitle(`${"字".repeat(9)}ab: x`)).toEqual({});
+    expect(checkTaskTitle(`${"ｗ".repeat(11)}: x`)).toBeInstanceOf(Error);
+    expect((checkTaskTitle(`${"字".repeat(11)}: x`) as Error).message).toContain("滑动修复");
+    // Grandfathered: a node keeps the name it already has; a rename is checked.
+    const old = `${"字".repeat(15)}: old`;
+    expect(checkTaskTitle(`${"字".repeat(15)}: new text`, old)).toEqual({});
+    expect(checkTaskTitle(`${"字".repeat(16)}: new text`, old)).toBeInstanceOf(Error);
+    expect(checkTaskTitle(": no name")).toBeInstanceOf(Error);
+    expect(checkTaskTitle("   ：no name")).toBeInstanceOf(Error);
+    const long = checkTaskTitle("this is a very long name part: then the rest");
+    expect(long).toBeInstanceOf(Error);
+    expect((long as Error).message).toContain("e.g.");
+    // No colon: short is fine, long is taken with a warning.
+    expect(checkTaskTitle("Native swipe")).toEqual({});
+    expect(checkTaskTitle("A long title with no separator at all")).toMatchObject({
+      warning: expect.stringContaining("name: description"),
+    });
+  });
+  it("refuses a bad name in the CLI and warns on a long bare title", () => {
+    const base = ["--agent", "a", "--status", "doing", "--task"];
+    expect(parseProgressArgs([...base, "x".repeat(21) + ": y"])).toBeInstanceOf(Error);
+    expect(parseProgressArgs([...base, "Ship: it"])).not.toHaveProperty("warning");
+    expect(parseProgressArgs([...base, "Ship the whole thing to production"])).toMatchObject({
+      cmd: "report",
+      warning: expect.stringContaining("ETA bar"),
+    });
+  });
+  it("parses stats", () => {
+    expect(parseProgressArgs(["stats"])).toEqual({ cmd: "stats", since: 7 * 86_400_000 });
+    expect(parseProgressArgs(["stats", "--agent", "w", "--since", "2d", "--token", "t"])).toEqual({
+      cmd: "stats",
+      agent: "w",
+      since: 2 * 86_400_000,
+      token: "t",
+    });
+    expect(parseProgressArgs(["stats", "--since", "soon"])).toBeInstanceOf(Error);
+  });
+});
+
+describe("task timing (agents' ETA calibration)", () => {
+  const r = (b: Record<string, unknown>) => {
+    const x = parseProgressReport({ agent: "a", task: "T: t", id: "/x/t", status: "doing", ...b });
+    if (x instanceof Error) throw x;
+    return x;
+  };
+  it("keeps start, end, the first estimate and the number of revisions", () => {
+    const e1 = mergeProgress(undefined, r({ status: "waiting" }), 1000);
+    expect(e1.startedAt).toBeUndefined();
+    const e2 = mergeProgress(e1, r({ eta: "30m" }), 2000);
+    expect(e2).toMatchObject({ startedAt: 2000, estimateMs: 1_800_000, etaRevisions: 0 });
+    const e3 = mergeProgress(e2, r({ eta: "10m" }), 3000);
+    expect(e3).toMatchObject({ startedAt: 2000, estimateMs: 1_800_000, etaRevisions: 1 });
+    const e4 = mergeProgress(e3, r({ note: "no eta" }), 4000);
+    expect(e4.etaRevisions).toBe(1);
+    const done = mergeProgress(e4, r({ status: "done" }), 2000 + 3_600_000);
+    expect(done.endedAt).toBe(2000 + 3_600_000);
+    expect(mergeProgress(done, r({ status: "done" }), 9e6).endedAt).toBe(2000 + 3_600_000);
+    expect(mergeProgress(done, r({}), 9e6).endedAt).toBeUndefined();
+    expect(progressDone(done)).toEqual({
+      at: 2000 + 3_600_000,
+      agent: "a",
+      id: "/x/t",
+      title: "T: t",
+      estimateMs: 1_800_000,
+      actualMs: 3_600_000,
+      revisions: 1,
+    });
+    // An ISO time is an estimate from when it was given; free text is none.
+    const iso = mergeProgress(undefined, r({ etaAt: 61_000 }), 1000);
+    expect(iso.estimateMs).toBe(60_000);
+    expect(mergeProgress(undefined, r({ eta: "after CI" }), 1000).estimateMs).toBeUndefined();
+  });
+  it("sums per agent with the median ratio", () => {
+    const d = (agent: string, at: number, est: number | undefined, actual: number) => ({
+      at,
+      agent,
+      id: `/x/${at}`,
+      title: "t",
+      actualMs: actual,
+      revisions: 0,
+      ...(est ? { estimateMs: est } : {}),
+    });
+    const recs = [d("a", 1, 10, 20), d("a", 2, 10, 10), d("a", 3, 10, 40), d("a", 4, 10, 30)];
+    const all = progressStats([...recs, d("b", 5, undefined, 5)]);
+    expect(all.map((s) => [s.agent, s.done, s.estimated, s.medianRatio])).toEqual([
+      ["a", 4, 4, 2.5],
+      ["b", 1, 0, undefined],
+    ]);
+    expect(progressStats(recs, { since: 3 })[0]!.medianRatio).toBe(3.5);
+    expect(progressStats(recs, { agent: "b" })).toEqual([]);
+    expect(formatStats(all)).toContain("a: 4 done, 4 estimated, median ×2.50");
+    expect(formatStats([])).toContain("no done tasks");
+  });
+  it("the hub logs each done task for 30 days and serves it at /stats", async () => {
+    const h = setup();
+    await h.write(ROOT, { agent: "w", id: "/x/a", task: "A: a", eta: "10m" });
+    h.tick(20 * 60_000);
+    await h.write(ROOT, { agent: "w", id: "/x/a", task: "A: a", status: "done" });
+    await h.write(ROOT, { agent: "w", id: "/x/a", task: "A: a", status: "done" });
+    expect(h.entry("/x/a")).toMatchObject({ estimateMs: 600_000, endedAt: h.now() });
+    await h.write(ROOT, { agent: "w", id: "/@owner/q", task: "Q: q", ref: "/x/a" });
+    await h.call("/resolve", ROOT, { id: "/@owner/q" });
+    const got = await h.call("/stats", ROOT, undefined, "GET");
+    expect(got.body.done).toMatchObject([
+      { agent: "w", id: "/x/a", estimateMs: 600_000, actualMs: 1_200_000, revisions: 0 },
+      { id: "/@owner/q" },
+    ]);
+    // Not part of the page's snapshot.
+    const ws = await h.reader();
+    expect(ws.sent[0]).not.toHaveProperty("done");
+    h.tick(PROGRESS_STATS_TTL_MS + 1);
+    expect((await h.call("/stats", ROOT, undefined, "GET")).body.done).toEqual([]);
+    await h.write(ROOT, { agent: "w", id: "/x/b", task: "B: b", status: "done" });
+    expect([...h.storage.store.keys()].filter((k) => k.startsWith("d:"))).toHaveLength(1);
+  });
+});
+
+// An API token holding `progress` (lib/api-tokens.ts): the main Worker checks
+// it (SESSIONS.chatToken, op "progress"); the hub then writes as the root
+// grant acting as the token's name, across the whole tree.
+describe("progress: API tokens", () => {
+  const LK = `lk_${"7a".repeat(32)}`;
+  const OTHER = `lk_${"0e".repeat(32)}`;
+  function setupApi(answer: (req: Record<string, unknown>) => unknown) {
+    let t = 1_000_000;
+    const sockets: FakeSocket[] = [];
+    const storage = fakeStorage();
+    const asked: Record<string, unknown>[] = [];
+    const hub = new ProgressHub(
+      {
+        acceptWebSocket: (ws) => sockets.push(ws as FakeSocket),
+        getWebSockets: () => sockets,
+        storage,
+      },
+      {
+        PROGRESS_TOKEN: ROOT,
+        SESSIONS: {
+          chatToken: async (req: Record<string, unknown>) => (asked.push(req), answer(req)),
+        } as never,
+      },
+      () => t,
+    );
+    const call = async (
+      path: string,
+      token: string,
+      body?: unknown,
+      extra: Record<string, string> = {},
+    ) => {
+      const res = await hub.fetch(
+        new Request(`https://lianki.com/api/version/progress${path}`, {
+          method: body === undefined ? "GET" : "POST",
+          headers: { authorization: `Bearer ${token}`, ...extra },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        }),
+      );
+      return { status: res.status, body: (await res.json()) as Record<string, any> };
+    };
+    return { call, asked, storage, tick: (ms: number) => (t += ms) };
+  }
+  const owner =
+    (lane = "codex") =>
+    (req: Record<string, unknown>) =>
+      req.token === LK
+        ? { ok: true, owner: true, lane, userId: "u1" }
+        : { ok: false, error: "unknown" };
+
+  it("asks the main Worker with op progress and the client header, never logging the token", async () => {
+    const h = setupApi(owner());
+    const r = await h.call(
+      "",
+      LK,
+      { id: "/dev/cli", task: "CLI: progress", status: "doing", eta: "30m" },
+      { "x-lianki-client": "mcp/0.4.0 tool=lianki_progress_report" },
+    );
+    expect(r.status).toBe(200);
+    expect(h.asked).toEqual([
+      { op: "progress", token: LK, client: "mcp/0.4.0 tool=lianki_progress_report" },
+    ]);
+    expect(r.body.entry).toMatchObject({ id: "/dev/cli", status: "doing", creator: "codex" });
+    expect(r.body.entry.assignee).toEqual({ type: "agent", name: "codex" });
+  });
+
+  it("writes as the token's name only, anywhere in the tree, and never back-dates", async () => {
+    const h = setupApi(owner());
+    expect(
+      (await h.call("", LK, { agent: "codex", id: "/words/x", task: "X: a", status: "doing" }))
+        .status,
+    ).toBe(200);
+    const other = await h.call("", LK, {
+      agent: "main",
+      id: "/words/y",
+      task: "Y: b",
+      status: "doing",
+    });
+    expect(other.status).toBe(403);
+    expect(other.body.error).toContain("this token is for codex");
+    const dated = await h.call("", LK, {
+      id: "/words/x",
+      task: "X: a",
+      status: "done",
+      endedAt: 5,
+      unverified: true,
+    });
+    expect(dated.status).toBe(403);
+    // A batch: every item is the token's.
+    const b = await h.call("/batch", LK, {
+      reports: [
+        { id: "/words/a", task: "A: one", status: "doing", eta: "20m" },
+        { id: "/words/b", task: "B: two", status: "doing", agent: "main" },
+      ],
+    });
+    expect(b.status).toBe(207);
+    expect(b.body.results[0].entry.creator).toBe("codex");
+    expect(b.body.results[1].status).toBe(403);
+  });
+
+  it("acks a receipt and grants a sub-scope via the token", async () => {
+    const h = setupApi(owner("agy"));
+    const g = await h.call("/grant", LK, { node: "/words", agent: "helper", ttl: "1h" });
+    expect(g.status).toBe(200);
+    expect(g.body.via).toBe("token:agy");
+    expect(await verifyProgressToken(ROOT, g.body.token, 1_000_001)).toMatchObject({
+      node: "/words",
+      agent: "helper",
+    });
+    expect((await h.call("/ack", LK, { code: "zzzzzz" })).status).toBe(404);
+  });
+
+  it("refuses what the main Worker refuses: unknown 401, scope 403, another account 403, no RPC 503", async () => {
+    const h = setupApi((req) =>
+      req.token === OTHER
+        ? { ok: true, owner: false, lane: "alice", userId: "u2" }
+        : { ok: false, error: "scope" },
+    );
+    const body = { id: "/x", task: "X: a", status: "doing" };
+    expect((await h.call("", LK, body)).status).toBe(403);
+    expect((await h.call("", OTHER, body)).status).toBe(403);
+    const unknown = setupApi(() => ({ ok: false, error: "unknown" }));
+    expect((await unknown.call("", LK, body)).status).toBe(401);
+    expect((await unknown.call("", LK)).status).toBe(401);
+    const none = new ProgressHub(
+      { acceptWebSocket: () => {}, getWebSockets: () => [], storage: fakeStorage() },
+      { PROGRESS_TOKEN: ROOT },
+      () => 1,
+    );
+    const res = await none.fetch(
+      new Request("https://lianki.com/api/version/progress", {
+        headers: { authorization: `Bearer ${LK}` },
+      }),
+    );
+    expect(res.status).toBe(503);
+    // The root secret and scoped grants are untouched by the token path.
+    const r = setupApi(() => ({ ok: false, error: "unknown" }));
+    expect((await r.call("", ROOT, { agent: "main", ...body })).status).toBe(200);
   });
 });

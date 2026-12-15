@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { stubGlobals } from "./support/globals";
 import { parseTreeDoc } from "@lianki/debug-chat/state-tree";
 import type { TreeNode } from "@lianki/debug-chat/state-tree";
 import {
@@ -149,7 +150,7 @@ describe("liveTreeSource", () => {
       ) => () => void;
     };
     const off = src.subscribe(
-      (v, m) => updates.push({ nodes: v as TreeNode[], live: m?.live }),
+      (v, m) => updates.push({ nodes: (v as TreeNode).children, live: m?.live }),
       (e) => errors.push(e),
     );
     return { socks, timers, updates, errors, off, wake: () => wake?.() };
@@ -203,6 +204,23 @@ describe("liveTreeSource", () => {
     h.off();
     h.socks.at(-1)!.onclose?.({});
   });
+
+  it("an outline that failed to load is fetched again when the socket opens, then shows", async () => {
+    let fail = true;
+    const h = make(() => (fail ? Promise.reject(new Error("HTTP 503")) : MD));
+    await flush();
+    expect(h.errors).toHaveLength(1);
+    expect(h.updates).toHaveLength(0);
+    fail = false;
+    h.socks[0]!.onopen?.({}); // the next event retries; the success clears the error upstream
+    await flush();
+    expect(h.updates).toHaveLength(1);
+    // Loaded: opening again fetches nothing more.
+    h.socks[0]!.onopen?.({});
+    h.wake();
+    await flush();
+    expect(h.updates).toHaveLength(1);
+  });
 });
 
 describe("browserWake", () => {
@@ -212,10 +230,10 @@ describe("browserWake", () => {
       addEventListener: (k: string, f: () => void) => on.set(k, f),
       removeEventListener: (k: string) => on.delete(k),
     };
-    const g = globalThis as Record<string, unknown>;
-    const saved = [g.window, g.document];
-    g.window = target;
-    g.document = { ...target, visibilityState: "visible" };
+    const restore = stubGlobals({
+      window: target,
+      document: { ...target, visibilityState: "visible" },
+    });
     let n = 0;
     const off = browserWake(() => n++);
     on.get("online")!();
@@ -223,6 +241,6 @@ describe("browserWake", () => {
     expect(n).toBe(2);
     off();
     expect(on.size).toBe(0);
-    [g.window, g.document] = saved;
+    restore();
   });
 });

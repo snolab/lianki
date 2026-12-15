@@ -2,7 +2,16 @@
  * Who may open a debug socket (debug.ts). Kept out of index.ts: a Worker's
  * entry module may export only handlers and Durable Object classes.
  */
-import { type Identity, avatarUrl, isUserId } from "../../../lib/dev-eval";
+import { type Identity, avatarUrl, isSessionTag, isUserId } from "../../../lib/dev-eval";
+import { isBoxOrigin } from "../../../lib/box-oauth/rules";
+import {
+  BOX_CHAT_TICKET_AUD,
+  type JtiStore,
+  PARTNER_SUBPROTOCOL,
+  PARTNER_TICKET_AUD,
+  importTicketPublicKey,
+  verifySttTicket,
+} from "../../../lib/stt-ticket";
 
 type Fetcher = { fetch(url: string, init?: RequestInit): Promise<Response> };
 
@@ -48,6 +57,11 @@ export async function debugIdentity(
       // For the chat's avatars; an older main Worker sends neither.
       ...(typeof body.name === "string" && body.name ? { name: body.name } : {}),
       ...(avatarUrl(body.image) ? { image: avatarUrl(body.image) } : {}),
+      // The sign-in session (a hash) and its expiry: an eval grant's renewal is bound to it.
+      ...(isSessionTag(body.session) ? { session: body.session } : {}),
+      ...(typeof body.sessionUntil === "number" && Number.isFinite(body.sessionUntil)
+        ? { sessionUntil: body.sessionUntil }
+        : {}),
     };
   } catch {
     return null;
@@ -64,4 +78,100 @@ async function ownerFallback(main: Fetcher, cookie: string): Promise<Identity | 
   if (res.status !== 200) return null;
   const body = (await res.json()) as { owner?: unknown };
   return body.owner === true ? { userId: "owner", email: "", owner: true } : null;
+}
+
+/**
+ * The Learning Partner on another site (the userscript, docs/dev-debug-widget.md
+ * "On every site"): its socket comes from the host site's origin with no
+ * lianki.com cookie, and carries a 60 s owner ticket from lianki.com
+ * (/api/debug/partner-ticket) in Sec-WebSocket-Protocol: `lianki-partner, <ticket>`.
+ *
+ * The split is strict both ways: a socket that offers the partner
+ * subprotocol is judged on its ticket alone (a cookie there counts for
+ * nothing), from any browser origin: the host site's shadow widget, or the
+ * lianki.com frame, which is third-party there and so has no cookie. Any
+ * other socket is judged on its cookie alone, and only from https://lianki.com.
+ * No Origin at all (not a browser) is refused here too.
+ */
+export const EMBED_HEADER = "x-debug-embed";
+
+/** The ticket's single-use id and expiry, for the hub to burn; null = refuse. */
+export type PartnerTicket = { jti: string; exp: number };
+
+/** Seen in this isolate (the hub also burns each jti in its storage, across isolates). */
+const seenHere: JtiStore = new Map();
+
+/** Does this upgrade offer the partner subprotocol? Then it is judged on its ticket alone. */
+export function offersPartner(req: Request): boolean {
+  return (req.headers.get("sec-websocket-protocol") ?? "")
+    .split(",")
+    .some((s) => s.trim() === PARTNER_SUBPROTOCOL);
+}
+
+/**
+ * The owner's box (docs/box-oauth.md, "Chat on the owner's box"): which box
+ * client a ticket socket is, for the hub alone. Set here after a box chat
+ * ticket is verified, and deleted from every other request.
+ */
+export const BOX_HEADER = "x-debug-box";
+
+/** A box chat ticket's single-use id, expiry and box client; null = refuse. */
+export type BoxChatTicket = PartnerTicket & { cid: string };
+
+const CLIENT_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
+/**
+ * A box chat ticket (lianki.com/api/box/chat-ticket): the partner subprotocol,
+ * the box audience, and taken only from the exact origin it names, which must
+ * be a box's. A partner ticket is never one of these, nor the other way round.
+ */
+export async function boxChatTicket(
+  req: Request,
+  pub: string | undefined,
+  seen: JtiStore = seenHere,
+  now: number = Date.now(),
+): Promise<BoxChatTicket | null> {
+  const origin = req.headers.get("origin");
+  // lianki.com signs a ticket only for a live binding's origin, which is
+  // https://my-<hash|name>.lianki.com in production (a dev server's binding may be loopback).
+  if (!origin || !pub || !isBoxOrigin(origin, true)) return null;
+  const offered = (req.headers.get("sec-websocket-protocol") ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (offered.length !== 2 || offered[0] !== PARTNER_SUBPROTOCOL) return null;
+  try {
+    const key = await importTicketPublicKey(pub);
+    const r = await verifySttTicket(offered[1], key, seen, now, BOX_CHAT_TICKET_AUD);
+    if (!r.ok || r.payload.org !== origin) return null;
+    const cid = r.payload.cid;
+    if (typeof cid !== "string" || !CLIENT_ID.test(cid)) return null;
+    return { jti: r.payload.jti, exp: r.payload.exp, cid };
+  } catch {
+    return null;
+  }
+}
+
+export async function partnerTicket(
+  req: Request,
+  pub: string | undefined,
+  seen: JtiStore = seenHere,
+  now: number = Date.now(),
+): Promise<PartnerTicket | null> {
+  const origin = req.headers.get("origin");
+  // Any browser origin: the host site (shadow widget) or lianki.com (the frame,
+  // third-party, so cookieless). Never without one: not a browser.
+  if (!origin || !pub) return null;
+  const offered = (req.headers.get("sec-websocket-protocol") ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (offered.length !== 2 || offered[0] !== PARTNER_SUBPROTOCOL) return null;
+  try {
+    const key = await importTicketPublicKey(pub);
+    const r = await verifySttTicket(offered[1], key, seen, now, PARTNER_TICKET_AUD);
+    return r.ok ? { jti: r.payload.jti, exp: r.payload.exp } : null;
+  } catch {
+    return null;
+  }
 }

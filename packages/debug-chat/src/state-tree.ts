@@ -47,6 +47,63 @@ export type Assignee = {
 /** One status group's summary per locale. */
 export type TreeSummary = { done?: string; doing?: string; next?: string };
 
+/**
+ * A live node's estimate (lib/progress.ts etaAt): its node id, when the work
+ * started and when the estimate runs out (ms), whether it is done (and when),
+ * and whether the hub already pinged the agent for this `at`.
+ */
+/**
+ * One ETA event of a node (lib/progress.ts EtaEvent): a vertical tick on its
+ * Gantt bar. `old` / `new` are the estimate (P95) before and after a change;
+ * ticks of one `changeId` line up across rows (one action).
+ */
+export type EtaTick = {
+  at: number;
+  kind: "change" | "confirm" | "status";
+  changeId: string;
+  by: string;
+  old?: number;
+  new?: number;
+  status?: string;
+};
+
+export type TreeEta = {
+  id: string;
+  start: number;
+  /** The estimate: a range's P95 (overdue, the ping and the bar's end count from it). */
+  at: number;
+  /** A range's P5 (`--eta 12m-63m`): the bar is solid to it, then fades out to `at`. */
+  min?: number;
+  /** The original plan (the first start and estimate): a faint ghost bar behind. */
+  plan?: { start: number; at: number; min?: number };
+  /** The estimate's history: a tick on the bar each. */
+  ticks?: EtaTick[];
+  /** When the estimate was last set or re-confirmed. */
+  confirmedAt?: number;
+  done?: boolean;
+  doneAt?: number;
+  sent?: boolean;
+  /** The agent's own progress, 0–100 (the Gantt row's deeper fill). */
+  pct?: number;
+  /**
+   * Queued (status waiting: for an agent slot or the gate): the Gantt list
+   * draws it after the one ahead (eta.ts ganttPlan), `created` orders the
+   * queue and `queuedMs` (its estimate as posted) is its length.
+   */
+  queued?: boolean;
+  created?: number;
+  queuedMs?: number;
+  /**
+   * Parked on a person (owner, 2026-11-10): "owner" waits for the owner
+   * (status waiting-owner, or an open decision or approval), "blocked" is
+   * blocked. No work runs: `at` is when the reminder goes off, not an end.
+   * Drawn hollow with no progress fill; never the row the Gantt centres on.
+   */
+  parked?: "owner" | "blocked";
+  /** It asks the owner to decide (kind decision): a red "?" before its name, not "!". */
+  question?: boolean;
+};
+
 export type TreeNode = {
   title: string;
   /** From the box: undefined when the item has none. */
@@ -67,6 +124,10 @@ export type TreeNode = {
   note?: string;
   /** The `≈` lines, by locale (bare `≈` is "zh"). */
   summaries?: Record<string, TreeSummary>;
+  /** Laid over by the live progress hub (lib/progress-tree.ts): an agent reported it. */
+  live?: boolean;
+  /** A live node with an estimate (eta.ts): the bar's and the ETA ping's data. */
+  eta?: TreeEta;
   links: TreeLink[];
   children: TreeNode[];
 };
@@ -323,6 +384,12 @@ export type FrontierOptions = {
   locale?: string;
   /** Titles from the top down to the subtree to look at (default: all). */
   scope?: string[];
+  /**
+   * Only the items the live hub reported (`TreeNode.live`), and a ≈ summary
+   * even for one item: the minimized bar's frontier, which never shows a
+   * bundled outline's stale items or a raw title.
+   */
+  live?: boolean;
 };
 
 /** `[~]` first, then not started, blocked, done: the order inside an `(any order)` parent. */
@@ -392,9 +459,10 @@ function entry(
   pick: Walked,
   key: keyof TreeSummary,
   locales: string[],
+  always = false,
 ): FrontierEntry {
   const e: FrontierEntry = { ...strip(pick), count: group.length, items: group.map(strip) };
-  if (group.length > 1) {
+  if (group.length > 1 || always) {
     const s = summaryFor(group, key, locales);
     if (s) e.summary = s;
   }
@@ -414,7 +482,8 @@ export function frontier(input: TreeNode | TreeNode[], opts: FrontierOptions = {
     root = hit;
   }
   const locales = localeChain(opts.locale);
-  const all = walk(root);
+  const all = opts.live ? walk(root).filter((w) => w.node.live) : walk(root);
+  const one = !!opts.live;
   const out: Frontier = {};
 
   const done = all.filter((w) => w.node.status === "done");
@@ -423,19 +492,19 @@ export function frontier(input: TreeNode | TreeNode[], opts: FrontierOptions = {
     const pick = dated.length
       ? dated.reduce((a, b) => (b.node.doneAt! >= a.node.doneAt! ? b : a))
       : done[done.length - 1];
-    out.done = entry(done, pick!, "done", locales);
+    out.done = entry(done, pick!, "done", locales, one);
   }
 
   const owner = all.filter((w) => w.node.needsOwner && w.node.status !== "done");
   const doing = [...owner, ...all.filter((w) => w.node.status === "doing" && !w.node.needsOwner)];
-  if (doing.length) out.doing = entry(doing, doing[0]!, "doing", locales);
+  if (doing.length) out.doing = entry(doing, doing[0]!, "doing", locales, one);
 
   const next = all.filter((w) => w.node.status === "open" && !w.node.needsOwner);
   if (next.length) {
     // The first not started after the item in progress (when that is an agent's).
     const now = out.doing && !out.doing.node.needsOwner ? all.indexOf(doing[0]!) : -1;
     const pick = next.find((w) => all.indexOf(w) > now) ?? next[0];
-    out.next = entry(next, pick!, "next", locales);
+    out.next = entry(next, pick!, "next", locales, one);
   }
   return out;
 }

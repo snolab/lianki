@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { shouldAdvance } from "@/lib/words/advance";
+import { stubGlobals } from "./support/globals";
+import { advanceTop, keyGradeMove, shouldAdvance } from "@/lib/words/advance";
 import {
   applyMotionAttr,
   installMotionAttr,
@@ -26,6 +27,45 @@ describe("auto-advance (owner, 2026-10-30)", () => {
   });
   test("re-grading a card already graded stays put", () => {
     expect(shouldAdvance(new Map([[3, { rating: 1 }]]), 3)).toBe(false);
+  });
+});
+
+describe("grade keys 1–4 (owner, 2026-11-04)", () => {
+  test("a word not graded yet: scroll like the swipe, cursor to the next", () => {
+    expect(keyGradeMove(new Map(), 3, false)).toEqual({ grade: true, next: true, scroll: true });
+    expect(keyGradeMove(new Map([[2, 1]]), 3, false).scroll).toBe(true);
+  });
+  test("a correction: cursor to the next, the view does not scroll", () => {
+    expect(keyGradeMove(new Map([[3, 1]]), 3, false)).toEqual({
+      grade: true,
+      next: true,
+      scroll: false,
+    });
+  });
+  test("a locked 回来了 slip: nothing grades, nothing moves (#427)", () => {
+    expect(keyGradeMove(new Map([[3, 1]]), 3, true)).toEqual({
+      grade: false,
+      next: false,
+      scroll: false,
+    });
+  });
+});
+
+describe("advanceTop: one grade scrolls exactly one row (owner, 2026-10-31)", () => {
+  const o = { rowH: 44, max: 10_000, pending: null };
+  test("one row on from where the list rests", () => {
+    expect(advanceTop({ ...o, row: 5, scrollTop: 418 })).toBe(462);
+  });
+  test("a second advance for the same row is dropped", () => {
+    expect(advanceTop({ ...o, row: 5, scrollTop: 430, pending: { row: 5, top: 462 } })).toBe(null);
+  });
+  test("while the last advance is on its way, the step is from its target", () => {
+    // Mid-way (440 of 418 → 462): the next row lands at 506, not 484.
+    expect(advanceTop({ ...o, row: 6, scrollTop: 440, pending: { row: 5, top: 462 } })).toBe(506);
+  });
+  test("never past the end of the list, never above the top", () => {
+    expect(advanceTop({ ...o, row: 5, scrollTop: 990, max: 1000 })).toBe(1000);
+    expect(advanceTop({ ...o, row: 0, scrollTop: 0, max: -5 })).toBe(0);
   });
 });
 
@@ -78,15 +118,16 @@ describe("motion-pref in a browser", () => {
   });
   test("the system's reduced motion, and its changes, reach subscribers", () => {
     const g = globalThis as { matchMedia?: unknown };
-    const saved = g.matchMedia;
     let reduce = true;
     const listeners = new Set<() => void>();
-    g.matchMedia = () => ({
-      get matches() {
-        return reduce;
-      },
-      addEventListener: (_: string, l: () => void) => listeners.add(l),
-      removeEventListener: (_: string, l: () => void) => listeners.delete(l),
+    const restore = stubGlobals({
+      matchMedia: () => ({
+        get matches() {
+          return reduce;
+        },
+        addEventListener: (_: string, l: () => void) => listeners.add(l),
+        removeEventListener: (_: string, l: () => void) => listeners.delete(l),
+      }),
     });
     try {
       expect(systemReducedMotion()).toBe(true);
@@ -105,7 +146,7 @@ describe("motion-pref in a browser", () => {
       expect(systemReducedMotion()).toBe(false);
       subscribeMotion(() => {})();
     } finally {
-      g.matchMedia = saved;
+      restore();
       motionStore.setState({ animations: "system" });
     }
   });

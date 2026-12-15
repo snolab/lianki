@@ -23,6 +23,11 @@ export type WordsUi = {
   anchors: Record<string, string>;
   /** List picker: the groups this tab has folded shut (their ids). */
   collapsed: string[];
+  /**
+   * Per scoped review (the reader's word review, its `scope.key`): the card
+   * in focus (keyOf), a pointer, never the card. Restored when it opens again.
+   */
+  focus: Record<string, string>;
 };
 
 const INITIAL: WordsUi = {
@@ -31,6 +36,7 @@ const INITIAL: WordsUi = {
   helpOpen: false,
   anchors: {},
   collapsed: [],
+  focus: {},
 };
 
 /** Folded groups remembered per tab; ids beyond this are dropped. */
@@ -47,12 +53,16 @@ export function cleanWordsUi(raw: unknown): Partial<WordsUi> {
     out.listId = v.listId;
   if (typeof v.settingsOpen === "boolean") out.settingsOpen = v.settingsOpen;
   if (typeof v.helpOpen === "boolean") out.helpOpen = v.helpOpen;
-  if (v.anchors && typeof v.anchors === "object" && !Array.isArray(v.anchors))
-    out.anchors = Object.fromEntries(
-      Object.entries(v.anchors as Record<string, unknown>)
+  const strings = (x: unknown) =>
+    Object.fromEntries(
+      Object.entries(x as Record<string, unknown>)
         .filter((e): e is [string, string] => typeof e[1] === "string")
         .slice(-MAX_ANCHORS),
     );
+  if (v.anchors && typeof v.anchors === "object" && !Array.isArray(v.anchors))
+    out.anchors = strings(v.anchors);
+  if (v.focus && typeof v.focus === "object" && !Array.isArray(v.focus))
+    out.focus = strings(v.focus);
   if (Array.isArray(v.collapsed))
     out.collapsed = v.collapsed
       .filter((x): x is string => typeof x === "string" && x.length <= 64)
@@ -78,6 +88,18 @@ export function setAnchor(store: UiStore<WordsUi>, listId: string, key: string |
   store.setState({ anchors: next });
 }
 
+/** Remember the card in focus in a scoped review (its `scope.key`). */
+export function setFocusKey(store: UiStore<WordsUi>, scope: string, key: string) {
+  const { focus } = store.getState();
+  if (focus[scope] === key) return;
+  const next = { ...focus };
+  delete next[scope];
+  next[scope] = key;
+  const keys = Object.keys(next);
+  for (const k of keys.slice(0, Math.max(0, keys.length - MAX_ANCHORS))) delete next[k];
+  store.setState({ focus: next });
+}
+
 /**
  * The scrollTop that puts the anchored word just under the toolbar, or null
  * when it is gone from the queue (graded since, or another session).
@@ -90,6 +112,17 @@ export function anchorTop(
   const top = o.pad + index * o.rowH - o.barTop;
   return Math.max(0, o.max === undefined ? top : Math.min(o.max, top));
 }
+
+/**
+ * The scrollTop that opens a list with its first card in the middle of the
+ * screen (owner, 2026-11-07 17:50 JST: "进入复习列表应该把第一张卡滚动到屏幕中间而不是在顶上").
+ * Computed, not measured: the rows are windowed, so the first one may not be
+ * rendered yet, and the opening sets it at once (no animation, so reduced
+ * motion has nothing to skip). The over-scroll above the first row
+ * (OVERSCROLL_FRACTION of the height) always leaves room for it.
+ */
+export const centredTop = (o: { pad: number; rowH: number; viewH: number }) =>
+  Math.max(0, Math.round(o.pad + o.rowH / 2 - o.viewH / 2));
 
 /** The index of the row at the top of the screen, for a scrollTop. */
 export const topIndex = (scrollTop: number, o: { pad: number; rowH: number; barTop: number }) =>

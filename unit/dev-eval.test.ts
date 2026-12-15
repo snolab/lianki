@@ -42,6 +42,38 @@ describe("parseControllerMessage", () => {
     expect(r.ok && r.value.type === "eval" && r.value.target).toBe("iPhone");
   });
 
+  it("say keeps quiet / loud only as true; loud wins over quiet", () => {
+    const say = (extra: object) => {
+      const r = parseControllerMessage(JSON.stringify({ type: "say", text: "hi", ...extra }));
+      return r.ok ? r.value : null;
+    };
+    expect(say({ quiet: true })).toEqual({ type: "say", text: "hi", quiet: true });
+    // An old `loud` is dropped (it means nothing now); quiet still holds beside it.
+    expect(say({ loud: true })).toEqual({ type: "say", text: "hi" });
+    expect(say({ quiet: true, loud: true })).toEqual({ type: "say", text: "hi", quiet: true });
+    expect(say({ quiet: "true", loud: 1 })).toEqual({ type: "say", text: "hi" });
+    expect(say({ quiet: false })).toEqual({ type: "say", text: "hi" });
+  });
+
+  it("say cut: only supersede or interject; anything else refused", () => {
+    const say = (extra: object) =>
+      parseControllerMessage(JSON.stringify({ type: "say", text: "hi", ...extra }));
+    const ok = (extra: object) => {
+      const r = say(extra);
+      return r.ok ? r.value : null;
+    };
+    expect(ok({ cut: "supersede" })).toEqual({ type: "say", text: "hi", cut: "supersede" });
+    expect(ok({ cut: "interject", quiet: true })).toEqual({
+      type: "say",
+      text: "hi",
+      quiet: true,
+      cut: "interject",
+    });
+    expect(ok({})).toEqual({ type: "say", text: "hi" });
+    for (const cut of [true, false, "true", "Supersede", 1, null, ["supersede"]])
+      expect(say({ cut }).ok).toBe(false);
+  });
+
   it("refuses anything else", () => {
     expect(parseControllerMessage("nope").ok).toBe(false);
     expect(parseControllerMessage('{"type":"allow","pair":"x"}').ok).toBe(false);
@@ -242,6 +274,16 @@ describe("reading replies aloud", () => {
     expect(pickLang("已经修好了")).toBe("zh-CN");
     expect(pickLang("漢字")).toBe("zh-CN");
     expect(pickLang("고쳤어요")).toBe("ko-KR");
+    // A Chinese line quoting a katakana shop name or a Japanese UI label stays Chinese (owner, 2026-11-15).
+    expect(pickLang("我这就在你的 Chrome 里翻ライフ的订单配车，付款前给你一张卡片确认。")).toBe(
+      "zh-CN",
+    );
+    expect(pickLang("首页显示「こんにちは, ログイン」，所以读不到订单，购物车没动。")).toBe(
+      "zh-CN",
+    );
+    // A real Japanese sentence with kanji is still Japanese.
+    expect(pickLang("注文履歴を確認しました。")).toBe("ja-JP");
+    expect(pickLang("カートに入れました")).toBe("ja-JP");
     expect(pickLang("")).toBe("en-US");
   });
 
