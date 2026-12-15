@@ -890,6 +890,8 @@ describe("what is wired to the lock", () => {
       "SYNC",
       "PARTNER FRAME",
       "PILL CHAT",
+      "PORTABLE LI",
+      "PILL CHAT SITES",
     ]);
   });
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { useUi } from "@lianki/ui-state";
+import { windowRows } from "@snomiao/rgui/gantt";
 import { Disclosure, Icon } from "./icons";
 import {
   type CSSProperties,
@@ -27,6 +28,8 @@ import {
   type GanttAxis,
   type GanttScale,
   axisLabel,
+  doneVsEstimate,
+  doneVsLabel,
   ganttBar,
   ganttColor as c,
   ganttSpan,
@@ -60,6 +63,7 @@ import {
   pinchScrollTop,
   pinchStart,
   pinchView,
+  type PinchDirection,
   rowsRange,
   scaleExtend,
   scaleTicks,
@@ -95,7 +99,6 @@ import { ganttGroupsUi, ganttPrefs } from "./ui-store";
 import { readGanttHideDone, writeGanttHideDone } from "./gantt-settings";
 import {
   GANTT_STATUS_COLORS,
-  GANTT_STATUS_FALLBACK_LABELS,
   GANTT_STATUS_KEYS,
   type GanttStatusKey,
   type TaskStateSegment,
@@ -144,6 +147,13 @@ type Strings = Pick<
   | "etaGanttScale"
   | "etaGanttLinear"
   | "etaGanttLog"
+  | "etaGanttNow"
+  | "etaGanttStatusDoing"
+  | "etaGanttStatusReview"
+  | "etaGanttStatusWaiting"
+  | "etaGanttStatusWaitingOwner"
+  | "etaGanttStatusBlocked"
+  | "etaGanttStatusDone"
   | "etaGanttSettings"
   | "etaGanttHideDone"
   | "etaGanttHide"
@@ -187,15 +197,11 @@ const reducedMotion = () =>
 function OffArrow({
   side,
   label,
-  scrollX,
-  viewW,
   h,
   onReveal,
 }: {
   side: OffSide;
   label: string;
-  scrollX: number;
-  viewW: number;
   h: number;
   onReveal: () => void;
 }) {
@@ -207,10 +213,16 @@ function OffArrow({
       aria-label={label}
       title={label}
       onClick={onReveal}
-      className="absolute flex items-center justify-center rounded-sm p-0"
+      className="flex shrink-0 items-center justify-center rounded-sm p-0 focus-visible:outline focus-visible:outline-2"
       style={{
-        left: side === "earlier" ? scrollX : scrollX + viewW - OFF_ARROW_W,
-        top: 0,
+        position: "sticky",
+        top: AXIS_H,
+        left: side === "earlier" ? 0 : undefined,
+        right: side === "later" ? 0 : undefined,
+        order: side === "earlier" ? -1 : 1,
+        marginLeft: side === "later" ? "auto" : undefined,
+        marginRight: side === "earlier" ? -OFF_ARROW_W : undefined,
+        alignSelf: "flex-start",
         width: OFF_ARROW_W,
         height: Math.min(h, ROW_H),
         zIndex: 4,
@@ -243,7 +255,8 @@ const CHILD_INDENT = "2.75rem";
 /** The scroller's own touch-action: native pan, no page zoom (the double-tap drag sets none while armed). */
 const PAN = "pan-x pan-y";
 
-/** The ▸/▾ button's width (its height takes the row; .tap-40 makes it 40 px tall to the touch). */
+/** A disclosure keeps its 40px touch target inside its category row. */
+const GROUP_CONTROL_H = 40;
 const TOGGLE_W = 28;
 /** A slice's tap area is at least this wide (px), however short its bar. */
 const SLICE_MIN_HIT = 12;
@@ -252,7 +265,9 @@ const PICKED_MS = 2_000;
 
 /** A line's height: a folded parent grows with its lanes (gantt-groups.ts groupRowH), scaled with `rowH`. */
 const lineH = (l: GanttLine, rowH = ROW_H) =>
-  l.kind === "group" && !l.open ? Math.round(groupRowH(l.lanes, ROW_H) * (rowH / ROW_H)) : rowH;
+  l.kind === "group"
+    ? Math.max(GROUP_CONTROL_H, l.open ? rowH : Math.round(groupRowH(l.lanes, ROW_H) * (rowH / ROW_H)))
+    : rowH;
 
 /** A row's state, for its styles and the QA. */
 const stateOf = (t: EtaTask, now: number) =>
@@ -317,6 +332,9 @@ function TaskTime({
     );
   }
   const late = !t.done && isLate(left);
+  // A finished task: its estimate vs what it took ("30M→45M"), after "done".
+  const v = doneVsEstimate(t);
+  const eva = v ? doneVsLabel(v, compactTime) : null;
   return (
     <span
       data-testid="debug-chat-gantt-time"
@@ -325,16 +343,31 @@ function TaskTime({
       style={late ? { color: c("late"), fontWeight: 600 } : undefined}
     >
       {t.done ? strings.etaDone : etaLabel(t, now)}
+      {eva && (
+        <span
+          data-testid="debug-chat-gantt-estimate-vs-actual"
+          data-over={eva.over || undefined}
+          style={{ color: c(eva.over ? "late" : "muted"), fontWeight: eva.over ? 600 : undefined }}
+        >
+          {` · ${eva.text}`}
+        </span>
+      )}
     </span>
   );
 }
 
+/** Only recorded phases may fill a parked bar; otherwise it stays hollow. */
+function barStateSegments(t: EtaTask, axis: GanttAxis, now: number, labels?: Record<GanttStatusKey, string>) {
+  // Preserve the hollow parked style when no historical phase was recorded.
+  if (t.queued || (isParked(t) && !(t.ticks ?? []).some((ev) =>
+    ev.kind === "status" && typeof ev.status === "string" && ev.at <= Math.max(t.start, t.at)
+  ))) return [];
+  return computeStateSegments(t, axis, now, labels);
+}
+
 /**
- * One task's bar in a box of its row (`top`, `h` px): the whole row (a task's
- * own row, an open parent's roll-up), or one lane of a folded parent
- * ("slice": thinner underline, no percent or arrow, no ghost). The ghost of
- * the original plan, the P5 → P95 tail, the bar (queued dashed, parked
- * hollow), the progress underline tinted by its pace, the overrun.
+ * One task's marks in its own row, an open parent's roll-up or a folded slice:
+ * plan ghost, P5→P95 tail, status phases, progress underline and overrun.
  */
 function barMarks(
   t: EtaTask,
@@ -344,6 +377,7 @@ function barMarks(
   top: number,
   h: number,
   mode: "row" | "slice",
+  labels: Record<GanttStatusKey, string>,
   onSelectSegment?: (info: { task: EtaTask; seg: TaskStateSegment } | null) => void,
 ) {
   const b = ganttBar(t, axis, now);
@@ -352,7 +386,7 @@ function barMarks(
   // changes the hook count with the row count and React throws when the Gantt
   // opens ("Rendered more hooks than during the previous render", owner's phone,
   // 2026-11-15 22:1x JST).
-  const segments = computeStateSegments(t, axis, now);
+  const segments = barStateSegments(t, axis, now, labels);
   // A range's tail (P5 → P95) on a running bar; queued, parked and done draw whole.
   const tail = !t.done && !t.queued && !parked ? b.w - b.solid : 0;
   // The original plan as a ghost; a done task's bar is how it really ran, so with no
@@ -395,7 +429,7 @@ function barMarks(
         />
       )}
       <span
-        aria-hidden
+        aria-hidden={segments.length === 0 || t.queued || undefined}
         data-testid={testid("bar")}
         className={`absolute overflow-hidden ${tail > 0 ? "rounded-s-sm" : "rounded-sm"}`}
         style={{
@@ -407,16 +441,17 @@ function barMarks(
           ...(parked ? parkedBar(c("bar"), c("muted")) : {}),
         }}
       >
-        {!parked &&
-          !t.queued &&
+        {!t.queued &&
           segments.length > 0 &&
           segments.map((seg, i) => {
             const segLeft = Math.max(0, seg.x - b.x);
             const segW = Math.max(1, Math.min(seg.w, (tail > 0 ? b.solid : b.w) - segLeft));
             const tooltip = `${seg.label} · ${seg.durationLabel}`;
             return (
-              <span
+              <button
                 key={`${seg.status}:${seg.from}:${i}`}
+                type="button"
+                tabIndex={mode === "slice" ? -1 : 0}
                 data-testid="debug-chat-gantt-state-segment"
                 data-status={seg.status}
                 title={tooltip}
@@ -430,6 +465,8 @@ function barMarks(
                   left: segLeft,
                   width: segW,
                   background: seg.color,
+                  border: 0,
+                  padding: 0,
                 }}
               />
             );
@@ -522,6 +559,14 @@ export function GanttFull({
   /** The categories (gantt-groups.ts): the default table, or a config-store value. */
   groups?: readonly GanttGroupDef[];
 }) {
+  const statusLabels = useMemo<Record<GanttStatusKey, string>>(() => ({
+    doing: strings.etaGanttStatusDoing,
+    review: strings.etaGanttStatusReview,
+    waiting: strings.etaGanttStatusWaiting,
+    "waiting-owner": strings.etaGanttStatusWaitingOwner,
+    blocked: strings.etaGanttStatusBlocked,
+    done: strings.etaGanttStatusDone,
+  }), [strings]);
   const [hideDone, setHideDone] = useState(readGanttHideDone);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [rowH, setRowH] = useState(ROW_H);
@@ -547,10 +592,12 @@ export function GanttFull({
       tops.push(y);
       y += h + ROW_GAP;
     }
-    return { hs, tops, total: y };
+    return { hs, tops, offsets: [...tops, y], total: y };
   }, [lines, rowH]);
   const linesRef = useRef({ lines, geo, groups });
+  const layoutRef = useRef({ rowH, groupsOpen });
   linesRef.current = { lines, geo, groups };
+  layoutRef.current = { rowH, groupsOpen };
   const scale = useUi(ganttPrefs(), (s) => s.scale);
   /** This device's zoom overrides (ui-store.ts ganttPrefs), else the defaults. */
   const fitP = useUi(ganttPrefs(), (s) => s.fitPercentile);
@@ -564,21 +611,33 @@ export function GanttFull({
   const pending = useRef<number | null>(null);
   /** A scrollTop to apply with it (open: the focus row centred). */
   const pendingTop = useRef<number | null>(null);
+  /** Re-evaluate a pinch anchor after React commits new category/row geometry. */
+  const pendingPinchTop = useRef<{
+    anchor: Omit<Parameters<typeof pinchScrollTop>[0], "total1">;
+    rowH: number;
+    open: readonly string[];
+  } | null>(null);
   /** The view's height: the blank space at the head and tail of the rows is a share of it. */
   const [viewH, setViewH] = useState(0);
   const [axis, setAxis] = useState<GanttAxis | null>(null);
   const [scrollX, setScrollX] = useState(0);
+  const [scrollY, setScrollY] = useState(0);
   const [w, setW] = useState(0);
   const [charPx, setCharPx] = useState(CHAR_PX);
   /** The tapped tick's change id: its group is shown, its ticks marked on every row. */
   const [sel, setSel] = useState<string | null>(null);
+  const [segment, setSegment] = useState<{ task: EtaTask; seg: TaskStateSegment } | null>(null);
+  const selectSegment = useCallback((info: { task: EtaTask; seg: TaskStateSegment } | null) => {
+    setSel(null);
+    setSegment(info);
+  }, []);
   const group = useMemo(
     () =>
       sel ? tickGroup(rows.map((r) => ({ ...r, title: splitTitle(r.title).name })), sel) : null,
     [rows, sel],
   );
-  const selRef = useRef(sel);
-  selRef.current = sel;
+  const noteOpen = useRef(false);
+  noteOpen.current = Boolean(sel || segment);
 
   const commit = useCallback((next: { axis: GanttAxis; scrollLeft: number }) => {
     const v = view.current;
@@ -604,6 +663,7 @@ export function GanttFull({
   scaleRef.current = scale;
   /** Now centred, the focus row centred, zoomed to fit (gantt-view.ts homeView). */
   const home = useCallback((el: HTMLDivElement) => {
+    pendingPinchTop.current = null;
     const width = el.clientWidth;
     const rs = rowsRef.current;
     const t = nowRef.current;
@@ -667,12 +727,21 @@ export function GanttFull({
       el.scrollTop = pendingTop.current;
       pendingTop.current = null;
     }
-  }, [axis, viewH, rowH]);
+    const pinchTop = pendingPinchTop.current;
+    if (pinchTop && pinchTop.rowH === rowH &&
+      pinchTop.open.length === groupsOpen.length &&
+      pinchTop.open.every((id, i) => id === groupsOpen[i])) {
+      el.scrollTop = pinchScrollTop({ ...pinchTop.anchor, total1: geo.total });
+      pendingPinchTop.current = null;
+    }
+    setScrollY(el.scrollTop);
+  }, [axis, viewH, geo, rowH, groupsOpen]);
 
   const onScroll = useCallback(() => {
     const el = scroller.current;
     const v = view.current;
     if (!el || !v || pending.current !== null) return;
+    setScrollY(el.scrollTop);
     v.scrollLeft = el.scrollLeft;
     setScrollX(el.scrollLeft);
     const next = scaleExtend(v.axis, el.scrollLeft, v.w);
@@ -711,6 +780,7 @@ export function GanttFull({
       open0: readonly string[];
       targetGroup: string | null;
       now: ReturnType<typeof pinchOf>;
+      locked: PinchDirection;
     } | null = null;
     let gesture = 1;
     /** Two fingers are down: iOS's gesture events then only stop the page zoom (no second zoom). */
@@ -740,7 +810,8 @@ export function GanttFull({
         // categories (rgui semantic zoom, row under cy0 back under cy).
         const p = pinch.now;
         const v = view.current;
-        const { fx, fy } = pinchFactors(pinch.p0, p);
+        const { dir, fx, fy } = pinchFactors(pinch.p0, p, pinch.locked);
+        pinch.locked = dir;
         if (v) {
           commit(pinchView(pinch.from, fx, viewX(p.cx), v.w, nowRef.current));
         }
@@ -752,32 +823,34 @@ export function GanttFull({
           fy,
         });
         const curOpen = ganttGroupsUi().getState().open;
-        if (
+        const groupsChanged =
           nextOpen.length !== curOpen.length ||
-          nextOpen.some((id, idx) => id !== curOpen[idx])
-        ) {
-          ganttGroupsUi().setState({ open: nextOpen });
-        }
+          nextOpen.some((id, idx) => id !== curOpen[idx]);
         const nextRowH = pinchRowHeight(pinch.rowH0, fy);
-        const total1 = linesRef.current.lines.reduce(
-          (sum, l) => sum + lineH(l, nextRowH) + ROW_GAP,
-          0,
-        );
         const originY = AXIS_H + ROW_GAP + Math.round(GANTT_END_SPACE * el.clientHeight);
-        const nextTop = pinchScrollTop({
+        const anchor = {
           top0: pinch.top0,
           anchorY0: pinch.anchorY0,
           anchorY: viewY(p.cy),
           originY,
           total0: pinch.total0,
-          total1,
-        });
+        };
+        const rendered = layoutRef.current;
+        const needsLayout = nextRowH !== rendered.rowH ||
+          nextOpen.length !== rendered.groupsOpen.length ||
+          nextOpen.some((id, idx) => id !== rendered.groupsOpen[idx]);
+        if (needsLayout) {
+          pendingPinchTop.current = { anchor, rowH: nextRowH, open: nextOpen };
+        } else {
+          pendingPinchTop.current = null;
+          el.scrollTop = pinchScrollTop({ ...anchor, total1: linesRef.current.geo.total });
+        }
+        // Set the anchor before scheduling React; disclosure may change geometry
+        // even when rowH is already at its minimum or maximum.
+        if (groupsChanged) ganttGroupsUi().setState({ open: nextOpen });
         if (nextRowH !== rowHRef.current) {
           rowHRef.current = nextRowH;
-          pendingTop.current = nextTop;
           setRowH(nextRowH);
-        } else {
-          el.scrollTop = nextTop;
         }
         return;
       }
@@ -817,6 +890,7 @@ export function GanttFull({
         open0: ganttGroupsUi().getState().open,
         targetGroup: pinchGroupAt(ls, g, top + anchorY0 - originY),
         now: p,
+        locked: "none",
       };
     };
     const start = (e: TouchEvent) => {
@@ -961,7 +1035,10 @@ export function GanttFull({
       e.preventDefault();
       e.stopImmediatePropagation();
       // A tick's note open: Escape closes it first.
-      if (selRef.current) setSel(null);
+      if (noteOpen.current) {
+        setSel(null);
+        setSegment(null);
+      }
       else close.current();
     };
     window.addEventListener("keydown", key, true);
@@ -1002,8 +1079,6 @@ export function GanttFull({
       <OffArrow
         side={side}
         label={label}
-        scrollX={scrollX}
-        viewW={w}
         h={h}
         onReveal={() => reveal(bar)}
       />
@@ -1046,11 +1121,13 @@ export function GanttFull({
   }, [picked]);
 
   const width = axis ? scaleWidth(axis) : 0;
-  const ticks = axis ? scaleTicks(axis, scrollX, w, now, charPx) : [];
+  const ticks = axis ? scaleTicks(axis, scrollX, w, now, charPx, strings.etaGanttNow) : [];
   const nowX = axis ? scaleX(axis, now, now) : 0;
   /** Blank space at the head and the tail of the rows (GANTT_END_SPACE of the view). */
   const endSpace = Math.round(GANTT_END_SPACE * viewH);
   const bodyH = geo.total + 2 * endSpace;
+  const rowOrigin = AXIS_H + ROW_GAP + endSpace;
+  const visibleRows = windowRows(lines.length, geo.offsets, Math.max(0, scrollY + AXIS_H - rowOrigin), Math.max(0, viewH - AXIS_H));
 
   return (
     <div
@@ -1116,7 +1193,7 @@ export function GanttFull({
           className="tap-40 rounded px-2 py-1 font-semibold"
           style={{ color: c("late"), border: `1px solid ${c("late")}`, background: "transparent" }}
         >
-          Now
+          {strings.etaGanttNow}
         </button>
         <button
           type="button"
@@ -1214,7 +1291,7 @@ export function GanttFull({
                     background: `light-dark(${GANTT_STATUS_COLORS[k].light}, ${GANTT_STATUS_COLORS[k].dark})`,
                   }}
                 />
-                {GANTT_STATUS_FALLBACK_LABELS[k]}
+                {statusLabels[k]}
               </span>
             ))}
           </div>
@@ -1240,6 +1317,8 @@ export function GanttFull({
           data-testid="debug-chat-gantt-content"
           data-scale={scale}
           data-row-h={rowH}
+          data-rows-height={geo.total}
+          data-line-count={lines.length}
           style={{ position: "relative", width: Math.max(width, w), minHeight: AXIS_H + bodyH }}
         >
           {/* The axis: sticky at the top while the rows scroll under it. */}
@@ -1268,7 +1347,7 @@ export function GanttFull({
                   fontWeight: t.now ? 700 : 400,
                 }}
               >
-                {t.label}
+                {t.now ? strings.etaGanttNow : t.label}
               </span>
             ))}
             {/* Now, labelled even between ticks. */}
@@ -1283,7 +1362,7 @@ export function GanttFull({
                   color: c("late"),
                 }}
               >
-                Now
+                {strings.etaGanttNow}
               </span>
             )}
           </div>
@@ -1309,10 +1388,13 @@ export function GanttFull({
           <ul
             data-testid="debug-chat-gantt-rows"
             className="relative m-0 list-none p-0"
-            style={{ paddingTop: ROW_GAP + endSpace, paddingBottom: endSpace }}
+            data-window-start={visibleRows.start}
+            data-window-end={visibleRows.end}
+            style={{ height: bodyH + ROW_GAP }}
           >
             {axis &&
-              lines.map((l, li) => {
+              lines.slice(visibleRows.start, visibleRows.end).map((l, wi) => {
+                const li = wi + visibleRows.start;
                 const h = geo.hs[li]!;
                 if (l.kind === "task") {
                   const t = l.task;
@@ -1325,17 +1407,20 @@ export function GanttFull({
                       key={l.key}
                       data-testid="debug-chat-gantt-row"
                       data-id={t.id}
+                      aria-setsize={lines.length}
+                      aria-posinset={li + 1}
                       data-state={stateOf(t, now)}
                       data-group={l.group ?? undefined}
                       data-picked={on || undefined}
                       className="relative flex items-center"
                       style={{
+                        position: "absolute", left: 0, right: 0,
+                        top: ROW_GAP + endSpace + geo.tops[li]!,
                         height: h,
-                        marginBottom: ROW_GAP,
                         ...(on ? { outline: `2px solid ${c("muted")}`, outlineOffset: -2 } : {}),
                       }}
                     >
-                      {barMarks(t, axis, now, nowX, 0, h, "row")}
+                      {barMarks(t, axis, now, nowX, 0, h, "row", statusLabels, selectSegment)}
                       {offArrow(tBar, splitTitle(t.title).name, h)}
                       {(t.ticks ?? []).map((ev, i) => {
                         // The estimate's history: a short tick per event; one action's line up.
@@ -1350,9 +1435,12 @@ export function GanttFull({
                             data-kind={ev.kind}
                             data-change={ev.changeId}
                             data-selected={sel1 || undefined}
-                            aria-label={`${axisLabel(ev.at - now)} · ${ev.by}`}
+                            aria-label={`${Math.abs(ev.at - now) < 30_000 ? strings.etaGanttNow : axisLabel(ev.at - now)} · ${ev.by}`}
                             aria-pressed={sel1}
-                            onClick={() => setSel(sel1 ? null : ev.changeId)}
+                            onClick={() => {
+                              setSegment(null);
+                              setSel(sel1 ? null : ev.changeId);
+                            }}
                             className="absolute p-0"
                             style={{
                               left: x - TICK_HIT / 2,
@@ -1418,12 +1506,14 @@ export function GanttFull({
                     key={l.key}
                     data-testid="debug-chat-gantt-group"
                     data-id={l.def.id}
+                    aria-setsize={lines.length}
+                    aria-posinset={li + 1}
                     data-state={stateOf(p, now)}
                     data-open={l.open}
                     data-lanes={l.lanes}
                     data-count={l.children.length}
                     className="relative flex items-center"
-                    style={{ height: h, marginBottom: ROW_GAP }}
+                    style={{ position: "absolute", left: 0, right: 0, top: ROW_GAP + endSpace + geo.tops[li]!, height: h }}
                   >
                     {/* The parent's span: from its earliest start to its latest end. */}
                     <span
@@ -1441,15 +1531,19 @@ export function GanttFull({
                     />
                     {offArrow(pBar, name, h)}
                     {l.open
-                      ? barMarks(p, axis, now, nowX, 0, h, "row")
+                      ? barMarks(p, axis, now, nowX, 0, h, "row", statusLabels, selectSegment)
                       : l.children.map((x, i) => {
                           const lb = laneBox(l.lane[i]!, l.lanes, h);
+                          // A folded category may itself be taller than the view.
+                          // Keep its geometry, but only mount visible child lanes.
+                          const laneTop = rowOrigin + geo.tops[li]! + lb.top;
+                          if (laneTop + lb.h < scrollY + AXIS_H - rowH || laneTop > scrollY + viewH + rowH) return null;
                           const b = ganttBar(x, axis, now);
                           const mark = parkMark(x);
                           const { name: xn } = splitTitle(x.title);
                           return (
                             <Fragment key={x.id}>
-                              {barMarks(x, axis, now, nowX, lb.top, lb.h, "slice")}
+                              {barMarks(x, axis, now, nowX, lb.top, lb.h, "slice", statusLabels, selectSegment)}
                               {/* A tap on a slice opens its category and centres that task's row. */}
                               <button
                                 type="button"
@@ -1459,7 +1553,16 @@ export function GanttFull({
                                 data-state={stateOf(x, now)}
                                 aria-label={`${xn} · ${x.done ? strings.etaDone : etaLabel(x, now)}`}
                                 title={x.title}
-                                onClick={() => openChild(l.def.id, x.id)}
+                                onClick={(e) => {
+                                  // This hit layer covers the thin visual state segments.
+                                  // Keep slice disclosure and expose the phase tapped underneath.
+                                  const atX = e.clientX - e.currentTarget.getBoundingClientRect().left + b.x;
+                                  const seg = barStateSegments(x, axis, now, statusLabels).find(
+                                    (s) => atX >= s.x && atX < s.x + s.w,
+                                  );
+                                  if (seg && !x.queued) selectSegment({ task: x, seg });
+                                  openChild(l.def.id, x.id);
+                                }}
                                 className="absolute p-0"
                                 style={{
                                   left: b.x,
@@ -1572,8 +1675,8 @@ export function GanttFull({
           </ul>
         </div>
       </div>
-      {group && (
-        // A tapped tick: what that one action did across the rows.
+      {(group || segment) && (
+        // A tapped tick or status phase: details remain readable on touch devices.
         <div
           role="status"
           data-testid="debug-chat-gantt-tick-note"
@@ -1590,25 +1693,47 @@ export function GanttFull({
           }}
         >
           <div className="min-w-0 flex-1">
-            <div className="tabular-nums fs-10" style={{ color: c("muted") }}>
-              {axisLabel(group.at - now)} · {group.by.join(", ")}
-            </div>
-            <div dir="auto" data-testid="debug-chat-gantt-tick-text">
-              {tickGroupText(group, {
-                earlier: strings.etaTickEarlier,
-                later: strings.etaTickLater,
-                confirmed: strings.etaTickConfirmed,
-                set: strings.etaTickSet,
-                status: strings.etaTickStatus,
-              })}
-            </div>
+            {segment ? (
+              <>
+                <div dir="auto" data-testid="debug-chat-gantt-tick-text">
+                  {splitTitle(segment.task.title).name} · {statusLabels[segment.seg.status]} · {segment.seg.durationLabel}
+                </div>
+                <div className="tabular-nums fs-10" style={{ color: c("muted") }}>
+                  <time dateTime={new Date(segment.seg.from).toISOString()}>
+                    {new Date(segment.seg.from).toLocaleString()}
+                  </time>
+                  {" → "}
+                  <time dateTime={new Date(segment.seg.to).toISOString()}>
+                    {new Date(segment.seg.to).toLocaleString()}
+                  </time>
+                </div>
+              </>
+            ) : group ? (
+              <>
+                <div className="tabular-nums fs-10" style={{ color: c("muted") }}>
+                  {Math.abs(group.at - now) < 30_000 ? strings.etaGanttNow : axisLabel(group.at - now)} · {group.by.join(", ")}
+                </div>
+                <div dir="auto" data-testid="debug-chat-gantt-tick-text">
+                  {tickGroupText(group, {
+                    earlier: strings.etaTickEarlier,
+                    later: strings.etaTickLater,
+                    confirmed: strings.etaTickConfirmed,
+                    set: strings.etaTickSet,
+                    status: strings.etaTickStatus,
+                  })}
+                </div>
+              </>
+            ) : null}
           </div>
           <button
             type="button"
             data-testid="debug-chat-gantt-tick-close"
             aria-label={strings.etaTickClose}
             title={strings.etaTickClose}
-            onClick={() => setSel(null)}
+            onClick={() => {
+              setSel(null);
+              setSegment(null);
+            }}
             className="tap-40 shrink-0 rounded px-2"
             style={{ color: c("text"), background: "transparent", border: 0 }}
           >

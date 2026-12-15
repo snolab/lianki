@@ -56,6 +56,16 @@ const NOW = new Date("2026-11-10T07:00:00.000Z");
 const BY = "owner@x.com";
 
 beforeEach(() => clearConfigCache());
+test("pill snap settings are public, validated and default to inherited width / immediate activation", () => {
+  expect(CONFIG["chat.pillZoneEdgePx"].default).toBe(0);
+  expect(CONFIG["chat.pillZoneDwellMs"].default).toBe(0);
+  expect(PUBLIC_CONFIG_KEYS).toContain("chat.pillZoneEdgePx");
+  expect(PUBLIC_CONFIG_KEYS).toContain("chat.pillZoneDwellMs");
+  expect(parseConfigValue("chat.pillZoneDwellMs", -1).ok).toBe(false);
+  setPublicConfig({ "chat.pillZoneEdgePx": 48, "chat.pillZoneDwellMs": 300 });
+  expect(publicCfg("chat.pillZoneEdgePx")).toBe(48);
+  expect(publicCfg("chat.pillZoneDwellMs")).toBe(300);
+});
 afterEach(() => {
   clearConfigCache();
   setPublicConfig(null);

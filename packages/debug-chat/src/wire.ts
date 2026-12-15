@@ -47,6 +47,8 @@ export type Sender = {
  * (optional; absent on older lines and on the agent's) draws the avatar.
  */
 export type ChatMessage = {
+  /** Authored by the Learning Partner's hub, never copied from a page/token request. */
+  coordination?: import("../../../lib/partner-coordination").PartnerCoordination;
   /** Current durable thread version; identity and logical display time remain stable. */
   seq?: number;
   removed?: true;
@@ -201,7 +203,8 @@ export type ChatMessage = {
    * Files sent with the line (the + menu's File / Photo, paste, drop): the
    * host's upload ids and what each is. Never the bytes: the host stores
    * them and says where to fetch them (ChatFiles.url). Checked by
-   * cleanAttachments. Owner lines only, as the host's upload is.
+   * cleanAttachments. Any signed-in account's line; on a non-owner thread the
+   * hub keeps only ids that account owns (lib/inbox/thread-files.ts).
    */
   attachments?: AttachmentRef[];
   /** Safe mini app references normalized from agent app attachments; HTML is never on a chat line. */
@@ -232,6 +235,10 @@ export type ChatMessage = {
     code?: string;
     /** "main" / "blocked": the lane (or "owner") it is for. */
     lane?: string;
+    /** "blocked": the specific agent in that lane it waits on ("coco"). */
+    agent?: string;
+    /** "reply": the reminder line (its id) this agent's reply answers. */
+    re?: string;
   };
   /**
    * Stamped by the hub only (workers/push/src/lane-registry.ts): a system line
@@ -325,10 +332,12 @@ export type EchoMark = {
    * Which evidence (docs/echo-suppression.md, "The verdict"): "report" = a
    * page said it was playing these words then (lib/echo-reports.ts);
    * "landed" = the agent line or his line it copies landed lately; "self" =
-   * the Mac's voiceprint said it was our own TTS voice (signed). Absent on
-   * echoes kept before play reports.
+   * the Mac's voiceprint said it was our own TTS voice (signed); "window" =
+   * spoken while one of his pages played (or in its short tail), whatever
+   * the words; "noise" = a known STT hallucination while something played
+   * lately. Absent on echoes kept before play reports.
    */
-  layer?: "report" | "landed" | "self";
+  layer?: "report" | "landed" | "self" | "window" | "noise";
   /** The voice that played it (play-report.ts), with layer "report". */
   voice?: string;
   /** How long the utterance overlapped what played, ms, with layer "report". */
@@ -843,6 +852,14 @@ export type ChatStrings = {
   vpOn: string;
   vpOffState: string;
   dockResize: string;
+  /** Drag overlay label on the bottom-edge drop zone: dropping there fills the screen. Short noun phrase. */
+  snapFullscreen: string;
+  /** Drag overlay label on the right-edge drop zone: dropping there docks the chat as a right sidebar. Short. */
+  snapDockRight: string;
+  /** Drag overlay label on the bottom-right corner drop zone: dropping there minimizes the chat. Short verb. */
+  snapMinimize: string;
+  /** The chat menu's on/off row that docks the chat as a full-height right sidebar (wide screens). */
+  dockRight: string;
   vpPrint: string;
   /** Note in the voiceprint panel when Lianki's speech server (the service that turns speech into text and checks the voice) is not reachable; the mic button shows a green dot when it is. 'Lianki's speech server' is the company's own server; never name a person's computer. One sentence. */
   vpOff: string;
@@ -993,6 +1010,8 @@ export type ChatStrings = {
   /** Tooltip and screen-reader label of a tiny check mark after a voice-typed chat line: Lianki's speech server confirmed the line was spoken in his own voice. Short phrase, no full stop. */
   vpVerified: string;
   /** Tooltip and screen-reader name of the small coloured avatar on a voice-typed chat line that was spoken by someone other than the account's owner (a family member or guest near the mic; each such person gets their own stable colour and shape). It names that person without knowing who they are. Short noun phrase, no full stop: "Another voice". */
+  /** Sender name of the state tree's automatic reminder lines (with their tree avatar): "State tree reminder". */
+  stateTreeName: string;
   vpOtherVoice: string;
   /** Label of the folded one-line button for another person's voice in the chat log: "Another voice · tap to expand". */
   vpOtherVoiceFolded: string;
@@ -1034,6 +1053,8 @@ export type ChatStrings = {
   sharePage: string;
   /** One-line note in the pill's Li frame after Share page: this page has no http(s) address to share. One short sentence. */
   shareNoPage: string;
+  /** One-line note above the input in the pill's Li frame on another site: the line just typed could not be sent (it stays in the input). One short sentence, no blame. */
+  sendFailed: string;
   // Files attached to a message (files.ts; FileChips.tsx).
   /** Big hint over the chat while files are dragged over it: let go to attach them to the message. Short imperative phrase. */
   attachDrop: string;
@@ -1091,6 +1112,20 @@ export type ChatStrings = {
   etaGanttLinear: string;
   /** The other of the two buttons of that switch in the header of the full-screen task timeline (a Gantt chart): draws the time axis logarithmically, near times wide and far times compressed, so minutes and days fit one screen. A single short word for 'logarithmic' as on a chart's axis, abbreviated if usual (对数 in Chinese, 'Log' in English); the button is narrow. */
   etaGanttLog: string;
+  /** Header button and time-axis label on the full-screen task timeline: the present moment; tapping the button centres it. Short time label, not an instruction to act immediately. */
+  etaGanttNow: string;
+  /** Status label in the full-screen task timeline legend and task-phase tooltip or detail: work is actively running. Short status phrase, not a command. */
+  etaGanttStatusDoing: string;
+  /** Status label in the full-screen task timeline legend and task-phase tooltip or detail: work is awaiting review or automated checks. Short status phrase, not a command. */
+  etaGanttStatusReview: string;
+  /** Status label in the full-screen task timeline legend and task-phase tooltip or detail: work is waiting on an external event or queue. Short status phrase, not a command. */
+  etaGanttStatusWaiting: string;
+  /** Status label in the full-screen task timeline legend and task-phase tooltip or detail: work cannot continue until the current user acts. Address the user, not an administrator; short status phrase. */
+  etaGanttStatusWaitingOwner: string;
+  /** Status label in the full-screen task timeline legend and task-phase tooltip or detail: an obstacle prevents work from continuing. Short status adjective, not a command. */
+  etaGanttStatusBlocked: string;
+  /** Status label in the full-screen task timeline legend and task-phase tooltip or detail: the task is complete. Short past participle or status adjective, not a command. */
+  etaGanttStatusDone: string;
   /** Screen-reader label and tooltip of the gear button in the header of the full-screen timeline (Gantt): toggles the view settings panel. */
   etaGanttSettings: string;
   /** Section heading in the timeline settings panel for completed tasks visibility control. */
@@ -1208,6 +1243,10 @@ export const CHAT_STRINGS_EN: ChatStrings = {
   vpOn: "On",
   vpOffState: "Off",
   dockResize: "Resize chat sidebar",
+  snapFullscreen: "Full screen",
+  snapDockRight: "Sidebar",
+  snapMinimize: "Minimize",
+  dockRight: "Dock right",
   vpPrint: "{device}: {n} sentences",
   vpOff: "Needs Lianki's speech server (the green dot on the mic).",
   vpEnrol: "Enrol this device",
@@ -1260,6 +1299,7 @@ export const CHAT_STRINGS_EN: ChatStrings = {
   vpMacRecDeleted: "Recordings deleted from the speech servers.",
   vpMacRecKept: "The recordings stay on the speech servers.",
   vpVerified: "Your voice, verified",
+  stateTreeName: "State tree reminder",
   vpOtherVoice: "Another voice",
   vpVoiceCluster: "Voice {label}",
   vpHouseholdVoice: "Household voice",
@@ -1325,6 +1365,13 @@ export const CHAT_STRINGS_EN: ChatStrings = {
   etaGanttScale: "Time axis",
   etaGanttLinear: "Linear",
   etaGanttLog: "Log",
+  etaGanttNow: "Now",
+  etaGanttStatusDoing: "In progress",
+  etaGanttStatusReview: "Awaiting checks",
+  etaGanttStatusWaiting: "Waiting",
+  etaGanttStatusWaitingOwner: "Waiting for you",
+  etaGanttStatusBlocked: "Blocked",
+  etaGanttStatusDone: "Done",
   etaGanttSettings: "Timeline settings",
   etaGanttHideDone: "Completed tasks",
   etaGanttHide: "Hide",
@@ -1368,6 +1415,7 @@ export const CHAT_STRINGS_EN: ChatStrings = {
   shareSelection: "Share selection",
   sharePage: "Share page title and link",
   shareNoPage: "This page has no web link to share.",
+  sendFailed: "Your message was not sent. Try again.",
 };
 
 /** Most characters of a page selection attached to a line. */

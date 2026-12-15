@@ -71,6 +71,13 @@ const AGENT =
   "先放一个占位首页，通过 GitHub Actions 自动部署到 Cloudflare Pages，等域名解析好了再换成正式的首页。";
 /** What the Mac's mic made of it. */
 const HEARD = "先放一个占位首页，通过给他不爱可信自动部署";
+/** A worse garble of AGENT: under the report cut (0.6), over the window's (0.45). */
+const GARBLED = "先放一个站位手页，通过给他把阿克森自动部署到，等域名解析"; // 0.52
+/** His real question of 2026-11-26 05:09 JST (2713e7d1), folded by time alone that night. */
+const Q_2713 =
+  "Temper monkey跟Squid cat有什么区别?为什么Temper monkey可以,Squid cat不可以?我觉得应该是没有区别的。";
+/** A reply sharing a few of its words (0.328; that night's played line scored 0.308). */
+const PLAYED_2713 = "为什么 Tampermonkey 可以，ScriptCat 不可以，我先查一下。";
 
 let logs: string[];
 let spy: ReturnType<typeof spyOn>;
@@ -88,6 +95,7 @@ function setup(
   const all: Record<string, unknown> = {
     "voice.echo-dedupe": true,
     "voice.echo-reports": true,
+    "voice.echo-window": true,
     ...flags,
   };
   const history: { op: string; lines: { id: string }[] }[] = [];
@@ -270,18 +278,38 @@ describe("play reports in the hub", () => {
     expect((await s.page("/ pwa iPad", "ipad1")).all("echoes")).toEqual([]);
   });
 
-  it("his own words while the phone reads, or the same words at another time: his lines", async () => {
+  it("other words while the phone reads (anyone in the room): his line; time alone never folds", async () => {
     const s = setup();
     const phone = await s.page("/ pwa iPhone", "phone1");
     const mac = await s.page("/dev mac Chrome", "mac1");
     await play(s, phone, "x#1", AGENT, 8000);
     s.tick(500);
     await s.msg(mac, s.voice("m1", "我们明天去公园散步吧", { endAgo: 3500 }));
-    // 30 s later, nothing playing: reading it aloud himself is his line.
-    s.tick(30_000);
-    await s.msg(mac, s.voice("m2", HEARD));
-    expect(s.posted().map((x) => x.id)).toEqual(["m1", "m2"]);
+    // Owner, 2026-11-26 05:20 JST: compare with what was said, not with when.
+    expect(s.posted().map((x) => x.id)).toEqual(["m1"]);
     expect(mac.all("echo")).toEqual([]);
+    // His real question of that night (2713e7d1), on the phone that is reading: his.
+    await play(s, phone, "y#1", PLAYED_2713, 8000);
+    await s.msg(phone, s.voice("p1", Q_2713, { endAgo: 500, len: 6000 }));
+    expect(s.posted().map((x) => x.id)).toEqual(["m1", "p1"]);
+    // A garbled echo of the line the phone read, under the report cut (0.6) but over
+    // the window's (voice.echoWindowMatchMin 0.45): folded, layer window.
+    await play(s, phone, "z#1", AGENT, 8000);
+    await s.msg(phone, s.voice("p2", GARBLED, { endAgo: 500, len: 3000 }));
+    expect(s.posted().map((x) => x.id)).toEqual(["m1", "p1"]);
+    expect(s.storage.store.get("echo:p2")).toMatchObject({
+      echo: { layer: "window", kind: "read-aloud", of: "z", shown: true },
+    });
+    // The same garble 30 s later, nothing playing: his line.
+    s.tick(30_000);
+    await s.msg(phone, s.voice("p3", GARBLED));
+    expect(s.posted().map((x) => x.id)).toEqual(["m1", "p1", "p3"]);
+    // Flag voice.echo-window off: the report layer's cut alone decides.
+    const off = setup({ "voice.echo-window": false });
+    const p2 = await off.page("/ pwa iPhone", "phone1");
+    await play(off, p2, "x#1", AGENT, 8000);
+    await off.msg(p2, off.voice("p2", GARBLED, { endAgo: 500, len: 3000 }));
+    expect(off.posted().map((x) => x.id)).toEqual(["p2"]);
   });
 
   it("uses the page's own hub span when it sent one", async () => {
@@ -331,8 +359,10 @@ describe("play reports in the hub", () => {
     const mac = await s.page("/dev mac Chrome", "mac1");
     // Read the config once (a first line near a report), so the store keeps reports 10 s.
     await play(s, phone, "w#1", "今天的天气非常好", 1000);
+    // Past the play window's tail: his.
+    s.tick(3000);
     await s.msg(mac, s.voice("m0", "好的我先看一下再说", { endAgo: 0, len: 500 }));
-    // Garbled (no words): dropped, nothing answered.
+    // No words: a time-only report, nothing answered.
     const before = phone.sent.length;
     await s.msg(phone, { type: "playing", ref: "x#1", voice: "device", from: s.now() });
     expect(phone.sent.length).toBe(before);
@@ -513,5 +543,154 @@ describe("our own TTS voice (the Mac's self print, M4)", () => {
       speakerProof: [await sign(HEARD, "m2", clear)],
     });
     expect(s.posted().map((x) => x.id)).toEqual(["m2"]);
+  });
+
+  it("the play window: a Mac-checked line from another device is left to its words; the playing device's own is not", async () => {
+    const unknownTag = {
+      ...selfTag,
+      decision: "unknown",
+      score: 0.3,
+      selfScore: 0.2,
+      selfVoice: undefined,
+    };
+    const { s, sign } = await rig();
+    const phone = await s.page("/ pwa iPhone", "phone1");
+    const macPage = await s.page("/dev mac Chrome", "mac1");
+    await play(s, phone, "x#1", AGENT, 8000);
+    await s.msg(macPage, {
+      ...s.voice("m1", "120", { endAgo: 1000, len: 1500 }),
+      speakerProof: [await sign("120", "m1", unknownTag)],
+    });
+    expect(s.posted().map((x) => x.id)).toEqual(["m1"]);
+    // The same short answer on the phone that is reading: his too, nothing in it was read.
+    await play(s, phone, "y#1", AGENT, 8000);
+    await s.msg(phone, s.voice("p1", "120", { endAgo: 1000, len: 1500 }));
+    expect(s.posted().map((x) => x.id)).toEqual(["m1", "p1"]);
+    // A garbled echo of what the phone read, on the phone: folded by the window.
+    await play(s, phone, "z#1", AGENT, 8000);
+    await s.msg(phone, s.voice("p2", GARBLED, { endAgo: 1000, len: 3000 }));
+    expect(s.posted().map((x) => x.id)).toEqual(["m1", "p1"]);
+    expect(s.storage.store.get("echo:p2")).toMatchObject({ echo: { layer: "window" } });
+  });
+});
+
+/**
+ * 2026-11-26 00:30–00:55 JST: his phone on /words read agent lines and word
+ * examples aloud; its own mic sent them to cloud Whisper, which wrote back
+ * words sharing nothing with what played. The transcripts below are the ones
+ * posted as his lines that night (/tmp/lianki-chat-fast.jsonl), replayed with
+ * the timing of a phone that reports what it plays.
+ */
+describe("the play window: 2026-11-26 replay", () => {
+  const MCP =
+    "MCP metrics 超时：Verification waits on card c8d97cc0. Resuming instrumentation items 1/2/6";
+  it("since 05:20 JST only the subtitle credit is folded; garble sharing no words with what played gets through", async () => {
+    const s = setup();
+    const phone = await s.page("/words pwa Android", "phone1");
+    const mac = await s.page("/home mac Chrome", "mac1");
+    const lane = await s.agent(mac);
+    await s.msg(lane, { type: "say", text: MCP });
+    const agentLine = s.posted().find((x) => x.from === "agent")!;
+    // The phone reads it for 6 s; its mic hears it, Whisper writes nonsense.
+    await play(s, phone, `${agentLine.id}#1`, MCP, 6000);
+    await s.msg(phone, s.voice("w1", "面对超时 给互相优惯存在87群。", { endAgo: 500, len: 3000 }));
+    // Just after the end, inside the tail.
+    s.tick(1500);
+    await s.msg(
+      phone,
+      s.voice("w2", "One, two, six and serial in the group.", { endAgo: 200, len: 1200 }),
+    );
+    // A word clip with no words reported (a file: time only), heard as Icelandic.
+    await s.msg(phone, {
+      type: "playing",
+      ref: "p9",
+      voice: "li-player",
+      from: s.now(),
+      synced: true,
+    });
+    s.tick(2000);
+    await s.msg(phone, { type: "played", ref: "p9", to: s.now(), synced: true });
+    await s.msg(phone, s.voice("w3", "Sennsjánssjánssjánssjánssjáns.", { endAgo: 300, len: 1500 }));
+    // 10 s on, past the tail: Whisper's subtitle credit, with something read lately.
+    s.tick(10_000);
+    await s.msg(
+      phone,
+      s.voice("w4", "明镜需要您的支持 欢迎收看订阅明镜。", { endAgo: 300, len: 5000 }),
+    );
+    // w1 (0.143) and w2 (0.286) share too little with the line; w3 played no words.
+    // The owner's rule (05:20 JST): an echo must match what we said, so they are posted.
+    expect(s.posted().map((x) => x.id)).toEqual([agentLine.id, "w1", "w2", "w3"]);
+    expect(s.heard(lane)).not.toContain("w4");
+    expect(s.logged()).not.toContain("w4");
+    expect(lane.all("echo")).toEqual([]);
+    const shown = mac
+      .all("echo")
+      .map((e) => (e as { line: { id: string; echo: { layer: string } } }).line);
+    expect(shown.map((l) => [l.id, l.echo.layer])).toEqual([["w4", "noise"]]);
+    expect(shown[0]).toMatchObject({ echo: { kind: "read-aloud", shown: true } });
+    // Numbers only in the log, never the words.
+    for (const l of logs.filter((x) => x.includes('"debug.echo"'))) expect(l).not.toContain("明镜");
+    // A minute later, nothing playing: his own line, routed as always.
+    s.tick(60_000);
+    await s.msg(
+      mac,
+      s.voice("m1", "你听到了没？这一大堆乱乱的东西都是你听到你自己念出来的东西的。"),
+    );
+    expect(s.posted().map((x) => x.id)).toEqual([agentLine.id, "w1", "w2", "w3", "m1"]);
+    expect(s.heard(lane)).toContain("m1");
+    // "This was me" on the noise echo posts it after all.
+    await s.msg(mac, { type: "unmerge", id: "w4" });
+    expect(s.heard(lane)).toContain("w4");
+  });
+
+  it("a subtitle credit with nothing played lately is left alone (not ours to call an echo)", async () => {
+    const s = setup();
+    const phone = await s.page("/words pwa Android", "phone1");
+    await s.msg(phone, s.voice("w1", "明镜需要您的支持 欢迎收看订阅明镜。"));
+    expect(s.posted().map((x) => x.id)).toEqual(["w1"]);
+  });
+});
+
+describe("the play window: eligible reports first (review of #1108)", () => {
+  it("another device's longer sound never cancels this page's own window for a Mac-STT line", async () => {
+    const s = setup();
+    const phone = await s.page("/ pwa iPhone", "phone1");
+    const mac = await s.page("/dev mac Chrome", "mac1");
+    const t0 = s.now();
+    // The Mac reads AGENT 0–1000 ms (its tail to 3500), the phone 0–5000 ms.
+    await s.msg(mac, {
+      type: "playing",
+      ref: "m#1",
+      text: AGENT,
+      voice: "li-player",
+      from: t0,
+      synced: true,
+    });
+    await s.msg(phone, {
+      type: "playing",
+      ref: "p#1",
+      text: AGENT,
+      voice: "device",
+      from: t0,
+      synced: true,
+    });
+    s.tick(1000);
+    await s.msg(mac, { type: "played", ref: "m#1", to: s.now(), synced: true });
+    s.tick(4000);
+    await s.msg(phone, { type: "played", ref: "p#1", to: s.now(), synced: true });
+    // Speech 2000–4000 ms on the Mac, from its own STT: 75 % inside the Mac's own window,
+    // and a garble of what the Mac read (0.52, over the window cut).
+    await s.msg(mac, {
+      type: "chat",
+      id: "m1",
+      text: GARBLED,
+      source: "stt",
+      timing: { t_speechStart: 50_000 - 3000, t_speechEnd: 50_000 - 1000, t_sent: 50_000 },
+      stt: { route: "local", engine: "sensevoice" },
+    });
+    expect(s.posted().map((x) => x.id)).toEqual([]);
+    expect(s.storage.store.get("echo:m1")).toMatchObject({
+      echo: { layer: "window", voice: "li-player" },
+    });
   });
 });

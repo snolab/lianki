@@ -69,7 +69,8 @@ export default function ConnectedApps() {
   }
 
   if (!list && !failed) return null;
-  if (list && !list.enabled && list.apps.length === 0) return null;
+  const apps = Array.isArray(list?.apps) ? list.apps : [];
+  if (list && !list.enabled && apps.length === 0) return null;
   return (
     <div className="space-y-2 pt-4" data-testid="connected-apps">
       <h3 className="text-lg font-semibold">{s("appsHeading")}</h3>
@@ -80,7 +81,7 @@ export default function ConnectedApps() {
         </p>
       )}
       <ul className="divide-y divide-current/15 border-y border-current/15">
-        {list?.apps.map((a) => (
+        {apps.map((a) => (
           <li
             key={a.id}
             className="py-3 flex flex-wrap items-start justify-between gap-x-3 text-sm"
@@ -123,9 +124,7 @@ export default function ConnectedApps() {
             />
           </li>
         ))}
-        {list && list.apps.length === 0 && (
-          <li className="py-3 text-sm opacity-60">{s("appsNone")}</li>
-        )}
+        {list && apps.length === 0 && <li className="py-3 text-sm opacity-60">{s("appsNone")}</li>}
       </ul>
     </div>
   );

@@ -89,6 +89,14 @@ production stays passwordless.
 Prereqs: `bun install`, Playwright chromium (`bunx playwright install chromium`),
 and **Node ≥ 22.12** (older Node mishandles `node:sqlite` null rows).
 
+Temporary MongoDB instances use the tracked
+`mongodb-memory-server-core@11.1.0` patch in `patches/`: probe a port on
+`127.0.0.1`, matching the default MongoDB bind, and finish closing the probe
+before returning it. Under Bun on macOS, a default IPv6 probe can accept a
+port that is already occupied on IPv4, causing an unrelated Mongo test to
+fail during startup. `unit/mongo-port-probe.test.ts` reproduces the conflict
+with owned loopback sockets and checks immediate reuse of a released port.
+
 If `node` on your PATH is really Bun (e.g. a `node → bun` symlink), wrangler
 runs under Bun. Miniflare 5 (wrangler ≥ 4.148) routes its control requests to
 the dev proxy through an undici `dispatcher`, which Bun's `fetch` ignores, so

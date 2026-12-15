@@ -57,6 +57,84 @@ M4 (layer (c)), as built:
   minimum 0.62–0.68; against his print at most 0.28–0.35. Every channel copy
   was "self" at 0.45 / 0.15. The cloud voices and the real room are M5.
 
+## The play window (2026-11-26)
+
+**Incident**, 2026-11-26 00:30–00:55 JST: lines such as 「明镜需要您的支持
+欢迎收看订阅明镜」, 「Sennsjánssjánssjáns」, 「Eða er ennig að það er hann」 and
+"One, two, six and serial in the group" (for an agent line ending "items
+1/2/6") were posted as his. All came from his Android phone on /words. Its mic
+heard the phone's own read-aloud (agent lines, word examples) and sent it to
+cloud Whisper (`sttServerMs` 2–8 s). Whisper turned it into words that share
+nothing with what played: its stock subtitle credits, or a wrong language.
+Every layer above needs the words to match (page Dice 0.6, report
+containment 0.6, landed 0.8). Layer (c) runs only on the Mac's STT, so
+nothing caught them.
+
+**The fix** (flag **`voice.echo-window`**, on by default, audience owner,
+<https://lianki.com/dev/flags#voice.echo-window>):
+
+- **Time is a precondition, never a fold on its own** (owner, 2026-11-26
+  05:20 JST: 「用你已经说出来的话进行对比，然后你就可以发现哪些是回声了。而不是…你在说话的时候，
+  我其他所有人都说的话都当成回声」. The first build folded any line spoken
+  during playback whatever its words, and folded his real question 2713e7d1,
+  word match 0.308.) A voice line is in the window when at least
+  `voice.echoWindowShare` (0.5) of its span lies inside a play window of any
+  of his pages: from `voice.echoWindowLeadMs` (300 ms) before a sound starts
+  to `voice.echoWindowTailMs` (2500 ms) after it ends (twice both for an
+  unsynced page). In the window it is an echo only when its words match what
+  those sounds said at least `voice.echoWindowMatchMin` (0.45; the report
+  layer's cut outside the window is `voice.echoPlaySimilarity`, 0.6), with
+  the report layer's fuzzy match (`inside`: accents and widths folded, n-grams
+  for longer lines) and `voice.echoMinChars`. Anything else spoken during
+  playback, by him or anyone in the room, is posted. A sound with no text
+  opens a window but folds nothing. Garbled echoes that share no words with
+  what played (Whisper's subtitle credits, a wrong language) are left to the
+  hallucination list below, or to "This was me" the other way round: they
+  get through. On the page that played: always. From another of his
+  devices: only for a line from the cloud recogniser with no voiceprint tag
+  (the path that hallucinates and has no self print). A line from the Mac's
+  own STT on another device is left to the words and the self print, so
+  his answers spoken over a phone's reading ("120", "20") stay his. Only a span
+  the hub knows counts (`utteranceSpan` `known`). Layer `window`, kind
+  `read-aloud`, shown collapsed with "This was me". The share rule keeps a
+  long instruction of his that Li started reading into near its end. The
+  strong-`me` exception of layer (b) applies: a line the Mac signed as him
+  is posted, unless his clone voice played.
+- **Time-only reports.** A sound with no text still reports `playing`/`played`
+  with no words: `li-player` (`say --play` files and streams, voice
+  `li-player`), and `pageAudio().start({voice})` with no text. An unnamed
+  `start()` (live-monitor playing his own mic back) never reports. Since the
+  window needs a text match, such a report counts only for the hallucination
+  list's "played lately"; it can never fold a line by itself.
+- **Any language, fuzzily.** `normalizeEcho` (`lib/echo-match.ts`) folds
+  accents and widths (NFKD, marks dropped). Text matching against reports
+  reaches back `voice.echoRecentMs` (15 s) past the slack.
+- **STT noise.** A line containing a known recogniser hallucination
+  (`voice.echoHallucinations`, data in any language, default
+  `ECHO_HALLUCINATIONS`) while something played within `voice.echoRecentMs`
+  is an echo, layer `noise`. With nothing played lately it is left alone.
+- **Eligible reports first.** For a line that is not eligible cross-device
+  (a Mac-STT line), only its own page's reports go into the window, before
+  the union, so another device's longer sound never takes the place of the
+  page's own (review of #1108).
+- **Long sounds renew a lease.** `li-player` resends its report every
+  `PLAY_RENEW_MS` (20 s) while playing (`renew: true`, same ref and start).
+  The hub then treats an open report as ending `PLAY_LEASE_MS` (30 s) after
+  its last renewal instead of at the 60 s sentence cap. Stop, retire or
+  "played" ends it; a closed page lets the lease run out.
+- Order in `echoVerdict`: self, report, landed, window, noise.
+
+Known cost, since the 05:20 change: a heard-back line that STT turned into
+words unlike what played, and that is on no hallucination list, is posted as
+his (it was folded by time alone before). Of that night's replay only the
+subtitle credit stays folded. Add recurring garble to
+`voice.echoHallucinations`. The flag off also turns the hallucination list
+off (both are gated on `voice.echo-window`); the report, landed and self
+layers do not depend on it.
+
+Tests: `unit/echo-window.test.ts` and `unit/debug-hub-echo-reports.test.ts`,
+"the play window: 2026-11-26 replay" (that night's transcripts).
+
 The owner, 2026-11-19 ~14:25 JST (voice):
 his phone read an agent's line aloud, a mic heard it, and
 "先放一个占位首页，通过 GitHub Actions 自动部署…" (the agent's own words) was
@@ -347,15 +425,15 @@ Logged `debug.echo` as today, plus `layer` (`report`, `landed`, `self`),
 
 ### Config keys (lib/config.ts, `cfg()`)
 
-| key                                                      | default        | what                                                                 |
-| -------------------------------------------------------- | -------------- | -------------------------------------------------------------------- |
-| `voice.echoPlaySimilarity`                               | 0.6            | text line when a play report overlaps in time                        |
-| `voice.echoSlackMs`                                      | 1500           | slack each side of a play report                                     |
-| `voice.echoPlayKeepMs`                                   | 120000         | how long the chat hub keeps play reports in memory                   |
-| `voice.echoSimilarity`                                   | 0.8 (exists)   | the no-report fallback line                                          |
-| `voice.echoReadWindowMs`                                 | 60000 (exists) | the no-report fallback window                                        |
-| `voice.echoShowMax`                                      | 50             | echoes kept for the collapsed rows (today's `ECHO_KEEP`)             |
-| `voice.cloudWhileMic`                                    | `android`      | prefer cloud TTS while the mic is open: `never`, `android`, `always` |
+| key                                                      | default           | what                                                                           |
+| -------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------ |
+| `voice.echoPlaySimilarity`                               | 0.6               | text line when a play report overlaps in time                                  |
+| `voice.echoSlackMs`                                      | 1500              | slack each side of a play report                                               |
+| `voice.echoPlayKeepMs`                                   | 120000            | how long the chat hub keeps play reports in memory                             |
+| `voice.echoSimilarity`                                   | 0.8 (exists)      | the no-report fallback line                                                    |
+| `voice.echoReadWindowMs`                                 | 60000 (exists)    | the no-report fallback window                                                  |
+| `voice.echoShowMax`                                      | 50                | echoes kept for the collapsed rows (today's `ECHO_KEEP`)                       |
+| `voice.cloudWhileMic`                                    | `android`         | prefer cloud TTS while the mic is open: `never`, `android`, `always`           |
 | `stt.selfAccept` / `stt.selfMargin` / `stt.selfMeMargin` | 0.45 / 0.15 / 0.1 | the self decision lines (also `LIANKI_STT_SELF_ACCEPT` / `_MARGIN` on the Mac) |
 
 ### Flags (lib/flags.ts, positive names, default **on**, audience owner)
@@ -422,4 +500,4 @@ backstop for lines whose text STT mangles.
 7. **Keep `self` lines in history?** Default **no**: they are our words, not
    his.
 8. **Do lanes get a count of echoes?** Default: **no** text; `lianki-dev
-   doctor` shows today's echo count by layer, for tuning.
+doctor` shows today's echo count by layer, for tuning.

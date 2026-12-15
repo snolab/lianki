@@ -1400,17 +1400,41 @@ Rules: `packages/debug-chat/src/full-screen.ts`; unit tests:
   on another site (`embedded`: the userscript's widget, `/embed/partner`).
 - **In by a drag, no button** (owner, 2026-11-09 18:25 JST: "no dedicated
   fullscreen button; it should happen when the input box is dragged to the very
-  bottom"). Dragging the open chat (its grip or the bar's edge) until its bar is
-  pushed flush against the bottom edge (the drag keeps it on screen, so it rests
-  flush within half a pixel) enters full screen on the drop (`dropEntersFull`).
-  Only the bottom: the top edge would hide the history (18:26 JST), so a bar
-  pushed against the top stays a panel there. **Before the release** (owner,
-  2026-11-10): the moment the drag meets that condition, a glass sheet grows
-  up from the bottom edge to the whole screen, behind the chat
-  (`FULL_HINT_STYLE`, `data-testid="debug-chat-full-hint"`), with a light
-  haptic where the browser has `navigator.vibrate` (not iOS); backing off the
-  edge folds it away (`fullHintStep`). Reduced motion: it appears at once. In full screen a drag on the grip
-  or the bar's edge that goes `FULL_LEAVE_PX` (48 px) up leaves it
+  bottom"). **Drop zones** (owner, 2026-11-27; spec docs/chat-drag-ux.md): the
+  moment a drag of the chat passes `chat.dragThresholdPx` (5 px), every zone a
+  drop would act on shows, faint, with an icon and a label (`SnapOverlay.tsx`,
+  `data-testid="debug-chat-snap"`), and the zone under the **pointer** shows
+  its result as translucent seal-red glass growing out of the window (FLIP,
+  `chat.snapHintMs` ≤ 200 ms, none under reduced motion; a `chat.snapHapticMs`
+  tick on entry). One pure function decides both the drawing and the drop,
+  `snapTargets(viewport, …)` (snap-targets.ts, unit/snap-targets.test.ts), on
+  one viewport definition (snap-viewport.ts: the visual viewport plus the
+  safe areas; 随身Li measures the host page). Zones: the **bottom strip →
+  full screen**, the whole visible area at every width (`fullMode: "screen"`);
+  the **right strip → the right sidebar** (≥ 35em; `fullMode: "side"`, at the
+  saved dock width); the **bottom-right corner → Minimize**, the pill put in
+  that corner; anywhere else, the top edge included, a free move. Sizes:
+  `chat.snapZoneEdgePx`, `chat.snapZoneCornerPx` (shrunk on small screens).
+  The menu and the double tap keep `fullMode: "auto"` (a sidebar when wide, as
+  before). **Cancel** (codex review): the drag's start is a snapshot (place,
+  open, full screen and its mode, dock width); Escape, pointercancel, a resize
+  or rotation mid-drag, or a release off-screen put exactly that back and save
+  nothing. Only the bottom and the right: the top edge would hide the history
+  (18:26 JST). Inside 随身Li's lianki.com frame the chat does not drag
+  (`movable={false}`): the userscript's shell (src/partner-frame.ts) moves it on
+  the host page, with the same zones (only Minimize there). The grip also moves
+  by the keyboard: arrows 16 px, Shift 48. The grip menu's **Dock right** row
+  (wide screens) docks it without a drag.
+- **Press, drag, release menus** (owner, 2026-11-27; press-menu.ts): pressing
+  the +, right-pressing the grip (or a touch hold on it), or right-pressing a
+  line (its details, where the browser opens a context menu on the press)
+  opens the menu at once and follows the pointer: sliding over a row
+  highlights it, letting go on it picks it (its own click), letting go
+  elsewhere closes the menu, Escape cancels. Without a slide it is a plain
+  tap or right-click: the menu stays for a separate click, and a + tap still
+  toggles. A menu press never starts a window move (unit/press-menu.test.ts,
+  unit/support/press-menu-mount.tsx). In full screen a drag on the grip
+  or the bar's edge that goes `chat.fullLeavePx` (48 px) up leaves it
   (`dragLeavesFull`): the panel comes back, its own size, and follows the finger
   from there; a smaller wobble, sideways or down, stays. Without a drag (the
   keyboard, a screen reader): the menu's **Full screen** row (a double tap on the
@@ -1784,6 +1808,85 @@ across bold and links.
 Tests: `unit/link-destination.test.ts`, `unit/chat-links.test.ts`, `unit/chat-rich-text.test.ts` (the sanitizer
 corpus, tiers, read-aloud; happy-dom's parser), the stamp in `unit/debug-hub.test.ts`
 and `unit/partner-ai.test.ts`.
+
+## Message widgets: buttons, a calculator, a slider, a table
+
+Owner, 2026-11-14 23:2x JST: a message can carry a calculator, buttons and the
+like. An agent in his own thread (a pairing, or one of his own lane tokens)
+writes a fenced block:
+
+    ```lianki-widget
+    {"type": "buttons", "title": "Which first?", "options": ["Review", "New words"]}
+    ```
+
+and the chat draws it with its own components (`message-widget.ts`,
+`MessageWidget.tsx`). The spec is JSON, checked field by field; nothing in it
+runs. Kinds: `buttons` (`options`, up to 8, one segmented row), `calc`
+(`expr`, an editable box with a live result from a small arithmetic parser,
+never `eval`), `slider` (`label`, `min`, `max`, `step`, `value`, `unit`),
+`table` (`columns`, `rows`, up to 30). Every control only puts text into his
+reply box (after what he has typed); he sends it himself. A widget is not
+read aloud and not in the one-line views.
+
+An invalid spec, a line in a friend's or household thread, his own typing, an
+embed (`widgetLine` in rich-text.ts), or the flag `chat.message-widgets` off: the block shows as the code it is.
+Script widgets (a sandboxed iframe, granted per lane) are the mini apps'
+(docs/mini-apps.md), not this. Tests: `unit/message-widget.test.ts`.
+
+### HTML widgets: inline by default, a sandbox only for script
+
+Owner, 2026-11-25: JSON is too narrow, use HTML; it can be self-contained.
+The same agent lines (`widgetLine`) may carry a ` ```lianki-html ` block.
+
+- **No script: drawn inline** (`html-inline.ts`, `HtmlInline.tsx`). An
+  allowlist walk like rich-text's: layout and text tags, tables, `details`,
+  and form controls (`form`, `label`, `input` minus password and file,
+  `select`, `textarea`, `button`, `output`, `progress`, `meter`). Dropped:
+  `script`, `style`, `iframe`, `object`, `embed`, `link`, `meta`, `base`,
+  `svg`, `math`, every `on*`, `class` (the page's utility classes could cover
+  the chat), remote images (data: images only), and any style property outside
+  a short box-only list (no `position`, `z-index`, `transform`, `url()`).
+  ids are prefixed per widget, so `label for` works and nothing collides.
+- **Forms as written.** `action`, `method`, `formaction` and `formtarget` are
+  kept as data, never as real attributes: a submit never navigates, opens a
+  window or makes a request. It becomes his line in his own thread,
+  `↳ <action>: name=value, …` (`formLine`), so the posting agent gets it with
+  the action string as its routing key. If he is typing, it joins his reply
+  box instead. `formtarget=_blank` opens nothing.
+- **Script: off.** A widget with script in any form (`<script>`, an `on*`
+  handler, a `javascript:` URL or form action) is drawn inline like the rest,
+  its script stripped, under a short note (`widgetScriptsOff`). It never gets
+  an iframe. Review 2026-11-26: a `srcdoc` frame with
+  `sandbox="allow-scripts allow-forms"` and a CSP of `'none'` could still
+  navigate itself (`location.href = …`) and so send data to any server; CSP
+  does not cover a frame's own navigation. `html-widget.ts` / `HtmlWidget.tsx`
+  are kept (tested, not rendered) for that work. Re-enabling script widgets
+  needs proven no-network containment in every browser, for example a frame on
+  a separate sandbox origin that blocks every navigation by a response header.
+
+Tests: `unit/html-widget.test.ts` (his form example as the first fixture, the
+usual XSS vectors, sandbox attributes and CSP, the thread boundary).
+
+### Voice fill: filling a form widget by speaking
+
+Owner, 2026-11-26: he speaks into the normal mic ("first name Sam, last name
+Sample"); the agent that posted the form fills it for him to check. The agent
+answers with a patch in his thread:
+
+    ```lianki-fill
+    {"line": "<the form's line id>", "fields": {"fname": "Sam", "lname": "Sample"}}
+    ```
+
+The chat (`widget-fill.ts`, `FillChip.tsx`) applies it once to that line's
+form by field name and shows the patch as a chip, "Filled 2 fields · show
+form": a tap scrolls to the form and outlines the filled fields. Same boundary
+as widgets (`widgetLine`): both lines are agent lines in his own thread. A
+patch never adds a field and never touches hidden, disabled, read-only or file
+inputs, including those inside a disabled fieldset. A fill never submits:
+sending is always his own tap on the form's Submit button; a `"submit"` key
+in a patch is ignored, on every page and every replay. Values go in through the native setter and an input event, so
+the page's uncontrolled inputs and Android keyboards agree. Tests:
+`unit/widget-fill.test.tsx`.
 
 ## Copying a message
 
@@ -2393,12 +2496,25 @@ closes the old inbox and ignores late callbacks. No other `/api/dev` gate change
 The old `/api/dev/inbox/**` URLs are exact thin forwards, preserving existing
 widgets and the agent's single-use ticket downloads.
 
+**Every user's lines carry their files** (owner, 2026-11-26). The page sends
+`attachments` for every signed-in account. On a non-owner thread the hub keeps
+a ref only after the main Worker (`DebugSessions.threadFiles`,
+`lib/inbox/thread-files.ts`) confirms the id is that thread's account's own
+stored file, with name, type and size from the row; another account's id, an
+unknown one or no answer is dropped (the line still goes). A lane token
+(`chat:read`, never eval) can read a file on a line of its own thread with
+`lianki chat attachment get <id>`: the hub checks the id is on a line of the
+token's thread, the main Worker (`DebugSessions.threadTicket`,
+`lib/inbox/thread-ticket.ts`) checks the file is that thread's account's and
+mints a single-use 60 s ticket (scope `thread`, hashed apart from an agent's).
+No listing of a user's other files.
+
 | route                       | what                                                                                                 |
 | --------------------------- | ---------------------------------------------------------------------------------------------------- |
 | `POST /api/my/inbox`        | raw body, `x-file-name` (URI-encoded), `content-length` required; streamed to R2 (hashed on the way) |
 | `GET /api/my/inbox`         | his files and usage (settles accrued storage cost)                                                   |
 | `PATCH /api/my/inbox`       | `{ids, line}`: the chat line they were sent with                                                     |
-| `GET /api/my/inbox/<id>`    | the file: his session, or an agent's ticket in `x-inbox-ticket`                                      |
+| `GET /api/my/inbox/<id>`    | the file: his session, or an agent's or a chat token's ticket in `x-inbox-ticket`                    |
 | `DELETE /api/my/inbox/<id>` | his own session only; the object and the row go                                                      |
 
 - **Keys**: `inbox/<user id>/<yyyy>/<mm>/<id>` (`lib/inbox/keys.ts`); the name
@@ -2413,9 +2529,11 @@ widgets and the agent's single-use ticket downloads.
   No public URL: his session, or a single-use 60 s ticket.
 - **Caps** — live `cfg()` keys in `lib/config.ts`: `inbox.maxFileBytes`
   (public, also `publicCfg()` in the picker), `inbox.maxDayBytes`,
-  `inbox.maxStoredBytes`, `inbox.uploadsPerMinute`. Defaults: 20 MB per file,
-  200 MB per rolling 24 h per account, 2 GB stored per account (a safety cap,
-  not a plan limit), 30 uploads/min per account per isolate. Accounts do not
+  `files.quotaBytes`, `inbox.uploadsPerMinute`. Defaults: 20 MB per file,
+  200 MB per rolling 24 h per account, 5 GB stored per account (the account's
+  file space at /my/files, every source together; owner 2026-11-26), 30
+  uploads/min per account per isolate. Over the space, an upload answers 413
+  `storage-cap` with `used` and `max`, and the chat says both. Accounts do not
   spend each other's rate window. D1 checks stored/day caps atomically with
   the item/usage write, so concurrent uploads cannot bypass either cap.
   `0077_inbox_upload_log.sql` keeps only id/account/size/time: deleting a file
@@ -2614,6 +2732,20 @@ first start and estimate (`TreeEta.plan`), when it differs by 2 px or more
 (`ghostShows`). The progress underline and arrow stay as they are. The
 legend line adds `etaGanttLegendTicks`.
 
+A tap on a coloured status phase uses the same bottom note to show its task,
+status, duration and local start/end times. This works on task rows, open
+category roll-ups and folded slices; a slice still opens its category as
+before. Close or Escape dismisses the note before closing the chart.
+While the chart is open, the surrounding chat's capture key handlers yield
+to it: closing a note or the chart never changes the chat's full-screen
+preference or dismisses its tree. After the chart closes, the chat's own
+Escape behavior resumes.
+Completed tasks without recorded status transitions keep only their base
+done colour. With history, the last working/review/waiting phase lasts until
+the actual completion time; completion does not recolour that earlier time.
+Parked tasks retain recorded phases, while parked tasks without history stay
+hollow.
+
 **The home view** (owner, 2026-11-10; `gantt-view.ts homeView`, on open,
 on reopening, and on the Now button), on either axis: the rows are sorted
 by end time, expected or actual (`ganttRowsByEnd`); the red Now line is at
@@ -2634,6 +2766,12 @@ batched to one per frame; two fingers down stop the native pan
 (`touchstart` prevented), and Safari's gesture events, which fire with the
 touches there, only stop the page zoom (before, both zoomed: a double, jumpy
 step). On a Mac trackpad the gesture events still zoom.
+
+The first meaningful spread change locks that gesture to horizontal,
+vertical or both axes. Later diagonal motion does not switch the lock.
+Vertical disclosure restores its scroll anchor only after the updated
+category and row layout commits, including when row height is already at a
+zoom limit.
 
 The fitted zoom's two defaults (owner, 2026-11-10): `GANTT_FIT_PERCENTILE`
 0.95 and `GANTT_FIT_WIDTH` 0.75 — the P95 duration spans 75% of the width.

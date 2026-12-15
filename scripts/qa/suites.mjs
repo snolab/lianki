@@ -148,6 +148,20 @@ export const SUITES = [
     sensitive: false,
   },
   {
+    name: "TROUBLESHOOTING (page sees the script)",
+    cmd: "bunx",
+    args: ["playwright", "test", "tests/troubleshooting.spec.ts"],
+    url: true,
+    id: "troubleshooting",
+    paths: [
+      ...USERSCRIPT,
+      "app/(app)/troubleshooting/**",
+      "lib/troubleshooting.ts",
+      "lib/userscript-install.ts",
+    ],
+    sensitive: false,
+  },
+  {
     name: "USERSCRIPT (redirect)",
     cmd: "bunx",
     args: ["playwright", "test", "tests/userscript-redirect.spec.ts"],
@@ -514,6 +528,45 @@ export const SUITES = [
     args: ["scripts/qa/qa-pill-chat.ts"],
     id: "pill-chat",
     paths: ["src/pill-chat*.ts", "src/partner*.ts", "packages/debug-chat/src/embed/**"],
+    sensitive: true,
+  },
+  // Global consent and bundled GM chat under strict frame/connect/style CSP; synthetic AI, no device or live account.
+  {
+    name: "PORTABLE LI (global consent and strict CSP)",
+    cmd: "bun",
+    args: ["scripts/qa/qa-portable-li.ts"],
+    id: "portable-li",
+    paths: [
+      "src/portable-li*.ts",
+      "src/page-chat-http-client.ts",
+      "src/pill-chat-global.ts",
+      "src/pill-chat-language.ts",
+      "lib/page-chat-http*.ts",
+      "app/api/chat/page-broker/**",
+      "app/(app)/chat/sites/**",
+    ],
+    sensitive: true,
+  },
+  // One Li thread per website (ext.pill-chat-per-origin), end to end: the main Worker
+  // and lianki-push in one wrangler dev session of its own, https and plain-http host
+  // sites, /api/chat/sites over the PUSH binding. `base` only for the OpenNext build
+  // it serves; it starts its own servers.
+  {
+    name: "PILL CHAT SITES (per-site threads)",
+    cmd: "bun",
+    args: ["scripts/qa/qa-pill-chat-sites.ts"],
+    base: true,
+    id: "pill-chat-sites",
+    paths: [
+      "src/pill-chat*.ts",
+      "packages/debug-chat/src/embed/**",
+      "app/embed/**",
+      "app/api/chat/**",
+      "app/(app)/chat/sites/**",
+      "lib/li-thread.ts",
+      "lib/chat-sites-route.ts",
+      "workers/push/src/**",
+    ],
     sensitive: true,
   },
 ];

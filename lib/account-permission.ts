@@ -161,6 +161,17 @@ export async function userHolds(
   return r?.ok === 1;
 }
 
+/** Live D1 counterpart of isInsider: an active insider OR admin grant. */
+export async function userIsInsider(db: FirstDb, userId: string): Promise<boolean> {
+  const r = await db
+    .prepare(
+      `SELECT 1 AS ok FROM user u WHERE u.id = ?1 AND (${holdsSql("u.id", "insider")} OR ${holdsSql("u.id", "admin")})`,
+    )
+    .bind(userId)
+    .first<{ ok: number }>();
+  return r?.ok === 1;
+}
+
 export type GrantResult = "granted" | "already-granted" | "bad-email" | "bad-permission";
 export type RevokeResult =
   | "revoked"

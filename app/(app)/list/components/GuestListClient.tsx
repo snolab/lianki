@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import { Icon } from "@/app/components/icons";
 import { VirtualList } from "@/app/components/VirtualList";
+import { readLocalStore } from "@/app/lib/localStore";
 import { useIntlayer } from "next-intlayer";
 import { dueMs } from "@/app/ems";
 import { SyncStatusBanner } from "./SyncStatusBanner";
@@ -61,42 +62,29 @@ export default function GuestListClient() {
 
   async function loadCardsFromIndexedDB() {
     try {
-      // Access the IndexedDB stores created by the userscript
-      const { openDB } = await import("idb");
-      const db = await openDB("lianki-keyval", 1, {
-        upgrade(db) {
-          if (!db.objectStoreNames.contains("keyval")) db.createObjectStore("keyval");
+      // readLocalStore, not a second copy of the schema: app/lib/localStore.ts
+      // is where the `card:` key layout is described, and it now carries the
+      // timeout and `blocked` handler this page needed. Opening the database
+      // here independently is what left /list on "Loading local cards..."
+      // forever — `openDB` never settles when another connection (the
+      // userscript, or a second tab) is blocking an upgrade, and nothing here
+      // set a deadline.
+      const { cards: stored } = await readLocalStore();
+
+      const cardData: FSRSCard[] = stored.map((value) => ({
+        ...(value as unknown as FSRSCard),
+        card: {
+          ...value.card,
+          due: new Date(value.card.due),
+          last_review: value.card.last_review ? new Date(value.card.last_review) : undefined,
         },
-      });
+        log: value.log?.map((l: Record<string, unknown>) => ({
+          ...l,
+          due: new Date(l.due as string),
+          review: new Date(l.review as string),
+        })),
+      })) as FSRSCard[];
 
-      // Try to get all cards
-      const cardStore = db.transaction("keyval", "readonly").objectStore("keyval");
-      const allKeys = await cardStore.getAllKeys();
-
-      const cardData: FSRSCard[] = [];
-
-      for (const key of allKeys) {
-        if (typeof key === "string" && key.startsWith("card:")) {
-          const value = await cardStore.get(key);
-          if (value) {
-            cardData.push({
-              ...value,
-              card: {
-                ...value.card,
-                due: new Date(value.card.due),
-                last_review: value.card.last_review ? new Date(value.card.last_review) : undefined,
-              },
-              log: value.log?.map((l: any) => ({
-                ...l,
-                due: new Date(l.due),
-                review: new Date(l.review),
-              })),
-            });
-          }
-        }
-      }
-
-      // Sort by due date
       cardData.sort((a, b) => +a.card.due - +b.card.due);
 
       // Filter out cards queued for deletion (userscript processes queue on next load)
@@ -120,7 +108,14 @@ export default function GuestListClient() {
       setLoading(false);
     } catch (err) {
       console.error("[Lianki] Failed to load cards from IndexedDB:", err);
-      setError(g.loadFailed.value);
+      // Surface the real reason: "another tab is holding the database open" is
+      // actionable, "install the userscript" is misleading when it is already
+      // installed and the open simply timed out.
+      setError(
+        err instanceof Error && err.name === "LocalStoreTimeout"
+          ? g.loadBusy.value
+          : g.loadFailed.value,
+      );
       setLoading(false);
     }
   }

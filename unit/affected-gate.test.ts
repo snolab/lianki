@@ -282,7 +282,15 @@ describe("the real suite list (scripts/qa/suites.mjs)", () => {
     expect(pick("app/(app)/words/page.tsx")).toEqual(["words"]);
     expect(pick("app/(app)/reader/[id]/page.tsx")).toEqual(["read-epub"]);
     expect(pick("packages/debug-chat/src/DebugChat.tsx")).toEqual(["partner-frame"]);
-    expect(pick("src/lianki.user.ts")).toEqual(["userscript-guest", "userscript-redirect", "sync"]);
+    expect(pick("src/lianki.user.ts")).toEqual([
+      "userscript-guest",
+      "troubleshooting",
+      "userscript-redirect",
+      "sync",
+    ]);
+    expect(pick("app/(app)/troubleshooting/TroubleshootingClient.tsx")).toEqual([
+      "troubleshooting",
+    ]);
     expect(pick("app/components/AppShell.tsx")).toEqual(["ui", "sign-out"]);
     expect(pick("docs/shipping.md")).toEqual([]);
   });

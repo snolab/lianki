@@ -1,5 +1,8 @@
 "use client";
 
+import { confirmBrowserModelDownload } from "./model-download-consent";
+import { publicCfg } from "@/lib/config-client";
+
 import { chatExtra } from "./chat-ui-locales";
 import { type Adaptive, LIMIT, voiceAdapt } from "./adaptive";
 import { VOICE_CAPTURE_EVENT, voiceTune } from "./voice-tune";
@@ -35,9 +38,15 @@ import {
 import { silenceHere } from "./speak-rules";
 import { voiceLatency, noteSttVia } from "./latency";
 import { sttTagOf } from "./wire";
+import { uuidv4 } from "./uuid";
 import { postSessionClip } from "./clips-store";
 import { createRecorder, pageRecorder } from "./recorder";
-import { createLocalStt, localDotWhy, REQUEST_TIMEOUT_MS } from "./local-stt";
+import { createLocalStt, localDotWhy, REQUEST_TIMEOUT_MS, type WsLike } from "./local-stt";
+import {
+  WEBGPU_STT_URL,
+  getSharedWebGpuManager,
+  openWebGpuStt,
+} from "./webgpu-stt";
 import { createPttRecognition } from "./ptt-recognize";
 import {
   PUBLIC_CONNECT_TIMEOUT_MS,
@@ -210,10 +219,23 @@ function localFor(
   filter = filterSwitch(),
   selfVoice = selfVoiceSwitch(),
 ) {
+  const hasWebGpu = url.split(/[\s,]+/).includes(WEBGPU_STT_URL);
+  const wrapOpen = (base?: (u: string, protocols?: string[]) => WsLike) =>
+    hasWebGpu
+      ? (u: string, protocols?: string[]): WsLike =>
+          u === WEBGPU_STT_URL
+            ? openWebGpuStt(
+                getSharedWebGpuManager({
+                  confirmDownload: (details) =>
+                    confirmBrowserModelDownload({ ...details, kind: "stt" }),
+                }),
+              )
+            : (base ?? ((w, p) => new WebSocket(w, p) as unknown as WsLike))(u, protocols)
+      : base;
   if (isMixedRoutes(url))
     return createLocalStt(url, {
       log,
-      open: mixedOpen({ log }),
+      open: wrapOpen(mixedOpen({ log })),
       connectTimeoutMs: PUBLIC_CONNECT_TIMEOUT_MS,
       device: voiceDevice(),
       thread: "owner",
@@ -223,10 +245,17 @@ function localFor(
   if (isPublicRoutes(url))
     return createLocalStt(url, {
       log,
-      open: publicOpen({ log }),
+      open: wrapOpen(publicOpen({ log })),
       connectTimeoutMs: PUBLIC_CONNECT_TIMEOUT_MS,
     });
-  return createLocalStt(url, { log, device: voiceDevice(), thread: "owner", filter, selfVoice });
+  return createLocalStt(url, {
+    log,
+    ...(hasWebGpu ? { open: wrapOpen() } : {}),
+    device: voiceDevice(),
+    thread: "owner",
+    filter,
+    selfVoice,
+  });
 }
 
 /**
@@ -283,7 +312,7 @@ export function pttRecorder(
           : undefined;
         recorder = createPttRecognition({
           now: Date.now,
-          run: crypto.randomUUID(),
+          run: uuidv4(),
           rate: RATE,
           startAt: at,
           maxCaptureMs:
@@ -621,7 +650,10 @@ function session(): MicSession {
     // Its keywords: "Linky" and everyone's names (wake-names.ts), swapped in place on each change.
     kws: wakeOff()
       ? undefined
-      : (onState) => createKws({ log: (ev) => v.log(ev), onState, keywords: wakeNames() }),
+      : (onState) => createKws({ log: (ev) => v.log(ev), onState, keywords: wakeNames(),
+          estimatedMb: publicCfg("voice.kwsDownloadMb"),
+          confirmDownload: (details) => confirmBrowserModelDownload({ ...details, kind: "wake" }),
+        }),
     wakeAllowed: () => !wakeOff(),
     upload: async (wav, { seq, durationMs, partial, local, onEcho, onSignals }, cfg) => {
       const at = Date.now();
@@ -975,7 +1007,7 @@ export function DebugMic({
       : view.state !== "off" && view.kws === "failed"
         ? ws.failed
         : view.state !== "off" && view.kws === "needs-wifi"
-          ? ws.wifi
+          ? chatExtra().modelDownloadWaiting
           : view.state !== "off" && stopped
             ? localSttStrings().filtered
             : null;

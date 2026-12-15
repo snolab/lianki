@@ -6,6 +6,7 @@
 import type { ReactNode } from "react";
 import type { ChatMessage, Sender } from "./wire";
 import { laneSpec, type LaneId, isLaneId } from "./voices";
+import { childIndex, childLane, childShownName } from "./child-lane";
 import { clusterName, clusterShown, isHousehold } from "./cluster-avatar";
 
 /**
@@ -84,6 +85,19 @@ export function setOtherAvatarBelow(v: unknown) {
   otherBelow.v = typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1 ? v : OTHER_AVATAR_BELOW;
 }
 
+/** The label ETA lines carried before the state tree had a sender name of its own. */
+export const LEGACY_ETA_LABEL = "ETA timer (automatic)";
+export const STATE_TREE_NAME_FALLBACK = "状态树提醒";
+/** The state tree reminders' mark: a small tree on a seal-red disc (oklch). */
+export const STATE_TREE_AVATAR =
+  "data:image/svg+xml," +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">' +
+      '<circle cx="16" cy="16" r="16" fill="oklch(0.55 0.19 27)"/>' +
+      '<path d="M16 6l6 8h-3l4 5h-5v6h-4v-6H9l4-5h-3z" fill="oklch(0.98 0.01 90)"/>' +
+      "</svg>",
+  );
+
 export function lineAvatar(
   m: ChatMessage,
   opts: {
@@ -99,6 +113,8 @@ export function lineAvatar(
     laneAvatar?: (lane: LaneId) => AvatarSource | undefined;
     /** Any other token agent's picture (LaneMark.tsx agentAvatar): its own SVG, else the generated mark. */
     tokenAvatar?: (p: { name: string; avatar?: string }) => AvatarSource | undefined;
+    /** A lane's subagent (child token): its parent lane's mark with a small index (LaneMark.tsx childAvatar). */
+    childAvatar?: (lane: LaneId, index: string) => AvatarSource | undefined;
     /** Who is here (presence.ts), by token tag: the owner's name and picture for it win. */
     participant?: (tok: string) => { name: string; avatar?: string } | undefined;
     /** Another voice's avatar (LaneMark.tsx voiceAvatar, from speaker-avatar.ts); undefined = its initial. */
@@ -109,6 +125,10 @@ export function lineAvatar(
     clusterAvatar?: (cluster: string) => AvatarSource | undefined;
     /** Its names (localized): "Voice {label}", "Household voice". */
     clusterWords?: { voice?: string; household?: string };
+    /** The state tree reminders' name (localized) for lines that carry none of their own. */
+    stateTreeName?: string;
+    /** Their picture; default STATE_TREE_AVATAR. */
+    stateTreeAvatar?: AvatarSource;
   },
 ): LineAvatar {
   // A lane with a mark of its own (voices.ts LANES): its mark and name.
@@ -121,19 +141,45 @@ export function lineAvatar(
   // Any other API-token agent: its (owner-given) name, its own picture or the generated one.
   if (m.from === "agent" && m.via === "token" && !lane?.mark) {
     const p = m.tok ? opts.participant?.(m.tok) : undefined;
-    const name = p?.name || m.tokenLane || m.label || "agent";
+    const name = p?.name || (m.tokenLane ? childShownName(m.tokenLane) : m.label) || "agent";
     const avatar = p ? p.avatar : m.avatar;
+    // A lane's subagent (child token, child-lane.ts) with no picture of its own:
+    // its parent lane's mark with a small index.
+    const child = childLane(m.tokenLane);
+    const childSrc =
+      child?.lane && !avatar
+        ? opts.childAvatar?.(child.lane, childIndex(child.sub))
+        : undefined;
     return {
-      src: opts.tokenAvatar?.({ name, ...(avatar ? { avatar } : {}) }),
+      src: childSrc ?? opts.tokenAvatar?.({ name, ...(avatar ? { avatar } : {}) }),
       name,
       initialFrom: name,
       seed: `tok:${m.tok ?? name}`,
       mine: false,
     };
   }
+  // The state tree's automatic reminders (source "eta"): their own sender, by the
+  // name the hub stamped (chat.stateTreeSender, 「状态树提醒」) and a tree mark,
+  // never an agent's — so "@codex: …" is not read as codex speaking. An agent's
+  // reply to one (eta.kind "reply") is that agent's line: the branch below.
+  if (m.from === "agent" && m.source === "eta" && m.eta?.kind !== "reply") {
+    const name =
+      (m.label && m.label !== LEGACY_ETA_LABEL ? m.label : "") ||
+      opts.stateTreeName ||
+      STATE_TREE_NAME_FALLBACK;
+    return {
+      src: opts.stateTreeAvatar ?? STATE_TREE_AVATAR,
+      name,
+      initialFrom: name,
+      seed: "state-tree",
+      mine: false,
+    };
+  }
   if (m.from === "agent") {
     // The node's assignee, when the line names one; else the controller's label.
-    const name = m.agentId || m.label || opts.agentName || "agent";
+    // An agent's reply to a reminder: the hub stamped its display name, "coco (codex)".
+    const name =
+      (m.source === "eta" && m.label) || m.agentId || m.label || opts.agentName || "agent";
     return { src: opts.agentAvatar, name, initialFrom: name, seed: `agent:${name}`, mine: false };
   }
   const mine = m.from === (opts.friend ? "friend" : "owner");
@@ -244,7 +290,8 @@ export function isOwnVoice(m: Pick<ChatMessage, "from" | "source" | "speaker">):
 /**
  * Render-only passage boundaries: preserve every message, joining only own
  * speech across changing avatar presentation. Other senders retain runStarts.
- * A known person, thread or node change and a long pause always break speech.
+ * A known person, thread or node change and a long pause always break speech;
+ * so does every automatic ETA-timer line (source "eta"): one row each.
  */
 export function passageStarts(
   messages: readonly Pick<ChatMessage, "from" | "source" | "speaker" | "sender" | "thread" | "at">[],
@@ -255,6 +302,9 @@ export function passageStarts(
   return messages.map((m, i) => {
     const p = messages[i - 1];
     if (!p) return true;
+    // Automatic ETA-timer lines are about different tasks and lanes: each is its
+    // own row, never flowed inline with a "·" into a neighbour's paragraph.
+    if (m.source === "eta" || p.source === "eta") return true;
     const own = isOwnVoice(m);
     if (own !== isOwnVoice(p)) return true;
     if (!own) return starts[i]!;

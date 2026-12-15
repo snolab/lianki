@@ -1,7 +1,19 @@
+import { MCP_MONITOR_DEFAULTS } from "./mcp-metrics";
+import { MONITOR_BUDGET_DEFAULTS } from "./monitor-budget";
 import { HUB_RPC_LIMITS } from "./hub-rpc-config";
 import {
   CAP_WINDOW_HOURS,
   CAP_WINDOW_MAX,
+  PARTNER_TURN_DELAY_MS,
+  PARTNER_TURN_DELAY_MAX,
+  PARTNER_TURN_WAIT_MS,
+  PARTNER_TURN_WAIT_MAX,
+  OWNER_AGENT_NAMES,
+  OWNER_DEV_WORDS,
+  OWNER_LANGUAGE_INTENTS,
+  OWNER_STUDY_WORDS,
+  PARTNER_SYSTEM_PROMPT,
+  PARTNER_SYSTEM_PROMPT_MAX,
   OWNER_LANE_ACTIVE_MAX,
   OWNER_LANE_ACTIVE_MS,
   OWNER_LI_NAMES,
@@ -48,19 +60,28 @@ import {
  * Client-safe: no D1 here.
  */
 import { z } from "zod";
+import { DEFAULT_LOCAL_TTS_FALLBACKS } from "@lianki/debug-chat/local-tts-fallback";
 import { DEFAULT_LEXICON, LEX_LANG, LEX_LIMITS, type LexEntry } from "@lianki/debug-chat/lexicon";
 import {
   isProviderVoice,
   lineVoiceOf,
   parseLaneDef,
+  LOCAL_ENGINES,
+  isVoiceId,
   type ChatLaneDef,
 } from "@lianki/debug-chat/voices";
 import { LANES_CONFIG_DEFAULTS, type LaneAgentDef, laneAgentSchema } from "./lanes-config";
-import { PHONETIC_MAX_NEAR_DEFAULT, PHONETIC_MAX_NEAR_MAX } from "@lianki/debug-chat/lane-phonetic";
+import {
+  PHONETIC_MAX_NEAR_DEFAULT,
+  PHONETIC_MAX_NEAR_MAX,
+  PHONETIC_OWN_SYLLABLES_DEFAULT,
+  PHONETIC_OWN_SYLLABLES_MAX,
+} from "@lianki/debug-chat/lane-phonetic";
 import { TWO_MIC_WINDOW_MAX, TWO_MIC_WINDOW_MS } from "@lianki/debug-chat/two-mic";
 import { ETA_BAR_CYCLE, ETA_TICKER_KEEP, ETA_TICKER_SEC } from "@lianki/debug-chat/eta-ticker";
 import { MERGE_REOPEN_DEFAULT_SEC, MERGE_REOPEN_MAX_SEC } from "@lianki/debug-chat/voice-tune";
 import { STT_REPEAT } from "@lianki/debug-chat/stt-repeat";
+import { SNAP_DEFAULTS } from "@lianki/debug-chat/snap-targets";
 import {
   DEFAULT_PERSON_VOICES,
   PERSON_VOICES_MAX,
@@ -71,6 +92,7 @@ import { GUARD_MIN_SPEECH_MS, STT_GUARD } from "@lianki/debug-chat/stt-guard";
 import { SHORT_ANSWER, SHORT_ANSWER_RANGE } from "@lianki/debug-chat/short-answer";
 import { DEFAULT_PRESET_ROWS, presetListSchema, type ByokPresetRow } from "./byok/preset-data";
 import { DEFAULT_MIME_PREFS, parseMimePrefs } from "./meetings/core";
+import { ECHO_HALLUCINATIONS, ECHO_WINDOW_MATCH_MIN } from "./echo-reports";
 import {
   MEETING_TRANSCRIPTION_DEFAULTS,
   meetingTranscriptionSchema,
@@ -120,6 +142,50 @@ export const CONFIG = {
     group: "words",
     audience: "public",
     description: "单词原音载入、定位或播放停滞时等待多久再回退到合成音（毫秒）。",
+  }),
+  "review.nextPreview": {
+    default: true as boolean,
+    schema: z.boolean(),
+    group: "review",
+    audience: "public",
+    description:
+      "复习网页卡片时，仅预载下一张网页的受限预览；关闭后不请求预览检查或加载预览网页。省流量模式下也不预载。",
+  },
+  "review.previewHeadTimeoutMs": int({
+    default: 5000,
+    min: 500,
+    max: 15000,
+    unit: "ms",
+    group: "review",
+    audience: "server",
+    description: "下一张网页预览的请求头和公开地址检查总等待时间；超时只显示标题链接。",
+  }),
+  "review.previewChecksPerMinute": int({
+    default: 30,
+    min: 1,
+    max: 120,
+    group: "review",
+    audience: "server",
+    description: "每个账号每分钟最多检查多少张下一页预览；超出后照常复习，只显示标题链接。",
+  }),
+  "review.titleFitChars": int({
+    default: 40,
+    min: 10,
+    max: 400,
+    unit: "chars",
+    group: "review",
+    audience: "public",
+    description:
+      "/review 当前卡片标题超过多少宽度（英文字母算 1，中日韩字算 2）开始缩小字号；标题越长字越小，始终完整显示。",
+  }),
+  "review.titleMinScalePct": int({
+    default: 75,
+    min: 40,
+    max: 100,
+    unit: "%",
+    group: "review",
+    audience: "public",
+    description: "/review 当前卡片长标题最多缩到原字号的百分之几；再长就换行显示，不省略、不截断。",
   }),
   "words.speak.skipForeignParens": {
     default: true as boolean,
@@ -313,6 +379,204 @@ export const CONFIG = {
     audience: "server",
     description: "同一 IP 每分钟最多请求几次 OAuth 换令牌/续期/撤销。",
   }),
+  // MCP Events (docs/chat-wake.md): a ChatGPT session woken by @its-name in its token's thread.
+  "mcp.eventsSubscribePerHour": int({
+    default: 30,
+    min: 1,
+    max: 1000,
+    unit: "per hour",
+    group: "mcp",
+    audience: "server",
+    description:
+      "同一个令牌每小时最多订阅/续订几次 MCP 事件（ChatGPT 被 @ 名字唤醒；每次订阅都要先回呼验证对方地址）。",
+  }),
+  // The callback allowlist is the control against SSRF (docs/chat-wake.md,
+  // "Callback addresses"): only hosts listed here are ever POSTed to.
+  "mcp.eventsCallbackHosts": {
+    default: ["connectors.api.openai.com"] as string[],
+    schema: z
+      .array(
+        z
+          .string()
+          .regex(
+            /^\.?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/,
+            "a lower-case host name, or .suffix for its subdomains",
+          ),
+      )
+      .max(20),
+    group: "mcp",
+    audience: "server",
+    description:
+      "MCP 事件只往这些主机发回呼（验证和每次通知都检查）：JSON 数组。写 host 只匹配这个主机本身；以点开头（.example.com）匹配它的所有子域名，不含它本身。空数组 = 一个都不发。默认是 ChatGPT 实际用的回呼主机 connectors.api.openai.com（OpenAI 文档没写明，是观察到的）；ChatGPT 订阅被拒、原因 host_not_allowed 时，在这里加上它用的主机。",
+  },
+  "mcp.eventsMaxPerToken": int({
+    default: 3,
+    min: 1,
+    max: 20,
+    unit: "subscriptions",
+    group: "mcp",
+    audience: "server",
+    description: "同一个令牌最多同时有几个 MCP 事件订阅（不同的回呼地址各算一个）。",
+  }),
+  "mcp.eventsPerMinute": int({
+    default: 10,
+    min: 1,
+    max: 600,
+    unit: "per min",
+    group: "mcp",
+    audience: "server",
+    description: "同一个订阅每分钟最多被唤醒几次（每次 @ 名字一次；超出的这一分钟内不再发送）。",
+  }),
+  "mcp.eventsTtlMin": int({
+    default: 1440,
+    min: 5,
+    max: 43200,
+    unit: "min",
+    group: "mcp",
+    audience: "server",
+    description: "ChatGPT 没指定时，MCP 事件订阅多久后到期（分钟）；到期前它会自动续订。",
+  }),
+  "mcp.eventsMaxTtlMin": int({
+    default: 10080,
+    min: 5,
+    max: 43200,
+    unit: "min",
+    group: "mcp",
+    audience: "server",
+    description: "MCP 事件订阅最长能有多久（分钟）；要求更久或永不过期时，按这个值给。",
+  }),
+  "mcp.eventsTimeoutMs": int({
+    default: 6000,
+    min: 1000,
+    max: 10000,
+    unit: "ms",
+    group: "mcp",
+    audience: "server",
+    description: "向 ChatGPT 回呼地址发一次事件或验证请求，最多等多久（毫秒）。",
+  }),
+  "mcp.eventsRetries": int({
+    default: 2,
+    min: 0,
+    max: 3,
+    unit: "retries",
+    group: "mcp",
+    audience: "server",
+    description: "一次事件发送失败（超时、5xx、429）后最多重试几次，间隔按倍数增长。",
+  }),
+  "mcp.eventsRetryBaseMs": int({
+    default: 1000,
+    min: 100,
+    max: 5000,
+    unit: "ms",
+    group: "mcp",
+    audience: "server",
+    description: "事件重试的第一次间隔（毫秒），之后每次翻倍。",
+  }),
+  "mcp.eventsVerifyCacheMin": int({
+    default: 60,
+    min: 0,
+    max: 1440,
+    unit: "min",
+    group: "mcp",
+    audience: "server",
+    description: "同一个令牌、同一个回呼地址验证成功后，多久内续订不再重新验证（分钟）。",
+  }),
+  "mcp.eventsRotationOverlapMin": int({
+    default: 60,
+    min: 0,
+    max: 1440,
+    unit: "min",
+    group: "mcp",
+    audience: "server",
+    description: "ChatGPT 更换签名密钥后，旧密钥和新密钥一起签名多久（分钟）。",
+  }),
+  // Chat wake (docs/chat-wake.md): every @mention of a token kept in D1 chat_mention,
+  // fanned out to its wake adapters (push: ChatGPT webhook; pull: tool + events/poll).
+  "chat.wakeRetentionDays": int({
+    default: 7,
+    min: 1,
+    max: 90,
+    unit: "days",
+    group: "chat",
+    audience: "server",
+    description:
+      "被 @ 的记录（chat_mention，唤醒代理用）超过几天后可以删除。不是定时删：只在有动静时顺带分批删（有人在聊天里写话、代理来查「谁 @ 了我」时），平时通常在下一次动静后几分钟内删掉；整个网站都没人用时不会删，所以没有保证的删除时间。撤销令牌时它的记录立即删除。只存那一行的文字，不存历史。",
+  }),
+  "chat.wakeMaxPerToken": int({
+    default: 500,
+    min: 10,
+    max: 10000,
+    unit: "mentions",
+    group: "chat",
+    audience: "server",
+    description: "同一个令牌最多保留几条被 @ 的记录；超出时删最旧的（代理翻页时会被告知有缺口）。",
+  }),
+  "chat.wakePurgeBatch": int({
+    default: 100,
+    min: 1,
+    max: 1000,
+    unit: "rows",
+    group: "chat",
+    audience: "server",
+    description:
+      "每写一条被 @ 的记录，顺带最多删掉几条已过保留期的旧记录（任何令牌的，包括从不来查的令牌；不用定时任务）。",
+  }),
+  "chat.wakePerMinute": int({
+    default: 10,
+    min: 1,
+    max: 600,
+    unit: "per min",
+    group: "chat",
+    audience: "server",
+    description: "同一个令牌每分钟最多记下几次被 @（超出的这一分钟内不记、不唤醒拉取式代理）。",
+  }),
+  "chat.wakeMaxTokens": int({
+    default: 50,
+    min: 1,
+    max: 500,
+    unit: "tokens",
+    group: "chat",
+    audience: "server",
+    description:
+      "一行带 @ 的话最多对照这个线程里几个令牌的名字（防止一个账号令牌太多时拖慢聊天）。",
+  }),
+  "chat.wakePullTtlMin": int({
+    default: 1440,
+    min: 5,
+    max: 43200,
+    unit: "min",
+    group: "chat",
+    audience: "server",
+    description:
+      "代理不带游标来查「谁 @ 了我」时（例如 Gemini 定时任务），往回看多久（分钟）；也是 events/poll 的 maxAgeMs 上限。",
+  }),
+  "chat.wakePullLimit": int({
+    default: 20,
+    min: 1,
+    max: 100,
+    unit: "mentions",
+    group: "chat",
+    audience: "server",
+    description: "代理查「谁 @ 了我」时一次最多返回几条（它可以按游标继续翻）。",
+  }),
+  "chat.wakePullPerMinute": int({
+    default: 30,
+    min: 1,
+    max: 600,
+    unit: "per min",
+    group: "chat",
+    audience: "server",
+    description: "同一个令牌每分钟最多查几次「谁 @ 了我」（工具和 events/poll 合计）。",
+  }),
+  "chat.wakeNextPollMs": int({
+    default: 60000,
+    min: 1000,
+    max: 3600000,
+    unit: "ms",
+    group: "chat",
+    audience: "server",
+    description: "events/poll 建议代理隔多久再来查一次（毫秒，nextPollMs）。",
+  }),
   "chat.cacheLines": int({
     default: 40,
     min: 0,
@@ -350,6 +614,40 @@ export const CONFIG = {
     group: "chat",
     audience: "server",
     description: "到点提醒没有回执时，先通知哪条线（协调线的名字，默认 main）。",
+  },
+  // The state tree's lines in the chat (lib/eta-reply.ts; docs/state-tree.md, "Replies").
+  // Each description is also the context a translator reads with the text.
+  "chat.stateTreeSender": {
+    default: "状态树提醒" as string,
+    schema: z.string().trim().min(1).max(40),
+    group: "chat",
+    audience: "server",
+    description:
+      "状态树自动提醒（到点、卡住、未回执）在聊天里显示的发送者名字，配一个小树头像；让人一眼看出这是状态树发的，不是被 @ 的那条线（如 codex）说的话。短名词，不加句号。",
+  },
+  "chat.etaReplyAck": {
+    default: "{agent}：收到「{task}」，处理中" as string,
+    schema: z.string().trim().min(1).max(120),
+    group: "chat",
+    audience: "server",
+    description:
+      "被提醒的 agent 用回执码确认、或在节点上汇报后，状态树替它在聊天里回的一句（没有新的 ETA 时）。{agent} 换成 agent 的名字（如 coco (codex)），{task} 换成任务名，原样保留。一句短话。",
+  },
+  "chat.etaReplyDoing": {
+    default: "{agent}：收到「{task}」，处理中（ETA {min} 分钟）" as string,
+    schema: z.string().trim().min(1).max(120),
+    group: "chat",
+    audience: "server",
+    description:
+      "同上，但 agent 的汇报带了新的 ETA：{min} 换成从现在起还要的分钟数。{agent}、{task}、{min} 原样保留。一句短话。",
+  },
+  "chat.etaReplyDone": {
+    default: "{agent}：「{task}」已处理" as string,
+    schema: z.string().trim().min(1).max(120),
+    group: "chat",
+    audience: "server",
+    description:
+      "同上，但 agent 把这个节点报了完成：告诉大家这条提醒已经处理好了。{agent}、{task} 原样保留。一句短话。",
   },
   "chat.nudgeBackoffMin": {
     default: "10,20,40,80,160,240" as string,
@@ -413,6 +711,20 @@ export const CONFIG = {
   },
   // Provider voices (lib/cloud-voices.ts; docs/li-sound-hub.md, "Provider voices"):
   // which language is read in which Google / Azure voice, as data. Flag voice.cloud-voices.
+  "voice.localFallbacks": {
+    default: DEFAULT_LOCAL_TTS_FALLBACKS,
+    schema: z.record(
+      z.string().regex(LEX_LANG),
+      z.record(
+        z.string().refine(isVoiceId, "a lane voice"),
+        z.string().refine((name) => LOCAL_ENGINES.includes(name), "an existing local voice"),
+      ),
+    ),
+    group: "voice",
+    audience: "public",
+    description:
+      "开发账号的本地语音接管表：语言 → 车道声音 → 本地声音。已配置且未关闭本地服务时，用它替代已停用的 MeloTTS；没有配置的语言维持原路线，不把中文交给英语声音。需要设备能连接现有本地语音服务，空对象可关闭。",
+  },
   "voice.langVoices": {
     default: {
       "zh-TW": "google:cmn-TW-Wavenet-A",
@@ -1044,6 +1356,67 @@ export const CONFIG = {
     description:
       "朗读回声（开关 voice.echo-reports）：hub 在内存里记住各设备读过的句子多久（毫秒），过了就忘。只在内存里，不写存储、不进日志、不给任何助手。",
   }),
+  // The play window (flag voice.echo-window; lib/echo-reports.ts echoWindowMatch, 2026-11-26).
+  "voice.echoWindowTailMs": int({
+    default: 2500,
+    min: 0,
+    max: 10_000,
+    unit: "ms",
+    group: "voice",
+    audience: "server",
+    description:
+      "朗读时间窗（开关 voice.echo-window）：你的设备读完一句之后，再过多少毫秒内麦克风识别出来的话还算朗读回声（房间余音、语音检测的收尾）。越长越不容易漏掉回声，但你在 Li 刚读完时马上说的话也更容易被折叠（点「这是我说的」可以找回）。",
+  }),
+  "voice.echoWindowLeadMs": int({
+    default: 300,
+    min: 0,
+    max: 5000,
+    unit: "ms",
+    group: "voice",
+    audience: "server",
+    description:
+      "朗读时间窗（开关 voice.echo-window）：一句开始朗读之前，往前放宽多少毫秒也算在朗读中（设备之间的时钟误差、扬声器延迟）。",
+  }),
+  "voice.echoWindowShare": {
+    default: 0.5 as number,
+    schema: z.number().min(0.1).max(1),
+    min: 0.1,
+    max: 1,
+    unit: "0–1",
+    group: "voice",
+    audience: "server",
+    description:
+      "朗读时间窗（开关 voice.echo-window）：你说的一句话至少有多大比例的时间落在朗读中（含收尾），才算「朗读时说的」，改用较低的内容门槛 voice.echoWindowMatchMin 比对。只看时间从不折叠。0.5 = 一半。调高：你说长句时 Li 正好开始读，更不容易被折叠；调低：更多回声被挡住。",
+  },
+  "voice.echoWindowMatchMin": {
+    default: ECHO_WINDOW_MATCH_MIN as number,
+    schema: z.number().min(0.2).max(1),
+    min: 0.2,
+    max: 1,
+    unit: "0–1",
+    group: "voice",
+    audience: "server",
+    description:
+      "朗读时间窗（开关 voice.echo-window）：朗读中或刚读完时，麦克风识别出来的话要有多少和刚才读出来的句子对得上（去掉标点、大小写、重音和全角半角，按字比较），才当朗读回声折叠。时间对上只是放低门槛（平时是 voice.echoPlaySimilarity），内容对不上的从不折叠：朗读时别人或你自己说的别的话照常发出。越低越容易把你的话误当回声；越高越容易漏掉识别走样的回声。",
+  },
+  "voice.echoRecentMs": int({
+    default: 15_000,
+    min: 0,
+    max: 120_000,
+    unit: "ms",
+    group: "voice",
+    audience: "server",
+    description:
+      "朗读回声（开关 voice.echo-reports）：一句读完后多少毫秒内，按内容比对（任何语言，去掉标点、大小写和重音符号）和识别噪声短语（voice.echoHallucinations）仍然算回声。",
+  }),
+  "voice.echoHallucinations": {
+    default: [...ECHO_HALLUCINATIONS] as string[],
+    schema: z.array(z.string().min(1).max(120)).max(200),
+    group: "voice",
+    audience: "server",
+    description:
+      "识别噪声短语（开关 voice.echo-window）：语音识别把不是人声的声音（音乐、半听清的朗读声）常写成的固定句子，多是训练数据里的字幕署名，比如「明镜需要您的支持」「ご視聴ありがとうございました」。最近读过东西（voice.echoRecentMs 内）时，含有其中一句的话当朗读回声折叠。任何语言都直接加在这里。JSON 字符串数组。",
+  },
   "voice.echoShowMax": int({
     default: 50,
     min: 1,
@@ -1158,15 +1531,17 @@ export const CONFIG = {
   // 2026-11-11 01:28 JST; docs/local-stt.md, "One approval for ten minutes").
   // Mic recordings in the account (docs/recordings.md; owner tap card 2026-11-14
   // ~03:35 JST): the daily sweep (worker.ts `scheduled`) deletes clips older than this.
+  // Owner, 2026-11-25 22:54 JST: keep forever — default 0 = never swept, kept until
+  // he deletes a clip himself. The key stays so a retention can be set again.
   "recordings.retentionDays": int({
-    default: 90,
-    min: 1,
+    default: 0,
+    min: 0,
     max: 3650,
     unit: "days",
     group: "voice",
     audience: "server",
     description:
-      "麦克风录音（/my/recordings）保留多少天：每天一次的清理会删掉比这更早录的片段（音频和文字一起删）。默认 90 天。改短后，下一次每日清理就会删掉超出的部分，删了找不回来；想留的先下载到 Mac。",
+      "麦克风录音（/my/recordings）保留多少天。0（默认）= 永久保留，从不自动删除，只有你自己在页面上删。填一个天数，每天一次的清理就会删掉比这更早录的片段（音频和文字一起删），删了找不回来；想留的先下载到 Mac。",
   }),
   // The speeds in a recording paragraph's ⋯ menu on /my/recordings (owner, 2026-11-14
   // 22:4x JST: 0.75/1/1.25/1.5/2); the choice is a device preference (lib/recordings-article.ts).
@@ -1375,6 +1750,56 @@ export const CONFIG = {
     description:
       "语音服务器：每个账号同时最多几个识别会话（一个会话 = 一个开着麦克风的页面）。0 = 谁都开不了（不影响你自己的麦克风）。",
   }),
+  "stt.webgpuModelUrl": {
+    default:
+      "https://huggingface.co/onnx-community/whisper-tiny/resolve/ff4177021cc41f7db950912b73ea4fdf7d01d8e7",
+    schema: z.string().url().max(500),
+    group: "stt",
+    audience: "public",
+    description: "客户端 WebGPU 本地语音识别模型的固定版本基础地址（pinned commit SHA）。",
+  },
+  "stt.webgpuOrtWasmBase": {
+    default: "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.27.0/dist/",
+    schema: z.string().url().max(500),
+    group: "stt",
+    audience: "public",
+    description:
+      "客户端 WebGPU 本地语音识别的 onnxruntime-web wasm 文件基础地址（固定到已安装的版本，末尾带 /）。wasm 超过 Workers 单文件 25 MiB 上限，不随站点打包。",
+  },
+  "stt.webgpuOrtMjsSha256": {
+    default: "3ee381d20a80f51a788a1c4a5872f6f1d047538dd4342f4af00062de5f9ea4c6",
+    schema: z.string().regex(/^[0-9a-f]{64}$/),
+    group: "stt",
+    audience: "public",
+    description:
+      "onnxruntime-web 1.27.0 的 ort-wasm-simd-threaded.jsep.mjs 的 SHA-256。下载后校验，不一致就拒绝加载。换版本时与基础地址一起改。",
+  },
+  "stt.webgpuOrtWasmSha256": {
+    default: "78feeeb3d08f6bcee94d938ed322f69073bb8076b5f9d34697a574ffba8deb48",
+    schema: z.string().regex(/^[0-9a-f]{64}$/),
+    group: "stt",
+    audience: "public",
+    description:
+      "onnxruntime-web 1.27.0 的 ort-wasm-simd-threaded.jsep.wasm 的 SHA-256。下载后校验，不一致就拒绝加载。换版本时与基础地址一起改。",
+  },
+  "stt.webgpuCacheMb": int({
+    default: 256,
+    min: 32,
+    max: 2048,
+    unit: "MB",
+    group: "stt",
+    audience: "public",
+    description: "客户端 WebGPU 本地模型在浏览器缓存 / OPFS 中允许占用的最大空间（MB）。",
+  }),
+  "stt.webgpuIdleUnloadMs": int({
+    default: 300000,
+    min: 10000,
+    max: 3600000,
+    unit: "ms",
+    group: "stt",
+    audience: "public",
+    description: "WebGPU 本地语音模型空闲多久后自动释放显存（毫秒）。",
+  }),
   "stt.worker.ticketsPerMin": int({
     default: 6,
     min: 1,
@@ -1546,6 +1971,140 @@ export const CONFIG = {
     audience: "public",
     description: "触屏或触笔按住聊天拖柄多久打开菜单。鼠标拖动立即开始；双击/双点切换全屏。",
   }),
+  "chat.dragThresholdPx": int({
+    default: SNAP_DEFAULTS.dragThresholdPx,
+    min: 2,
+    max: 24,
+    unit: "px",
+    group: "chat",
+    audience: "public",
+    description:
+      "拖动聊天窗口时，手指或鼠标移动超过这个距离才算拖动（少于它算点按）。docs/chat-drag-ux.md",
+  }),
+  "chat.fullLeavePx": int({
+    default: SNAP_DEFAULTS.fullLeavePx,
+    min: 16,
+    max: 200,
+    unit: "px",
+    group: "chat",
+    audience: "public",
+    description: "全屏或右侧栏时，向上拖动这么远才退出、回到原来的浮动位置和大小。",
+  }),
+  "chat.snapZoneEdgePx": int({
+    default: SNAP_DEFAULTS.edgePx,
+    min: 16,
+    max: 200,
+    unit: "px",
+    group: "chat",
+    audience: "public",
+    description:
+      "拖动聊天窗口时，屏幕底边（全屏）和右边（右侧栏）的放下区域有多厚。小屏幕会自动缩到不超过边长的四分之一。",
+  }),
+  "chat.snapZoneCornerPx": int({
+    default: SNAP_DEFAULTS.cornerPx,
+    min: 24,
+    max: 240,
+    unit: "px",
+    group: "chat",
+    audience: "public",
+    description:
+      "拖动展开窗口时，右下角“最小化”放下区域的边长；胶囊起拖时，同样大小的角落保留为自由停车区，不触发展开。小屏幕会自动缩到不超过短边的三分之一。",
+  }),
+  "chat.pillZoneEdgePx": int({
+    default: SNAP_DEFAULTS.pillEdgePx,
+    min: 0,
+    max: 200,
+    unit: "px",
+    group: "chat",
+    audience: "public",
+    description:
+      "从最小化胶囊起拖时，全屏和右侧栏吸附条的厚度。0 = 沿用 chat.snapZoneEdgePx 的当前值；正数单独设置，小屏仍限制为边长的四分之一。",
+  }),
+  "chat.pillZoneDwellMs": int({
+    default: SNAP_DEFAULTS.pillDwellMs,
+    min: 0,
+    max: 2000,
+    unit: "ms",
+    group: "chat",
+    audience: "public",
+    description:
+      "胶囊拖入同一吸附区后，停留多久才高亮预览并允许放下展开。0 = 立即；移动出区或换区会重新计时。区域轮廓始终在起拖时显示；展开窗口不受此延迟影响。",
+  }),
+  "chat.snapHintMs": int({
+    default: SNAP_DEFAULTS.hintMs,
+    min: 0,
+    max: 200,
+    unit: "ms",
+    group: "chat",
+    audience: "public",
+    description:
+      "拖动时放下区域淡入、结果预览从窗口长到目标大小的动画时长。不超过 200 毫秒（0.2 秒反馈）；系统“减少动态效果”时为 0。",
+  }),
+  "chat.snapHapticMs": int({
+    default: SNAP_DEFAULTS.hapticMs,
+    min: 0,
+    max: 50,
+    unit: "ms",
+    group: "chat",
+    audience: "public",
+    description: "拖动进入一个放下区域时的轻震动时长（安卓；iOS 没有）。0 = 不震动。",
+  }),
+  "chat.snapPreviewPct": int({
+    default: SNAP_DEFAULTS.previewPct,
+    min: 10,
+    max: 100,
+    unit: "%",
+    group: "chat",
+    audience: "public",
+    description: "拖到放下区域时，窗口最终位置的半透明预览有多不透明。",
+  }),
+  "voice.kwsDownloadMb": int({
+    default: 25,
+    min: 1,
+    max: 1000,
+    unit: "MB",
+    group: "voice",
+    audience: "public",
+    description:
+      "唤醒词模型和运行时首次下载总量的近似值，用于计量或未知网络下载确认；模型版本变化时更新。",
+  }),
+  "chat.telemetrySamplePct": int({
+    default: 10,
+    min: 0,
+    max: 100,
+    unit: "%",
+    group: "chat",
+    audience: "public",
+    description: "开发账号聊天客户端时间点的确定性采样比例；不收消息正文，零为停止上报。",
+  }),
+  "chat.telemetryFlushMs": int({
+    default: 30_000,
+    min: 5_000,
+    max: 300_000,
+    unit: "ms",
+    group: "chat",
+    audience: "public",
+    description: "开发账号聊天客户端遥测批量上报间隔，不逐消息写数据库。",
+  }),
+  "chat.telemetryBatchSize": int({
+    default: 10,
+    min: 1,
+    max: 20,
+    unit: "records",
+    group: "chat",
+    audience: "public",
+    description: "每批聊天时间点的最多记录数。",
+  }),
+  "chat.widgetHtmlMaxPx": int({
+    default: 480,
+    min: 120,
+    max: 2_000,
+    unit: "px",
+    group: "chat",
+    audience: "public",
+    description:
+      "聊天消息里带脚本的 HTML 小组件（沙盒框）最多长多高（像素），超出部分在框里滚动。不带脚本的 HTML 小组件直接画在消息里，不受这个限制（最高为屏幕的 70%）。",
+  }),
   "chat.readReceiptThrottleMs": int({
     default: 2_000,
     min: 2_000,
@@ -1635,6 +2194,16 @@ export const CONFIG = {
     description:
       "点名按读音认名字时，一个名字里最多几个字可以「读音相近」（j/q/x、zh/z、n/l、in/ing、an/ang、ie/i 这类混淆；声调不算）。例：1 时「切咪」「杰民」都算叫杰咪；0 = 拼音完全一样才算（「解密」「杰米」照样算）。Mac 上的监听读环境变量 LIANKI_LANES_PHONETIC_MAX_NEAR。",
   }),
+  // Same readers; the Mac's listeners read env LIANKI_LANES_PHONETIC_OWN_SYLLABLES.
+  "lanes.phoneticOwnSyllables": int({
+    default: PHONETIC_OWN_SYLLABLES_DEFAULT,
+    min: 0,
+    max: PHONETIC_OWN_SYLLABLES_MAX,
+    group: "lanes",
+    audience: "public",
+    description:
+      "语音识别写错的名字（heard 里的写法，或读音像名字）至少几个汉字时，后面不用跟标点也算点名。例：3 时「海吉米来看一下」「哈吉米你看一下」都叫哈基米；两个字的（解密、节目）照样要跟标点才算。0 = 关（都要跟标点）。Mac 上的监听读环境变量 LIANKI_LANES_PHONETIC_OWN_SYLLABLES。",
+  }),
   // The lanes manager on the Mac (scripts/dev/lanes-manager.ts): it runs there,
   // not in the Worker, so its live value is the env var named in lib/lanes-config.ts.
   "lanes.repos": {
@@ -1691,6 +2260,34 @@ export const CONFIG = {
     description:
       "谁在忙：agent 的实时输出停了这么多秒，就算它闲下来了，头像上的转圈停下。输出一来就又算忙。Mac 上的值是环境变量 LIANKI_LANES_BUSY_IDLE_SEC。",
   }),
+  "lanes.digest": {
+    default: LANES_CONFIG_DEFAULTS["lanes.digest"],
+    schema: z.boolean(),
+    group: "lanes",
+    audience: "server",
+    description:
+      "摘要模式：你连着说的几句先攒起来，停顿一会儿（或打字发一句、说「完毕」、到最长时间）再合成一条摘要（润色后的文字 + 原消息 id），只发给小克和摘要里点了名的 agent；没点名的话不发给别的 agent。关掉 = 回到一句一句转。Mac 上的值是环境变量 LIANKI_LANES_DIGEST（true/false），或 lane-listen --no-digest。",
+  },
+  "lanes.digestPauseSec": int({
+    default: LANES_CONFIG_DEFAULTS["lanes.digestPauseSec"],
+    min: 1,
+    max: 120,
+    unit: "s",
+    group: "lanes",
+    audience: "server",
+    description:
+      "摘要模式：你停下多少秒没再说话，就把攒着的几句合成一条摘要发出去。Mac 上的值是环境变量 LIANKI_LANES_DIGEST_PAUSE_SEC，或 lane-listen --digest-pause <秒>。",
+  }),
+  "lanes.digestMaxSec": int({
+    default: LANES_CONFIG_DEFAULTS["lanes.digestMaxSec"],
+    min: 5,
+    max: 600,
+    unit: "s",
+    group: "lanes",
+    audience: "server",
+    description:
+      "摘要模式：一直在说也最多攒这么多秒（从第一句算起），到时间就先发一条摘要。Mac 上的值是环境变量 LIANKI_LANES_DIGEST_MAX_SEC，或 lane-listen --digest-max <秒>。",
+  }),
   "lanes.modeGraceSec": int({
     default: 30,
     min: 0,
@@ -1743,6 +2340,44 @@ export const CONFIG = {
     group: "chat",
     audience: "server",
     description: "聊天轻量整理每个API token的独立鉴权限流；不占用发送、提问或读取历史的额度。",
+  }),
+  "chat.identityBootstrapCalls": int({
+    default: 10,
+    min: 1,
+    max: 120,
+    unit: "calls/10min",
+    group: "chat",
+    audience: "server",
+    description:
+      "每个 API token 调用 /api/my/identity 命名引导（whoami / set-name）的 10 分钟限流上限。",
+  }),
+  // Child tokens (lib/api-token-child.ts; flag tokens.child): a lane's own subagents' tokens.
+  "tokens.childDefaultMinutes": int({
+    default: 240,
+    min: 5,
+    max: 1440,
+    unit: "minutes",
+    group: "chat",
+    audience: "server",
+    description: "子令牌（车道给自己的子 agent 建的令牌）没指定时长时的有效期；到期不晚于父令牌。",
+  }),
+  "tokens.childMaxMinutes": int({
+    default: 1440,
+    min: 5,
+    max: 10080,
+    unit: "minutes",
+    group: "chat",
+    audience: "server",
+    description: "子令牌最长有效期；无论如何不晚于父令牌到期。",
+  }),
+  "tokens.childMaxLive": int({
+    default: 8,
+    min: 1,
+    max: 50,
+    unit: "tokens",
+    group: "chat",
+    audience: "server",
+    description: "每个父令牌同时最多有几个有效的子令牌；满了要先撤销一个。",
   }),
   "app.autoUpdateIdleMs": int({
     default: 15000,
@@ -1830,14 +2465,56 @@ export const CONFIG = {
     audience: "server",
     description: "每个账号滚动24小时上传的安全字节上限。",
   }),
-  "inbox.maxStoredBytes": int({
-    default: 2 * 1024 ** 3,
-    min: 1024 * 1024,
-    max: 100 * 1024 ** 3,
-    unit: "bytes",
-    group: "inbox",
+  // /roadmap pace and estimates (lib/roadmap/eta.ts, docs/roadmap-next.md "2a").
+  "roadmap.paceWindowDays": int({
+    default: 14,
+    min: 3,
+    max: 90,
+    unit: "days",
+    group: "roadmap",
     audience: "server",
-    description: "每个账号存储文件的安全总字节上限（所有文件来源共享）。",
+    description:
+      "/roadmap 预计完成时间看最近多少天的学习记录：单词步骤看每天新学的词，文档步骤看每天勾掉的清单项。越近的日子权重越大。",
+  }),
+  "roadmap.paceMinActiveDays": int({
+    default: 3,
+    min: 1,
+    max: 30,
+    unit: "days",
+    group: "roadmap",
+    audience: "server",
+    description:
+      "/roadmap 一个步骤在上面的窗口里至少有几天有学习记录才给出预计时间；不够就显示「记录还太少，暂不估计」。",
+  }),
+  "roadmap.aheadDays": int({
+    default: 7,
+    min: 1,
+    max: 90,
+    unit: "days",
+    group: "roadmap",
+    audience: "public",
+    description:
+      "/roadmap 预计完成比目标日期早至少多少天才算「提前」；早于目标但不到这个天数算「按计划」，晚于目标算「落后」。",
+  }),
+  "roadmap.docMaxChars": int({
+    default: 20000,
+    min: 1000,
+    max: 200000,
+    unit: "chars",
+    group: "roadmap",
+    audience: "public",
+    description: "/roadmap 一个文档步骤的 Markdown 最长多少字符（图片只占它的链接）。",
+  }),
+  // inbox.maxStoredBytes (2 GB safety cap) was removed 2026-11-26: files.quotaBytes replaces it.
+  "files.quotaBytes": int({
+    default: 5 * 1024 ** 3,
+    min: 1024 * 1024,
+    max: 1024 ** 4,
+    unit: "bytes",
+    group: "files",
+    audience: "server",
+    description:
+      "每个账号的文件空间（/my/files）：所有来源一起算，聊天里发的图片、导入、自我介绍、书都占这一份。默认 5 GB。",
   }),
   "inbox.uploadsPerMinute": int({
     default: 30,
@@ -1891,6 +2568,26 @@ export const CONFIG = {
     description:
       "你自己的线程里，Li（模型）等多少毫秒再回复：这段时间里有开发通道回复，Li 就不说话。默认 30000 = 30 秒。开关在 /dev/flags 的 partner.owner-thread。",
   }),
+  "partner.turnPauseMs": int({
+    default: PARTNER_TURN_DELAY_MS,
+    min: 0,
+    max: PARTNER_TURN_DELAY_MAX,
+    unit: "ms",
+    group: "chat",
+    audience: "server",
+    description:
+      "统一学习伙伴流程（partner.standard-flow）：连续语音停顿多少毫秒后一起回答，默认 8000 = 8 秒。打字的完整消息立即处理；达到一轮上限则提前处理。",
+  }),
+  "partner.turnMaxWaitMs": int({
+    default: PARTNER_TURN_WAIT_MS,
+    min: 0,
+    max: PARTNER_TURN_WAIT_MAX,
+    unit: "ms",
+    group: "chat",
+    audience: "server",
+    description:
+      "统一学习伙伴流程：即使一直在说话，一轮最多等待多少毫秒再处理，默认 30000 = 30 秒。设为 0 立即处理；不改变原话实时发给助手的路径。",
+  }),
   "partner.ownerQuietMs": int({
     default: OWNER_QUIET_MS,
     min: 0,
@@ -1923,7 +2620,7 @@ export const CONFIG = {
     group: "chat",
     audience: "server",
     description:
-      "你说出来的话（麦克风转写）只有叫到 Li 的名字（partner.liNames，句中任何位置）时 Li 才回答：房间里别人说话、转写串了都不接。默认 true；false = 和打字的话一样处理。打字的话不受影响。",
+      "麦克风转写默认须点名才由 Li 回答。统一流程接受 Li（partner.liNames）或其他助手的点名，随后停顿窗口内的后续语音一起合并；声纹为 unknown/other 时始终不答。设为 false 时，声纹确认是本人也可不点名；没有声纹的环境语音仍不能自行开一轮。旧流程只认 Li 的名字。打字不受影响。",
   },
   "partner.laneActiveMs": int({
     default: OWNER_LANE_ACTIVE_MS,
@@ -1942,6 +2639,46 @@ export const CONFIG = {
     audience: "server",
     description:
       "你在自己的线程里点名 / 报数时，Li 立刻（不调用模型）回的话。默认只报自己「Li 在」（你要求每个人亲自回答，不代答）。可选占位符：{n} = 除 Li 外在场几位，{names} = 他们的名字（「、」隔开，实时监听的在前）；用了 {names} 而没人在场时只说逗号前那段。",
+  },
+  "partner.otherAgentNames": {
+    default: [...OWNER_AGENT_NAMES] as string[],
+    schema: z.array(z.string().min(1).max(40)).max(200),
+    group: "chat",
+    audience: "server",
+    description:
+      "其他 agent 的名字（在聊天线名单之外再加）：你的一句话里出现其中任何一个（英文按整词、不分大小写），就是给那个 agent 的，Li 不回答，让它去处理。JSON 字符串数组。",
+  },
+  "partner.devWords": {
+    default: [...OWNER_DEV_WORDS] as string[],
+    schema: z.array(z.string().min(1).max(40)).max(300),
+    group: "chat",
+    audience: "server",
+    description:
+      "开发 / 运维的词（部署、代码、计费、Cloudflare…）：你的一句话里有其中任何一个，就交给开发通道，Li 只润色这句话、不回答。英文按整词、不分大小写。JSON 字符串数组。",
+  },
+  "partner.studyWords": {
+    default: [...OWNER_STUDY_WORDS] as string[],
+    schema: z.array(z.string().min(1).max(40)).max(300),
+    group: "chat",
+    audience: "server",
+    description:
+      "学习相关的词（今日目标、单词表、复习、到期、语法…）：你自己的线程里，Li 只回答含其中一个的话，或者直接叫 Li 的话；其他的话 Li 只润色、不回答。英文按整词、不分大小写。JSON 字符串数组。",
+  },
+  "partner.languageIntents": {
+    default: [...OWNER_LANGUAGE_INTENTS] as string[],
+    schema: z.array(z.string().min(1).max(40)).max(300),
+    group: "chat",
+    audience: "server",
+    description:
+      "明确的语言请求（翻译、什么意思、例句、语法、发音…）：一句话里有其中一个，就算带开发词（「commit 是什么意思」「给我一个包含 bug 的例句」）也算学习，Li 照样回答；点名别的 agent 时仍然沉默。英文按整词、不分大小写。JSON 字符串数组。",
+  },
+  "partner.systemPrompt": {
+    default: PARTNER_SYSTEM_PROMPT as string,
+    schema: z.string().min(1).max(PARTNER_SYSTEM_PROMPT_MAX),
+    group: "chat",
+    audience: "server",
+    description:
+      "Li（学习伙伴模型）的规则，系统提示的固定部分（英文写给模型看）。规则：不列自己做不了什么、不拒绝，给最接近的可行办法，或者说这件事交给聊天里的哪位。改动在下一次回复时生效。",
   },
   // The Learning Partner AI's caps (docs/partner-ai.md, "Caps"): read by the
   // debug hub over DebugSessions.config.
@@ -2203,6 +2940,53 @@ export const CONFIG = {
     audience: "server",
     description:
       "药丸 Li 聊天：在别的网站上点「分享选中文字」时，最多带上多少个字（超出部分截掉）。分享的内容先放进输入框，你按发送才会发出。",
+  }),
+  "mcp.waitP95AlertMs": int({
+    default: MCP_MONITOR_DEFAULTS.waitP95AlertMs,
+    min: 100,
+    max: 60000,
+    unit: "ms",
+    group: "monitor",
+    audience: "server",
+    description:
+      "MCP 实时消息从发送到 wait 返回的延迟 p95 超过多少毫秒时告警；不含正常空等和历史补读。",
+  }),
+  "mcp.waitMinSamples": int({
+    default: MCP_MONITOR_DEFAULTS.waitMinSamples,
+    min: 5,
+    max: 256,
+    unit: "calls",
+    group: "monitor",
+    audience: "server",
+    description: "最近十分钟至少多少次 MCP 实时消息投递样本后才判断 p95 延迟告警。",
+  }),
+  "monitor.pathRateMax": int({
+    default: MONITOR_BUDGET_DEFAULTS.pathRateMax,
+    min: 1,
+    max: 10000000,
+    unit: "requests/10min",
+    group: "monitor",
+    audience: "server",
+    description: "同一路径最近十个分钟桶请求数超过多少时告警，成功请求也计入；分区近似计数。",
+  }),
+  "monitor.repeat401Max": int({
+    default: MONITOR_BUDGET_DEFAULTS.repeat401Max,
+    min: 1,
+    max: 10000000,
+    unit: "401/hour",
+    group: "monitor",
+    audience: "server",
+    description: "同一路径最近六十个分钟桶返回 401 超过多少时告警；分区近似计数。",
+  }),
+  "monitor.cpuMsMonthAlert": int({
+    default: MONITOR_BUDGET_DEFAULTS.cpuMsMonthAlert,
+    min: 1,
+    max: 1000000000000,
+    unit: "CPU ms/month",
+    group: "monitor",
+    audience: "server",
+    description:
+      "按当日观察到的主 Worker CPU 粗略推算整月超过多少毫秒时告警；KV 并发和休眠可能漏计，不是账单。",
   }),
 } as const satisfies Record<string, ConfigDef>;
 

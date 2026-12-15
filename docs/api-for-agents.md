@@ -62,6 +62,45 @@ signed-in user, never gated:
 The instructions are in the page's language and are built for that token: its
 permissions, its name and its expiry date.
 
+## The public guide: /guides/ai-apps
+
+Owner, 2026-11-27: "can u make sure all users can use those mcp or ai identity
+smoothly and be-guided". `https://lianki.com/guides/ai-apps` is a public page
+(no session read, signed out works) for ordinary users: what a connected AI
+app can do, step 1 on Lianki (make a token on `/my/mcp`, tick "Cards and
+settings", copy its MCP connection URL), step 2 per app (ChatGPT, Claude,
+Gemini, anchors `#chatgpt` `#claude` `#gemini`), staying in control, two
+common problems, and other tools.
+
+- **Link, never restate** (owner, 2026-11-27: "直接留链接就够了…不要复述", then
+  "不要复述任何他们的内容"). Each app's section has only its maker's official
+  help page (`help` in `AI_APPS`, `lib/ai-apps-guide.ts`) and Lianki's own facts:
+  the server address is the connection link from step 1, the sign-in choice is
+  that app's no-sign-in label (`auth`: "No authentication" for ChatGPT, "No sign
+  in" for Claude; Gemini: leave sign-in empty), and `@Lianki` where the chat takes
+  it (`at`). No click paths, plans, countries, languages or "last checked" dates:
+  they go stale, and the maker's page is the source. The intro only says that
+  each app's own page states who can connect. `unit/ai-apps-guide.test.ts` fails
+  on menu names, plan names or limits in the strings.
+- **Feedback, not polling**: "Something here wrong or out of date? Tell us" opens
+  `/contact` (`AI_APPS_FEEDBACK_PATH`), so a stale line is reported when someone
+  hits it.
+- Strings: `ai-apps-guide` (`app/(app)/guides/ai-apps/ai-apps-guide.content.ts`,
+  16 locales, a context line per key). Lianki's own labels (`{page}`,
+  `{tokens}`, `{study}`, `{create}`, `{copy}`, `{revoke}`) are filled at render
+  from the `my-mcp` and `api-tokens` dictionaries, so the guide always names
+  the buttons as the token page shows them; `{auth}` is the other app's own
+  English label, inserted as is.
+- Text steps only. The drafts' screenshots and videos came from the owner's
+  account; they are not published.
+- It uses the `/mcp/<token>` address with "No authentication", which works for
+  every account today. OAuth (`mcp.oauth`, docs/mcp-oauth.md) is still off; when
+  it is on, the ChatGPT/Claude steps can switch to the plain `/mcp` address.
+- Linked from the API tokens section (`appsGuide`, on `/my/preferences` and
+  `/my/mcp`), the `/my/mcp` "Connection guide" link, the browser page at
+  `lianki.com/mcp` (`workers/mcp/src/guide.ts`) and the agent guide's MCP
+  section (`mcpApps`). Test: `unit/ai-apps-guide.test.ts`.
+
 ## One source
 
 `lib/agent-guide.ts` → `agentGuide({scopes, t, name?, expires?})` returns the
@@ -167,13 +206,40 @@ an MCP client show an "MCP" badge. The account's owner can rename the agent,
 change its picture or remove it (revoking its token) from the chat's
 participant list.
 
+### A subagent posting under its own name (child tokens)
+
+An agent whose token holds `token:mint-child` (a site owner's token only,
+switched on by him on the token's row; flag `tokens.child`) gives each of its
+own subagents a short-lived token instead of sharing its own, so each posts in
+the chat under its own name ([secrets-and-auth.md](secrets-and-auth.md),
+"Child tokens"):
+
+```http
+POST /api/token/child
+Authorization: Bearer <the agent's own token>
+Content-Type: application/json
+
+{"name": "子1", "scopes": ["chat:read", "chat:write"], "ttlMinutes": 120}
+→ {"token": "lk_…", "id": "…", "name": "claude·子1", "scopes": [...], "expiresAt": "…", "parent": "<tag>"}
+```
+
+`GET` lists the live children, `DELETE {"id"}` revokes one; CLI `lianki token
+child create | list | revoke`. The child's permissions are a subset of the
+parent's and never `token:mint-child`; it never outlives the parent, and
+revoking the parent ends every child at once. Its lines read 「小克·子1」 (the
+parent lane's name, then the subagent's), with the lane's mark and a small
+index. The name is display only and grants nothing. The secret is returned
+once: hand it to that subagent alone and never post it. The AI-assistant
+instructions list this permission when the token holds it (`scopeMintChild`).
+
 ### The server side of `lianki mcp`
 
 - **Tools by permission.** At start the server asks `GET /api/cli-login/token`
   (the token's own name, scopes and expiry, `describeToken`) and lists only
   the tools those scopes allow (`TOOLS` in `packages/lianki-cli/mcp.mjs`:
-  `study` → stats, due, next, get, add, import, review, settings_get;
-  `chat:read|write|ask` → chat_read + chat_wait, chat_say + chat_avatar, chat_ask;
+  `study` → stats, due, next, get, add, import, review, settings_get, settings_set;
+  `chat:read|write|ask` → chat_read + chat_seen + chat_wait + chat_mentions_since
+  (docs/chat-wake.md), chat_say + chat_avatar, chat_ask;
   `progress` → progress_report, progress_show, progress_ack). The scopes are
   refreshed for discovery and calls; failed introspection exposes no tools.
 - **Untrusted results.** Every result is `<untrusted-data>` JSON with `<`

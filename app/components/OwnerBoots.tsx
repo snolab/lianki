@@ -19,6 +19,7 @@ export function OwnerBoots({
   open = false,
   dev = false,
   etaBar = false,
+  webgpuStt,
   chatFull = false,
   liHub = false,
   echoReports = false,
@@ -33,6 +34,7 @@ export function OwnerBoots({
   mergeReopenSec,
   playAudio = false,
   lineReplay = false,
+  messageWidgets = false,
   box = null,
   autoUpdate = false,
   account = null,
@@ -74,6 +76,18 @@ export function OwnerBoots({
   dev?: boolean;
   /** Flag chat.eta-bar: the owner's ETA bar in the chat (lib/eta-ping.ts). */
   etaBar?: boolean;
+  /** Flag stt.webgpu + dev: client-side WebGPU local STT race route. */
+  webgpuStt?:
+    | boolean
+    | {
+        enabled: boolean;
+        modelUrl?: string;
+        cacheMb?: number;
+        idleUnloadMs?: number;
+        ortWasmBase?: string;
+        ortMjsSha256?: string;
+        ortWasmSha256?: string;
+      };
   /** The chat's full screen for every chat user (partner.fullscreen on); off, the owner only. */
   chatFull?: boolean;
   /** Flag `voice.li-hub`: Li's sound hub observes the owner's pages (docs/li-sound-hub.md). */
@@ -84,6 +98,8 @@ export function OwnerBoots({
   playAudio?: boolean;
   /** Flags `chat.line-replay` + `voice.recordings` and `dev`: "Play original audio" in a line's details. */
   lineReplay?: boolean;
+  /** Flag `chat.message-widgets`: a paired agent's widget blocks render (message-widget.ts). */
+  messageWidgets?: boolean;
 }) {
   return (
     <>
@@ -97,6 +113,7 @@ export function OwnerBoots({
         dev={dev}
         fullScreen={chatFull}
         etaBar={etaBar}
+        webgpuStt={webgpuStt}
         liHub={liHub}
         echoReports={echoReports}
         lexicon={lexicon}
@@ -110,6 +127,7 @@ export function OwnerBoots({
         mergeReopenSec={mergeReopenSec}
         playAudio={playAudio}
         lineReplay={lineReplay}
+        messageWidgets={messageWidgets}
         box={box}
         account={account}
         cacheLines={cacheLines}

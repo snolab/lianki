@@ -82,12 +82,16 @@ import appBadge from "@/app/components/app-badge.content";
 import languageSettings from "@/app/components/language-settings.content";
 import preferredLangs from "@/app/components/preferred-langs.content";
 import privacyPage from "@/app/(app)/privacy/privacy.content";
+import aiAppsGuide from "@/app/(app)/guides/ai-apps/ai-apps-guide.content";
 import myBoxes from "@/app/(app)/my/boxes/my-boxes.content";
 import apiTokens from "@/app/components/api-tokens.content";
 import connectedApps from "@/app/components/connected-apps.content";
 import agentGuide from "@/lib/agent-guide.content";
 import roadmapPage from "@/app/(app)/roadmap/page.content";
+import roadmapSteps from "@/app/(app)/roadmap/roadmap-steps.content";
 import chatHistoryPage from "@/app/(app)/chat/history/page.content";
+import chatSitesPage from "@/app/(app)/chat/sites/page.content";
+import pillInstall from "@/app/(app)/chat/sites/pill-install.content";
 import devDesign from "@/app/(app)/dev/design/page.content";
 import devRoadmap from "@/app/(app)/dev/roadmap/page.content";
 import devPages from "@/app/(app)/dev/dev-pages.content";
@@ -219,12 +223,16 @@ describe.each([
   ["preferred-langs", preferredLangs],
   ["sign-in-errors", signInErrors],
   ["privacy-page", privacyPage],
+  ["ai-apps-guide", aiAppsGuide],
   ["api-tokens", apiTokens],
   ["connected-apps", connectedApps],
   ["my-boxes", myBoxes],
   ["agent-guide", agentGuide],
   ["roadmap-page", roadmapPage],
+  ["roadmap-steps", roadmapSteps],
   ["chat-history-page", chatHistoryPage],
+  ["chat-sites-page", chatSitesPage],
+  ["pill-install", pillInstall],
   ["dev-design", devDesign],
   ["dev-roadmap", devRoadmap],
   ["dev-pages", devPages],
@@ -296,6 +304,12 @@ describe("preferences-page: keys that already carry context", () => {
     "watchTime.toggleHint",
     "mobileFilters.regexBadge",
     "toc",
+    "groups.appearance",
+    "groups.learning",
+    "groups.tools",
+    "groups.notifications",
+    "groups.access",
+    "groups.activity",
   ])("%s has a line of 5+ words", (k) => {
     expect((context[k] ?? "").split(/\s+/).length).toBeGreaterThanOrEqual(5);
   });

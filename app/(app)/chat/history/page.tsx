@@ -4,6 +4,9 @@ import { appLocale } from "@/lib/app-locale.server";
 import { authUserOrNull } from "@/app/signInEmail";
 import { REDACT_ID } from "@/lib/chat-redact";
 import HistoryClient, { type HistoryLabels } from "./HistoryClient";
+import { flagIn } from "@/lib/flags";
+import { readFlags } from "@/lib/flags-store";
+import { PER_ORIGIN_FLAG } from "@/lib/li-thread";
 
 export const dynamic = "force-dynamic";
 
@@ -43,6 +46,10 @@ export default async function ChatHistoryPage({
   const lane = typeof sp.lane === "string" ? sp.lane : "";
   // `?redact=<id>` (`lianki-dev redact --id`): asks to delete that line, after a confirm.
   const redact = typeof sp.redact === "string" && REDACT_ID.test(sp.redact) ? sp.redact : undefined;
+  // Chats by site (docs/userscript-li-chat.md, "Per-site threads"): linked only while the flag is on.
+  const sitesLink = flagIn(await readFlags(), PER_ORIGIN_FLAG)
+    ? String(getIntlayer("chat-sites-page", locale).title)
+    : undefined;
   return (
     <HistoryClient
       labels={labels}
@@ -50,6 +57,7 @@ export default async function ChatHistoryPage({
       initialQ={q}
       initialLane={lane}
       {...(redact ? { redact } : {})}
+      sitesLink={sitesLink}
     />
   );
 }
