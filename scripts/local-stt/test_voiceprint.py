@@ -180,12 +180,31 @@ class StoreFiles(unittest.TestCase):
         self.store.save("iphone", "eres2netv2", self.emb(), [2.0] * 12, audio=True)
         self.store.keep_audio("iphone", 0, tone(300))
         self.store.save("android", "campp", self.emb(), [2.0] * 12, audio=False)
-        self.assertEqual(self.store.delete("iphone"), 3)  # two prints and one kept sentence
+        self.assertEqual(self.store.delete("iphone", audio=True), 3)  # two prints and one kept sentence
         self.assertEqual(sorted(ls(self.root)), ["android.campp.json", V.GENERATIONS])
         self.assertEqual(self.store.delete(None), 1)
         self.assertEqual(ls(self.root), [V.GENERATIONS])
         self.assertEqual(sorted(os.listdir(clips)), before)
         self.assertEqual(self.store.delete(None), 0)
+
+    def test_deleting_the_print_keeps_the_recordings(self):
+        """Owner, 2026-11-11: a print delete never deletes the kept recordings; delete_audio does, alone."""
+        self.store.save("iphone", "campp", self.emb(), [2.0] * 12, audio=True)
+        self.store.keep_audio("iphone", 0, tone(300))
+        self.store.keep_audio("iphone", 1, tone(300))
+        self.store.save("android", "campp", self.emb(), [2.0] * 12, audio=True)
+        self.store.keep_audio("android", 0, tone(300))
+        self.assertEqual(self.store.audio_count(), 3)
+        self.assertEqual(self.store.delete(None), 2)  # the two prints only
+        self.assertEqual(sorted(ls(self.root)), sorted(["android.audio", "iphone.audio", V.GENERATIONS]))
+        self.assertEqual(self.store.audio_count("iphone"), 2)
+        self.assertEqual(self.store.delete_audio("android"), 1)
+        self.assertEqual(sorted(ls(self.root)), sorted(["iphone.audio", V.GENERATIONS]))
+        self.assertEqual(self.store.delete_audio(None), 2)
+        self.assertEqual(ls(self.root), [V.GENERATIONS])
+        self.assertEqual(self.store.audio_count(), 0)
+        with self.assertRaises(V.StoreError):
+            self.store.delete_audio("../x")
 
     def test_cli(self):
         self.store.save("iphone", "campp", self.emb(), [2.0] * 12, audio=False)
@@ -193,12 +212,31 @@ class StoreFiles(unittest.TestCase):
         cli = os.path.join(HERE, "voiceprint.py")
         r = subprocess.run([py, "-I", cli, "--store", self.root, "list"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0)
-        self.assertIn("iphone\tcampp\t12 sentences", r.stdout)
+        self.assertIn("iphone\tcampp\t12 samples (12 enrolled, 0 learned", r.stdout)
+        # Progressive learning: off until said, on and off from the Mac's own shell.
+        r = subprocess.run([py, "-I", cli, "--store", self.root, "progressive"], capture_output=True, text=True)
+        self.assertIn("progressive learning off", r.stdout)
+        r = subprocess.run([py, "-I", cli, "--store", self.root, "progressive", "on"], capture_output=True, text=True)
+        self.assertIn("progressive learning on", r.stdout)
+        self.assertTrue(V.Store(self.root).progressive()["on"])
+        r = subprocess.run([py, "-I", cli, "--store", self.root, "progressive", "off"], capture_output=True, text=True)
+        self.assertFalse(V.Store(self.root).progressive()["on"])
+        os.unlink(os.path.join(self.root, V.PROGRESSIVE))
         r = subprocess.run([py, "-I", cli, "--store", self.root, "delete", "--device", "../x"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 2)
         r = subprocess.run([py, "-I", cli, "--store", self.root, "delete", "--device", "iphone"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0)
         self.assertIn("deleted 1 file", r.stdout)
+        self.assertEqual(ls(self.root), [V.GENERATIONS])
+        # Recordings: kept by delete, removed by delete-audio (or delete --audio).
+        self.store.save("iphone", "campp", self.emb(), [2.0] * 12, audio=True)
+        self.store.keep_audio("iphone", 0, tone(300))
+        r = subprocess.run([py, "-I", cli, "--store", self.root, "delete", "--all"], capture_output=True, text=True)
+        self.assertIn("1 kept recording(s) left", r.stdout)
+        self.assertEqual(sorted(ls(self.root)), sorted(["iphone.audio", V.GENERATIONS]))
+        r = subprocess.run([py, "-I", cli, "--store", self.root, "delete-audio", "--all"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("deleted 1 recording", r.stdout)
         self.assertEqual(ls(self.root), [V.GENERATIONS])
         self.assertEqual(mode(os.path.join(self.root, V.GENERATIONS)), 0o600)
         self.assertEqual(V.Store(self.root).generation("iphone"), 1)
@@ -243,10 +281,87 @@ class Scoring(unittest.TestCase):
         for k in ("score", "decision", "model", "device", "speechS", "snrDb"):
             self.assertIn(k, me)
 
-    def test_own_device_first_then_any(self):
+    def test_two_speakers_in_one_final_are_not_me(self):
+        self.enrol("iphone", 300)
+        # His 3.5 s, louder, then 3.5 s of someone else: the whole scores as him.
+        him, other = tone(300, speech_s=3.5, seed=1), tone(900, speech_s=3.5, seed=2)
+        mixed = np.concatenate([him, other * 0.6]).astype(np.float32)
+        r = self.v.verify(mixed, "iphone")
+        self.assertEqual(r["score"], 1.0)
+        self.assertEqual((r["decision"], r["reason"]), ("unknown", "mixed"))
+        self.assertIn(0.0, r["windows"])
+        # Only him, as long: still "me", every window him.
+        alone = self.v.verify(tone(300, speech_s=7.0), "iphone")
+        self.assertEqual(alone["decision"], "me")
+        self.assertTrue(alone["windows"] and all(w == 1.0 for w in alone["windows"]))
+
+    def test_a_mixed_final_is_cut_where_the_speaker_changes(self):
+        self.enrol("iphone", 350)  # mid-bin: FakeEmbedder bins by 100 Hz
+        him, other = tone(350, speech_s=3.5, seed=1), tone(900, speech_s=3.5, seed=2)
+        mixed = np.concatenate([him, other * 0.6]).astype(np.float32)
+        r = self.v.verify(mixed, "iphone")
+        self.assertEqual(r["reason"], "mixed")
+        [cut] = r["cuts"]
+        # Near the join (4.5 s in), within one hop.
+        self.assertLess(abs(cut - len(him)), V.WINDOW_HOP_S * RATE)
+        # Each part checked on its own audio: his half is "me", the other half "other".
+        self.assertEqual(self.v.verify(mixed[:cut], "iphone")["decision"], "me")
+        self.assertEqual(self.v.verify(mixed[cut:], "iphone")["decision"], "other")
+        # Only him: no cuts.
+        self.assertNotIn("cuts", self.v.verify(tone(350, speech_s=7.0), "iphone"))
+
+    def test_other_voices_get_stable_ids(self):
+        # No print: no voice id at all (an account that enrolled nothing keeps its own avatar).
+        self.assertNotIn("voice", self.v.verify(tone(900), "iphone"))
+        self.enrol("iphone", 300)
+        self.assertEqual(self.v.verify(tone(310), "iphone")["voice"], "me")
+        a = self.v.verify(tone(900), "iphone")
+        self.assertEqual((a["decision"], a["voice"]), ("other", "s1"))
+        self.assertEqual(self.v.verify(tone(920, seed=3), "iphone")["voice"], "s1")  # the same voice again
+        self.assertEqual(self.v.verify(tone(1200), "iphone")["voice"], "s2")  # someone else
+        self.assertEqual(self.v.verify(tone(900, seed=4), "iphone")["voice"], "s1")  # still s1 after s2
+        self.assertEqual(self.v.verify(tone(300, seed=5), "iphone")["voice"], "me")
+        # Unknown (too short, too noisy): no id, never a guess.
+        self.assertNotIn("voice", self.v.verify(tone(900, speech_s=1.0), "iphone"))
+        self.assertNotIn("voice", self.v.verify(tone(900, snr_db=7), "iphone"))
+        # A split final: each part on its own, the stranger's half keeps its id.
+        him, other = tone(350, speech_s=3.5, seed=1), tone(950, speech_s=3.5, seed=2)  # 950: mid-bin, as 900
+        self.enrol("android", 350)
+        mixed = np.concatenate([him, other * 0.6]).astype(np.float32)
+        [cut] = self.v.verify(mixed, "android")["cuts"]
+        self.assertEqual(self.v.verify(mixed[:cut], "android")["voice"], "me")
+        self.assertEqual(self.v.verify(mixed[cut:], "android")["voice"], "s1")
+
+    def test_split_points(self):
+        hop = int(V.WINDOW_HOP_S * RATE)
+        win = int(V.WINDOW_S * RATE)
+        # Speech all along, with room noise between the sentences (speech_stats needs a floor).
+        audio = np.concatenate([tone(300, speech_s=2.0, pad_s=0.25, seed=i) for i in range(5)]).astype(np.float32)
+
+        def ws(*ds):
+            return [{"decision": d, "start": i * hop, "end": i * hop + win, "score": 0} for i, d in enumerate(ds) if d]
+
+        # me me | other other: halfway through the overlap of windows 1 and 2.
+        self.assertEqual(V.split_points(ws("me", "me", "other", "other"), audio), [(hop + win + 2 * hop) // 2])
+        # Undecided windows are skipped; a gap is cut halfway too.
+        self.assertEqual(V.split_points(ws("me", "unknown", "unknown", "other", "other"), audio), [(win + 3 * hop) // 2])
+        self.assertEqual(V.split_points(ws("me", None, None, "other"), audio), [(win + 3 * hop) // 2])
+        # Back and forth: two cuts, three parts.
+        self.assertEqual(len(V.split_points(ws("me", "me", "other", "other", "me", "me"), audio)), 2)
+        # One speaker: nothing to cut.
+        self.assertEqual(V.split_points(ws("me", "me", "me"), audio), [])
+        self.assertEqual(V.split_points([], audio), [])
+        # A part with too little speech in it: no split, the final stays one "mixed" line.
+        quiet = np.concatenate([np.full(int(2.5 * RATE), 0.003, dtype=np.float32), audio])
+        self.assertEqual(V.split_points(ws("other", "me", "me", "me"), quiet), [])
+
+    def test_own_device_first_then_every_other(self):
         self.enrol("iphone", 300)
         self.enrol("android", 600)
-        self.assertEqual(self.v.verify(tone(600), "iphone")["decision"], "other")  # only its own print
+        # Its own print first, then the others: the best match counts.
+        r = self.v.verify(tone(600), "iphone")
+        self.assertEqual((r["decision"], r["device"]), ("me", "android"))
+        self.assertEqual(self.v.verify(tone(300), "iphone")["device"], "iphone")
         self.assertEqual(self.v.verify(tone(600), "android")["decision"], "me")
         r = self.v.verify(tone(600), "ipad")  # not enrolled: the best of the others
         self.assertEqual((r["decision"], r["device"]), ("me", "android"))
@@ -259,6 +374,47 @@ class Scoring(unittest.TestCase):
         time.sleep(0.01)
         V.Store(self.root).delete("iphone")  # the CLI, while the server runs
         self.assertEqual(self.v.verify(tone(300), "iphone")["reason"], "no-print")
+
+
+class OtherVoices(unittest.TestCase):
+    """Voices: stable ids per voice, the cap, forgetting (docs/voice-mode.md, "Speaker avatars")."""
+
+    def e(self, i: int, dim: int = 16):
+        v = np.zeros(dim, dtype=np.float32)
+        v[i] = 1.0
+        return v
+
+    def test_same_voice_same_id(self):
+        vs = V.Voices(same=0.5)
+        self.assertEqual(vs.tag(self.e(0), now=0), "s1")
+        self.assertEqual(vs.tag(self.e(1), now=1), "s2")
+        near = V.unit(self.e(0) + 0.3 * self.e(2))  # the first voice, a little off
+        self.assertEqual(vs.tag(near, now=2), "s1")
+        self.assertEqual(vs.tag(self.e(1), now=3), "s2")
+        self.assertEqual(vs.known(), ["s1", "s2"])
+        # The centroid moved towards what it heard, but stays a unit vector.
+        self.assertAlmostEqual(float(np.linalg.norm(vs.items[0]["c"])), 1.0, places=5)
+        self.assertEqual(vs.items[0]["n"], 2)
+
+    def test_cap_drops_the_voice_heard_longest_ago(self):
+        vs = V.Voices(same=0.5, max_n=2)
+        self.assertEqual([vs.tag(self.e(i), now=i) for i in range(3)], ["s1", "s2", "s3"])
+        self.assertEqual(vs.known(), ["s2", "s3"])  # s1, heard longest ago, made room
+        self.assertEqual(vs.tag(self.e(1), now=10), "s2")
+        self.assertEqual(vs.tag(self.e(0), now=11), "s4")  # the first voice again: a new id, s3 dropped
+        self.assertEqual(vs.known(), ["s2", "s4"])
+
+    def test_forgotten_after_a_while(self):
+        vs = V.Voices(same=0.5, forget_s=100)
+        self.assertEqual(vs.tag(self.e(0), now=0), "s1")
+        self.assertEqual(vs.tag(self.e(0), now=99), "s1")
+        self.assertEqual(vs.tag(self.e(0), now=250), "s2")  # 151 s since: forgotten, a new id
+        self.assertEqual(vs.known(), ["s2"])
+
+    def test_an_id_is_short_and_plain(self):
+        vs = V.Voices()
+        for i in range(5):
+            self.assertRegex(vs.tag(self.e(i), now=i), r"^s[1-9][0-9]{0,2}$")
 
 
 class Enrolling(unittest.TestCase):
@@ -303,6 +459,81 @@ class Enrolling(unittest.TestCase):
         for i in range(V.ENROL_MAX):
             self.assertTrue(e.add(tone(300, seed=i))["ok"])
         self.assertEqual(e.add(tone(300))["reason"], "full")
+
+
+class AccountCopy(unittest.TestCase):
+    """Store.export / restore (docs/local-stt.md, "Voiceprint in your account"): features only."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = os.path.join(self.tmp.name, "vp")
+        self.v = fake_verifier(self.root)
+        e = V.Enrolment(self.v, "iphone", keep_audio=True)
+        for i in range(V.ENROL_MIN):
+            e.add(tone(300, seed=i))
+        e.commit()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_export_is_features_only(self):
+        out = V.Store(self.root).export(None)
+        self.assertEqual(len(out), 1)
+        p = out[0]
+        self.assertEqual(set(p), set(V.EXPORT_KEYS))
+        self.assertNotIn("audio", p)  # not even the flag; never a wav, never a path
+        self.assertEqual((p["device"], p["model"], p["n"], len(p["embeddings"])), ("iphone", "campp", V.ENROL_MIN, V.ENROL_MIN))
+        self.assertEqual(json.loads(json.dumps(p)), p)  # plain JSON numbers
+        self.assertEqual(V.Store(self.root).export("android"), [])
+
+    def test_restore_round_trip_into_a_new_mac(self):
+        p = V.Store(self.root).export("iphone")[0]
+        other = os.path.join(self.tmp.name, "new-mac")
+        r = V.Store(other).restore(p)
+        self.assertEqual(r, {"device": "iphone", "model": "campp", "n": V.ENROL_MIN})
+        q = V.Store(other).load("iphone", "campp")
+        self.assertEqual((q["audio"], q["created"]), (False, p["created"]))
+        self.assertTrue(np.allclose(q["centroid"], p["centroid"], atol=1e-5))
+        self.assertEqual(mode(os.path.join(other, "iphone.campp.json")), 0o600)
+        # Restoring over a print that kept audio leaves that audio and its flag alone.
+        V.Store(self.root).restore(p)
+        self.assertTrue(V.Store(self.root).load("iphone", "campp")["audio"])
+        self.assertEqual(len(os.listdir(V.Store(self.root).audio_dir("iphone"))), V.ENROL_MIN)
+
+    def test_recordings_are_read_never_moved(self):
+        import base64
+
+        st = V.Store(self.root)
+        recs = st.recordings(None)
+        self.assertEqual(len(recs), V.ENROL_MIN)
+        self.assertEqual(set(recs[0]), {"device", "name", "created", "wav"})
+        self.assertEqual((recs[0]["device"], recs[0]["name"]), ("iphone", "00.wav"))
+        self.assertTrue(base64.b64decode(recs[0]["wav"]).startswith(b"RIFF"))
+        self.assertEqual(st.recordings("android"), [])
+        # Still all there, untouched.
+        self.assertEqual(len(os.listdir(st.audio_dir("iphone"))), V.ENROL_MIN)
+        # A linked file is skipped, not followed.
+        os.symlink("/etc/hosts", os.path.join(st.audio_dir("iphone"), "99.wav"))
+        self.assertEqual(len(st.recordings("iphone")), V.ENROL_MIN)
+
+    def test_restore_refuses_anything_but_features(self):
+        p = V.Store(self.root).export("iphone")[0]
+        bad = [
+            {**p, "audio": True},
+            {**p, "wav": "UklGRg=="},
+            {**p, "device": "../x"},
+            {**p, "model": "other"},
+            {**p, "n": p["n"] + 1},
+            {**p, "dim": 3},
+            {**p, "centroid": [float("nan")] * p["dim"]},
+            {**p, "embeddings": p["embeddings"][:-1]},
+            {k: v for k, v in p.items() if k != "embeddings"},
+            "not a print",
+        ]
+        for b in bad:
+            with self.assertRaises(V.StoreError, msg=str(b)[:60]):
+                V.Store(os.path.join(self.tmp.name, "x")).restore(b)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "x", "iphone.campp.json")))
 
 
 class Generations(unittest.TestCase):
@@ -362,7 +593,8 @@ class Attesting(unittest.TestCase):
             self.assertEqual(mode(path), 0o600)
             self.assertEqual(mode(os.path.dirname(path)), 0o700)
             self.assertEqual(V.Attestor(path).public(), a.public())  # kept, not remade
-            tok = a.sign({"decision": "me", "score": 0.5, "model": "campp", "device": "iphone"}, "下一个")
+            tok = a.sign({"decision": "me", "score": 0.5, "model": "campp", "device": "iphone", "voice": "me"},
+                         "下一个")
             body, sig = tok.split(".")
             pad = lambda x: x + "=" * (-len(x) % 4)  # noqa: E731
             import base64
@@ -371,6 +603,7 @@ class Attesting(unittest.TestCase):
             pub.verify(base64.urlsafe_b64decode(pad(sig)), body.encode())
             p = json.loads(base64.urlsafe_b64decode(pad(body)))
             self.assertEqual((p["v"], p["decision"], p["text"], p["device"]), (1, "me", "下一个", "iphone"))
+            self.assertEqual(p["voice"], "me")  # signed too: the hub keeps it only from the proof
             self.assertIn("uid", p)
 
 
@@ -411,7 +644,7 @@ class Locking(unittest.TestCase):
 
     def cli_delete(self, device):
         return subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "voiceprint.py"), "--store", self.root,
-                                 "delete", "--device", device], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                 "delete", "--device", device, "--audio"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
     def test_cli_delete_waits_for_the_lock(self):
         st = V.Store(self.root)
@@ -440,6 +673,199 @@ class Locking(unittest.TestCase):
         # The delete ran after the whole commit: nothing of it survives.
         self.assertEqual(ls(self.root), [V.GENERATIONS])
         self.assertEqual(V.Store(self.root).generation("iphone"), 1)
+
+
+class Progressive(unittest.TestCase):
+    """
+    Progressive voiceprint (docs/local-stt.md, "Progressive voiceprint"): his clean,
+    confident finals add their embedding to this device's print. The embedder hands
+    back whatever vector the test sets, so scores are exact.
+    """
+
+    DIM = 16
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = os.path.join(self.tmp.name, "vp")
+        self.store = V.Store(self.root)
+        self.next = self.vec(0)
+        self.v = V.Verifier(self.store, ["campp"], embedders={"campp": lambda audio: self.next})
+        self.t = 1_000_000.0
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def vec(self, k: int, jitter: float = 0.0, seed: int = 0) -> np.ndarray:
+        """Near axis k: two vectors on one axis score about 1, on two axes about 0."""
+        rng = np.random.default_rng(seed)
+        return V.unit(np.eye(self.DIM, dtype=np.float32)[k] + jitter * rng.standard_normal(self.DIM).astype(np.float32))
+
+    def enrolled(self, device="iphone", k=0, n=10):
+        self.store.save(device, "campp", [self.vec(k, 0.1, i) for i in range(n)], [3.0] * n, audio=False)
+
+    def spk(self, **o):
+        """A verify() result that passes every gate."""
+        return {"decision": "me", "score": 0.9, "model": "campp", "device": "iphone", "speechS": 4.0,
+                "snrDb": 30.0, "windows": [0.9, 0.9, 0.9], **o}
+
+    def offer(self, at="iphone", vec=None, step=V.PROG_EVERY_S, **o):
+        self.t += step
+        if vec is not None:
+            self.next = vec
+        return self.v.learn(np.zeros(RATE * 5, dtype=np.float32), at, self.spk(**o), now=self.t)
+
+    def test_off_until_he_turns_it_on(self):
+        self.enrolled()
+        self.assertEqual(self.store.progressive()["on"], False)
+        self.assertEqual(self.offer(), {"ok": False, "reason": "off"})
+        self.assertEqual(self.store.load("iphone", "campp")["n"], 10)
+        self.store.set_progressive(True)
+        self.assertEqual(mode(os.path.join(self.root, V.PROGRESSIVE)), 0o600)
+        self.assertTrue(self.offer()["ok"])
+
+    def test_clean_and_confident_is_added(self):
+        self.enrolled()
+        self.store.set_progressive(True)
+        r = self.offer(vec=self.vec(0, 0.1, 99))
+        self.assertEqual((r["ok"], r["n"], r["active"]), (True, 11, True))
+        p = self.store.load("iphone", "campp")
+        self.assertEqual((p["n"], p["sources"].count("enrol"), p["sources"][-1]), (11, 10, "prog"))
+        self.assertEqual(p["added"][-1], int(self.t))
+        [s] = self.store.prints()
+        self.assertEqual((s["enrolN"], s["progN"]), (10, 1))
+        self.assertEqual(s["lastAdded"], V.iso(int(self.t)))
+        # The centroid follows the new sample.
+        E = np.array(p["embeddings"], dtype=np.float32)
+        self.assertTrue(np.allclose(p["_centroid"], V.unit(E.mean(axis=0)), atol=1e-5))
+
+    def test_noisy_short_mixed_low_margin_are_not(self):
+        self.enrolled()
+        self.store.set_progressive(True)
+        accept = V.MODELS["campp"].bands[-1].accept
+        for o, why in (
+            ({"snrDb": V.PROG_MIN_SNR_DB - 0.1}, "noise"),
+            ({"snrDb": 12.0}, "noise"),  # passes the 10 dB gate, not learning's
+            ({"speechS": V.PROG_MIN_SPEECH_S - 0.1}, "short"),
+            ({"windows": [0.9, 0.1]}, "mixed"),  # a window that is someone else
+            ({"windows": [0.9, 0.25]}, "mixed"),  # a window not clearly him
+            ({"windows": []}, "mixed"),  # too short to look inside
+            ({"score": accept + V.PROG_MARGIN - 0.01}, "margin"),
+            ({"decision": "unknown", "reason": "mixed"}, "not-me"),
+            ({"decision": "unknown", "reason": "between"}, "not-me"),
+            ({"decision": "other", "score": 0.0}, "not-me"),
+            ({"model": "eres2netv2"}, "provisional"),
+        ):
+            self.assertEqual(self.offer(**o), {"ok": False, "reason": why}, o)
+        self.assertEqual(self.v.learn(np.zeros(RATE), None, self.spk(), now=self.t + 999)["reason"], "no-device")
+        self.assertEqual(self.store.load("iphone", "campp")["n"], 10)
+
+    def test_outlier_is_not_added(self):
+        # Another device's print vouched for it (score 0.9), but it is far from this device's own.
+        self.enrolled("iphone", k=0)
+        self.enrolled("android", k=5)
+        self.store.set_progressive(True)
+        r = self.offer("iphone", vec=self.vec(5, 0.1, 7), device="android")
+        self.assertEqual((r["ok"], r["reason"]), (False, "outlier"))
+        self.assertEqual(self.store.load("iphone", "campp")["n"], 10)
+        # Pending samples are checked the same way, from the third on.
+        for i in range(3):
+            self.assertTrue(self.offer("mac", vec=self.vec(0, 0.1, 20 + i))["ok"])
+        self.assertEqual(self.offer("mac", vec=self.vec(5, 0.1, 30))["reason"], "outlier")
+
+    def test_bounded_the_oldest_learned_sample_goes(self):
+        self.enrolled()
+        self.store.set_progressive(True)
+        old = V.PRINT_MAX
+        V.PRINT_MAX = 14
+        try:
+            for i in range(7):
+                r = self.offer(vec=self.vec(0, 0.1, 100 + i))
+                self.assertTrue(r["ok"], r)
+            p = self.store.load("iphone", "campp")
+            self.assertEqual((p["n"], p["sources"].count("enrol")), (14, 10))  # enrolment never evicted
+            self.assertEqual(r.get("evicted"), 1)
+            # The four newest learned samples are kept, the three oldest went.
+            self.assertEqual(sorted(t for t, s in zip(p["added"], p["sources"]) if s == "prog"),
+                             [int(self.t - k * V.PROG_EVERY_S) for k in (3, 2, 1, 0)])
+            self.assertTrue(np.allclose(p["embeddings"][-1], self.vec(0, 0.1, 106), atol=1e-5))
+        finally:
+            V.PRINT_MAX = old
+
+    def test_rate_limited(self):
+        self.enrolled()
+        self.store.set_progressive(True)
+        self.assertTrue(self.offer()["ok"])
+        self.assertEqual(self.offer(step=V.PROG_EVERY_S - 1), {"ok": False, "reason": "rate"})
+        self.assertTrue(self.offer(step=1)["ok"])
+        # Per device: another device is not held back.
+        self.enrolled("android")
+        self.assertTrue(self.offer("android", step=0)["ok"])
+
+    def test_a_print_is_made_only_at_the_enrolment_minimum(self):
+        self.enrolled("android")  # the print that vouches while this Mac has none
+        self.store.set_progressive(True)
+        for i in range(V.PROG_CREATE_MIN - 1):
+            r = self.offer("mac", vec=self.vec(0, 0.1, 40 + i), device="android")
+            self.assertEqual((r["ok"], r["n"], r["active"]), (True, i + 1, False))
+        self.assertIsNone(self.store.load("mac", "campp"))
+        self.assertFalse(self.v.has_print("mac"))  # not used yet: scored against android's
+        self.assertEqual(self.v.pick("mac"), ("campp", ["android"]))
+        [q] = self.store.pending()
+        self.assertEqual((q["device"], q["n"], q["need"]), ("mac", V.PROG_CREATE_MIN - 1, V.PROG_CREATE_MIN))
+        self.assertEqual(mode(os.path.join(self.root, f"mac.campp.{V.PENDING}.json")), 0o600)
+        r = self.offer("mac", vec=self.vec(0, 0.1, 60), device="android")
+        self.assertEqual((r["n"], r["active"], r["created"]), (V.PROG_CREATE_MIN, True, True))
+        p = self.store.load("mac", "campp")
+        self.assertEqual(p["sources"], ["prog"] * V.PROG_CREATE_MIN)
+        self.assertEqual(self.store.pending(), [])
+        self.assertTrue(self.v.has_print("mac"))
+        self.assertEqual(self.v.pick("mac"), ("campp", ["mac", "android"]))
+
+    def test_no_audio_is_kept(self):
+        self.enrolled()
+        self.store.set_progressive(True)
+        self.assertTrue(self.offer()["ok"])
+        self.assertTrue(self.offer("mac")["ok"])  # pending
+        names = ls(self.root)
+        self.assertEqual(names, sorted(["iphone.campp.json", f"mac.campp.{V.PENDING}.json", V.PROGRESSIVE]))
+        for n in names:
+            with open(os.path.join(self.root, n)) as fh:
+                d = json.load(fh)
+            for k, v in d.items():
+                # Nothing as long as audio: each embedding is DIM numbers.
+                if isinstance(v, list) and v and isinstance(v[0], list):
+                    self.assertTrue(all(len(e) == self.DIM for e in v), (n, k))
+                elif isinstance(v, list):
+                    self.assertLessEqual(len(v), V.PRINT_MAX, (n, k))
+                self.assertNotIn(k, ("wav", "pcm", "samples", "text"))
+            self.assertFalse(d.get("audio"), n)
+
+    def test_delete_turns_it_off_and_drops_pending(self):
+        self.enrolled()
+        self.enrolled("android")
+        self.store.set_progressive(True)
+        self.assertTrue(self.offer("mac")["ok"])
+        self.store.delete("mac")
+        self.assertFalse(self.store.progressive()["on"])
+        self.assertEqual(self.store.pending(), [])
+        self.assertEqual(self.offer("mac"), {"ok": False, "reason": "off"})
+
+    def test_account_copy_keeps_the_sources(self):
+        self.enrolled()
+        self.store.set_progressive(True)
+        self.assertTrue(self.offer()["ok"])
+        [p] = self.store.export("iphone")
+        self.assertEqual(p["sources"], ["enrol"] * 10 + ["prog"])
+        other = V.Store(os.path.join(self.tmp.name, "new-mac"))
+        other.restore(p)
+        q = other.load("iphone", "campp")
+        self.assertEqual((q["sources"], q["added"]), (p["sources"], [0] * 11))
+        # A print from before progressive learning: all enrolment.
+        other.restore({k: v for k, v in p.items() if k != "sources"})
+        self.assertEqual(other.load("iphone", "campp")["sources"], ["enrol"] * 11)
+        for bad in ({**p, "sources": ["prog"]}, {**p, "sources": ["audio"] * 11}, {**p, "n": V.PRINT_MAX + 1}):
+            with self.assertRaises(V.StoreError):
+                V.check_export(bad)
 
 
 def free_port() -> int:
@@ -475,6 +901,29 @@ class Signer:
     def vp(self, op, device="*", uv=True, keep_audio=False):
         extra = {"keepAudio": keep_audio} if op == "enrol" else {}
         return self.ticket(aud="lianki-voiceprint", op=op, device=device, uv=uv, **extra)
+
+
+class FilterLineTest(unittest.TestCase):
+    """The filter's rule: in doubt it never stops anything."""
+
+    TAG = {"score": 0.01, "model": "campp", "device": "iphone", "speechS": 4.0, "snrDb": 20.0}
+
+    def test_stops_a_clear_mismatch_on_this_devices_print(self):
+        self.assertEqual(V.filter_reason(self.TAG, "iphone"), "no-match")
+
+    def test_never_in_doubt(self):
+        line = V.FILTER_BELOW["campp"]
+        for tag, device in (
+            (None, "iphone"),
+            ({**self.TAG, "score": None}, "iphone"),  # no print, or no embedding
+            ({**self.TAG, "score": line.below}, "iphone"),
+            (self.TAG, None),  # no hello
+            (self.TAG, "android"),  # another device's print: the channel, not the voice
+            ({**self.TAG, "speechS": line.min_speech_s - 0.01}, "iphone"),
+            ({**self.TAG, "snrDb": line.min_snr_db - 0.1}, "iphone"),
+            ({**self.TAG, "model": "eres2netv2"}, "iphone"),  # no line measured for it
+        ):
+            self.assertIsNone(V.filter_reason(tag, device), (tag, device))
 
 
 class ServerProtocol(unittest.TestCase):
@@ -547,12 +996,13 @@ class ServerProtocol(unittest.TestCase):
                 return m
 
     @staticmethod
-    async def utter(ws, uid, audio, enrol=None, text_from=None, page_uid=None):
+    async def utter(ws, uid, audio, enrol=None, text_from=None, page_uid=None, playback=False):
         await ws.send(json.dumps({"t": "begin", "id": uid, **({"enrol": enrol} if enrol else {}),
                                   **({"uid": page_uid} if page_uid else {})}))
         pcm = (np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes()
         await ws.send(b"\x01" + pcm)
-        await ws.send(json.dumps({"t": "end", "id": uid, **({"textFrom": text_from} if text_from else {})}))
+        await ws.send(json.dumps({"t": "end", "id": uid, **({"textFrom": text_from} if text_from else {}),
+                                  **({"playback": True} if playback else {})}))
         while True:
             m = json.loads(await ws.recv())
             if m.get("t") == "final" and m.get("id") == uid:
@@ -579,6 +1029,15 @@ class ServerProtocol(unittest.TestCase):
                  "ticket": sg.vp("enrol", "iphone", keep_audio=False)},
                 # Another key's ticket.
                 {"t": "voiceprint", "op": "status", "ticket": Signer().vp("status")},
+                # The account copy: export and restore need their own passkey ticket.
+                {"t": "voiceprint", "op": "export", "device": "*"},
+                {"t": "voiceprint", "op": "export", "device": "*", "ticket": sg.vp("delete", "*")},
+                {"t": "voiceprint", "op": "export", "device": "*", "ticket": sg.vp("export", "*", uv=False)},
+                {"t": "voiceprint", "op": "restore", "device": "*", "prints": [], "ticket": sg.vp("export", "*")},
+                # The kept recordings: only their own passkey ticket, never a print delete's.
+                {"t": "voiceprint", "op": "delete-audio", "device": "*"},
+                {"t": "voiceprint", "op": "delete-audio", "device": "*", "ticket": sg.vp("delete", "*")},
+                {"t": "voiceprint", "op": "delete-audio", "device": "*", "ticket": sg.vp("delete-audio", "*", uv=False)},
             ):
                 r = await self.ask(ws, msg)
                 out.append((r["ok"], r.get("error", "")))
@@ -588,12 +1047,200 @@ class ServerProtocol(unittest.TestCase):
         self.assertTrue(all(not ok for ok, _ in res), res)
         self.assertTrue(all(e.startswith("ticket") for _, e in res), res)
 
+    def test_delete_keeps_recordings_until_asked(self):
+        """Owner, 2026-11-11: the print delete leaves the kept recordings; delete-audio, its own ticket, removes them."""
+        sg = self.signer
+
+        async def flow(ws):
+            await ws.send(json.dumps({"t": "hello", "device": "iphone", "thread": "owner"}))
+            r = await self.ask(ws, {"t": "enrol", "op": "start", "device": "iphone", "consent": True, "keepAudio": True,
+                                    "ticket": sg.vp("enrol", "iphone", keep_audio=True)})
+            eid = r["enrolment"]
+            for i in range(V.ENROL_MIN):
+                await self.utter(ws, 700 + i, tone(300, seed=i), enrol=eid)
+            self.assertTrue((await self.ask(ws, {"t": "enrol", "op": "commit", "enrolment": eid}))["ok"])
+            st = await self.ask(ws, {"t": "voiceprint", "op": "status", "ticket": sg.vp("status")})
+            d = await self.ask(ws, {"t": "voiceprint", "op": "delete", "device": "*", "ticket": sg.vp("delete", "*")})
+            after = sorted(os.listdir(self.root))
+            st2 = await self.ask(ws, {"t": "voiceprint", "op": "status", "ticket": sg.vp("status")})
+            da = await self.ask(ws, {"t": "voiceprint", "op": "delete-audio", "device": "*",
+                                     "ticket": sg.vp("delete-audio", "*")})
+            st3 = await self.ask(ws, {"t": "voiceprint", "op": "status", "ticket": sg.vp("status")})
+            return st, d, after, st2, da, st3
+
+        st, d, after, st2, da, st3 = self.run_ws(flow)
+        # The test mode's thresholds come with the status (the decision table).
+        self.assertEqual(st["bands"]["campp"]["bands"], [{"minS": 1.5, "me": 0.28, "other": 0.18},
+                                                       {"minS": 3.0, "me": 0.30, "other": 0.20}])
+        self.assertEqual((st["bands"]["campp"]["minSpeechS"], st["bands"]["campp"]["minSnrDb"]), (1.5, 10.0))
+        self.assertEqual(st["recordings"], V.ENROL_MIN)
+        self.assertTrue(d["ok"], d)
+        self.assertEqual(d["recordings"], V.ENROL_MIN)  # still on the Mac
+        self.assertIn("iphone.audio", after)
+        self.assertEqual((st2["prints"], st2["recordings"]), ([], V.ENROL_MIN))
+        self.assertEqual((da["ok"], da["deleted"]), (True, V.ENROL_MIN))
+        self.assertEqual(st3["recordings"], 0)
+
     def test_plain_socket_gets_no_voiceprint_ops(self):
         # A lianki.com page (a friend's included) on the tailnet port: no ticket, no op.
         self.refused_everywhere(public=False)
 
     def test_stt_ticket_socket_gets_no_voiceprint_ops(self):
         self.refused_everywhere(public=True)
+
+    def filter_flow(self, device):
+        """A print for iphone (440 Hz); the same device hears it, and someone else (1000 Hz)."""
+        sg = self.signer
+
+        async def flow(ws):
+            await ws.send(json.dumps({"t": "hello", "device": device, "thread": "owner"}))
+            r = await self.ask(ws, {"t": "enrol", "op": "start", "device": "iphone", "keepAudio": False, "ticket": sg.vp("enrol", "iphone")})
+            eid = r["enrolment"]
+            for i in range(V.ENROL_MIN):
+                await self.utter(ws, 500 + i, tone(440, seed=i), enrol=eid)
+            self.assertTrue((await self.ask(ws, {"t": "enrol", "op": "commit", "enrolment": eid}))["ok"])
+            st = await self.ask(ws, {"t": "voiceprint", "op": "status", "ticket": sg.vp("status")})
+            off_me = await self.utter(ws, 1, tone(440))
+            off_other = await self.utter(ws, 2, tone(1000))
+            await ws.send(json.dumps({"t": "filter", "on": True}))
+            self.assertEqual(json.loads(await ws.recv()), {"t": "filter", "on": True})
+            on_me = await self.utter(ws, 3, tone(440))
+            on_other = await self.utter(ws, 4, tone(1000))
+            short = await self.utter(ws, 5, tone(1000, speech_s=1.0))
+            noisy = await self.utter(ws, 6, tone(1000, snr_db=3.0))
+            await ws.send(json.dumps({"t": "filter", "on": False}))
+            await ws.recv()
+            again = await self.utter(ws, 7, tone(1000))
+            await self.ask(ws, {"t": "voiceprint", "op": "delete", "device": "*", "ticket": sg.vp("delete", "*")})
+            await ws.send(json.dumps({"t": "filter", "on": True}))
+            await ws.recv()
+            gone = await self.utter(ws, 8, tone(1000))
+            return st, off_me, off_other, on_me, on_other, short, noisy, again, gone
+
+        return self.run_ws(flow)
+
+    def test_filter_stops_only_what_clearly_is_not_him(self):
+        st, off_me, off_other, on_me, on_other, short, noisy, again, gone = self.filter_flow("iphone")
+        self.assertEqual(st["filter"], "on")
+        # Off: nothing changes, it only counts what it would have stopped.
+        self.assertTrue(off_me["text"])
+        self.assertNotIn("wouldFilter", off_me)
+        self.assertTrue(off_other["text"])
+        self.assertEqual(off_other["wouldFilter"], "no-match")
+        self.assertNotIn("filtered", off_other)
+        # On: his voice as ever, with its proof; someone else's not decoded, no text, no proof.
+        self.assertTrue(on_me["text"])
+        self.assertEqual(on_me["speaker"]["decision"], "me")
+        self.assertIn("speakerProof", on_me)
+        self.assertEqual(on_other["text"], "")
+        self.assertEqual(on_other["filtered"]["reason"], "no-match")
+        self.assertNotIn("speakerProof", on_other)
+        # Not enough to judge: it passes (a filter that eats his words is worse than none).
+        self.assertTrue(short["text"])
+        self.assertNotIn("filtered", short)
+        self.assertTrue(noisy["text"])
+        self.assertNotIn("filtered", noisy)
+        # The off switch, and no print: exactly as before.
+        self.assertTrue(again["text"])
+        self.assertNotIn("filtered", again)
+        self.assertTrue(gone["text"])
+        self.assertNotIn("filtered", gone)
+
+    def test_filter_needs_this_devices_own_print(self):
+        st, _m, off_other, _on, on_other, *_ = self.filter_flow("android")
+        self.assertEqual(st["filter"], "no-print")
+        self.assertNotIn("wouldFilter", off_other)
+        self.assertTrue(on_other["text"])
+        self.assertNotIn("filtered", on_other)
+
+    def test_filter_holds_partials_until_checked(self):
+        sg = self.signer
+
+        async def flow(ws):
+            await ws.send(json.dumps({"t": "hello", "device": "iphone"}))
+            r = await self.ask(ws, {"t": "enrol", "op": "start", "device": "iphone", "keepAudio": False, "ticket": sg.vp("enrol", "iphone")})
+            eid = r["enrolment"]
+            for i in range(V.ENROL_MIN):
+                await self.utter(ws, 700 + i, tone(440, seed=i), enrol=eid)
+            await self.ask(ws, {"t": "enrol", "op": "commit", "enrolment": eid})
+            await ws.send(json.dumps({"t": "filter", "on": True}))
+            await ws.recv()
+
+            async def partials(uid, audio):
+                await ws.send(json.dumps({"t": "begin", "id": uid}))
+                got = []
+                step = int(0.05 * V.RATE)
+                for k in range(0, len(audio), step):
+                    x = audio[k : k + step]
+                    await ws.send(b"\x01" + (np.clip(x, -1, 1) * 32767).astype("<i2").tobytes())
+                    await asyncio.sleep(0.005)
+                await ws.send(json.dumps({"t": "end", "id": uid}))
+                while True:
+                    m = json.loads(await ws.recv())
+                    if m.get("t") == "partial" and m.get("id") == uid:
+                        got.append(m["audioMs"])
+                    if m.get("t") == "final" and m.get("id") == uid:
+                        return got, m
+
+            other, of = await partials(21, tone(1000, speech_s=3.0))
+            me, mf = await partials(22, tone(440, speech_s=3.0))
+            await self.ask(ws, {"t": "voiceprint", "op": "delete", "device": "*", "ticket": sg.vp("delete", "*")})
+            return other, of, me, mf
+
+        other, of, me, mf = self.run_ws(flow)
+        self.assertEqual(other, [])  # nothing of someone else's was ever decoded
+        self.assertEqual(of["text"], "")
+        self.assertTrue(mf["text"])
+        self.assertTrue(me)
+        # His first partial waits for the check: enough speech heard to judge.
+        self.assertGreaterEqual(me[0], int(V.FILTER_BELOW["campp"].min_speech_s * 1000))
+
+    def test_two_speakers_split_into_two_finals(self):
+        """Owner, 2026-11-13: half someone else, half him: one part each, each with its own tag and proof."""
+        import base64
+
+        sg = self.signer
+
+        async def flow(ws):
+            await ws.send(json.dumps({"t": "hello", "device": "iphone", "thread": "owner"}))
+            r = await self.ask(ws, {"t": "enrol", "op": "start", "device": "iphone", "keepAudio": False,
+                                    "ticket": sg.vp("enrol", "iphone")})
+            eid = r["enrolment"]
+            for i in range(V.ENROL_MIN):
+                await self.utter(ws, 800 + i, tone(440, seed=i), enrol=eid)
+            await self.ask(ws, {"t": "enrol", "op": "commit", "enrolment": eid})
+            other, him = tone(1000, speech_s=3.5, seed=1) * 0.6, tone(440, speech_s=3.5, seed=2)
+            mixed = await self.utter(ws, 40, np.concatenate([other, him]).astype(np.float32), page_uid="M" * 22)
+            alone = await self.utter(ws, 41, tone(440, speech_s=7.0), page_uid="A" * 22)
+            linky = await self.utter(ws, 42, np.concatenate([other, him]).astype(np.float32), text_from=800)
+            await self.ask(ws, {"t": "voiceprint", "op": "delete", "device": "*", "ticket": sg.vp("delete", "*")})
+            return mixed, alone, linky
+
+        mixed, alone, linky = self.run_ws(flow)
+
+        def payload(proof):
+            body = proof.split(".")[0]
+            return json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+
+        # The whole final as before (a page without parts shows one "mixed" line)…
+        self.assertEqual((mixed["speaker"]["decision"], mixed["speaker"]["reason"]), ("unknown", "mixed"))
+        self.assertNotIn("cuts", mixed["speaker"])
+        self.assertEqual(payload(mixed["speakerProof"])["text"], mixed["text"])
+        # …and its two parts, someone else first, then him with his ✓, each read on its own audio.
+        a, b = mixed["parts"]
+        self.assertEqual((a["speaker"]["decision"], b["speaker"]["decision"]), ("other", "me"))
+        self.assertEqual(mixed["text"], f"{a['text']} {b['text']}")
+        self.assertEqual(a["startMs"], 0)
+        self.assertEqual(b["startMs"], a["audioMs"])
+        for i, part in enumerate((a, b)):
+            p = payload(part["speakerProof"])
+            self.assertEqual((p["text"], p["decision"], p["thread"]), (part["text"], part["speaker"]["decision"], "owner"))
+            self.assertEqual(p["uid"], "M" * 22 + f"-p{i}")
+        # Only him: one final, no parts. After "Linky": not split (the cuts are in the whole audio).
+        self.assertEqual(alone["speaker"]["decision"], "me")
+        self.assertNotIn("parts", alone)
+        self.assertEqual(linky["speaker"]["reason"], "mixed")
+        self.assertNotIn("parts", linky)
 
     def test_flow(self):
         sg = self.signer
@@ -638,12 +1285,93 @@ class ServerProtocol(unittest.TestCase):
             self.assertEqual((p["uid"], p["thread"]), ("U" * 22, "owner"))
             f = await self.utter(ws, 31, tone(900))
             self.assertEqual(f["speaker"]["decision"], "other")
+            # The account copy: export hands over features only, once per ticket.
+            t = sg.vp("export", "*")
+            r = await self.ask(ws, {"t": "voiceprint", "op": "export", "device": "*", "ticket": t})
+            self.assertTrue(r["ok"], r)
+            self.assertEqual([set(p) for p in r["prints"]], [set(V.EXPORT_KEYS)])
+            r2 = await self.ask(ws, {"t": "voiceprint", "op": "export", "device": "*", "ticket": t})
+            self.assertEqual(r2["error"], "ticket replayed")
+            printed = r["prints"]
+            r = await self.ask(ws, {"t": "voiceprint", "op": "export", "device": "*", "recordings": True,
+                                    "ticket": sg.vp("export", "*")})
+            self.assertEqual((r["ok"], r["recordings"]), (True, []))  # nothing kept: none handed over
+            # Restore: an extra key anywhere refuses the whole request, nothing written.
+            r = await self.ask(ws, {"t": "voiceprint", "op": "restore", "device": "*",
+                                    "prints": [{**printed[0], "audio": True}], "ticket": sg.vp("restore", "*")})
+            self.assertFalse(r["ok"])
+            r = await self.ask(ws, {"t": "voiceprint", "op": "restore", "device": "android",
+                                    "prints": printed, "ticket": sg.vp("restore", "android")})
+            self.assertEqual(r["error"], "wrong device")
+            r = await self.ask(ws, {"t": "voiceprint", "op": "restore", "device": "*",
+                                    "prints": printed, "ticket": sg.vp("restore", "*")})
+            self.assertEqual((r["ok"], r["restored"]), (True, [{"device": "iphone", "model": "campp", "n": 10}]))
+            f = await self.utter(ws, 32, tone(300))
+            self.assertEqual(f["speaker"]["decision"], "me")
             # Delete with its ticket.
             r = await self.ask(ws, {"t": "voiceprint", "op": "delete", "device": "iphone",
                                     "ticket": sg.vp("delete", "iphone")})
             self.assertEqual((r["ok"], r["deleted"]), (True, 1))
             f = await self.utter(ws, 33, tone(300))
             self.assertEqual(f["speaker"]["reason"], "no-print")
+            return True
+
+        self.assertTrue(self.run_ws(flow))
+
+    def test_progressive_learns_his_clean_finals(self):
+        sg = self.signer
+
+        async def flow(ws):
+            await ws.send(json.dumps({"t": "hello", "device": "mac", "thread": "owner"}))
+
+            async def learned():
+                r = await self.ask(ws, {"t": "voiceprint", "op": "status", "ticket": sg.vp("status")})
+                [p] = [p for p in r["prints"] if p["device"] == "mac"]
+                return r, p
+
+            # Only with its own passkey ticket.
+            for t in (None, sg.vp("progressive", uv=False), sg.vp("enrol", "*"), sg.vp("status")):
+                r = await self.ask(ws, {"t": "voiceprint", "op": "progressive", "on": True,
+                                        **({"ticket": t} if t else {})})
+                self.assertFalse(r["ok"], r)
+            r = await self.ask(ws, {"t": "enrol", "op": "start", "device": "mac", "ticket": sg.vp("enrol", "mac")})
+            eid = r["enrolment"]
+            for i in range(10):
+                await self.utter(ws, 100 + i, tone(300, seed=i), enrol=eid)
+            self.assertTrue((await self.ask(ws, {"t": "enrol", "op": "commit", "enrolment": eid}))["ok"])
+            r, p = await learned()
+            self.assertEqual((r["progressive"]["on"], p["enrolN"], p["progN"]), (False, 10, 0))
+            # Off: a clean, confident final teaches nothing.
+            f = await self.utter(ws, 120, tone(300, speech_s=4.0, seed=20))
+            self.assertEqual(f["speaker"]["decision"], "me")
+            r = await self.ask(ws, {"t": "voiceprint", "op": "progressive", "on": True,
+                                    "ticket": sg.vp("progressive")})
+            self.assertEqual((r["ok"], r["progressive"]["on"]), (True, True), r)
+            # Something was playing: not learned. Too noisy for learning: not learned.
+            await self.utter(ws, 121, tone(300, speech_s=4.0, seed=21), playback=True)
+            await self.utter(ws, 122, tone(300, speech_s=4.0, snr_db=14, seed=22))
+            await asyncio.sleep(0.3)
+            self.assertEqual((await learned())[1]["progN"], 0)
+            # Clean and confident: its embedding joins the print (after the final went out).
+            f = await self.utter(ws, 123, tone(300, speech_s=4.0, seed=23))
+            self.assertNotIn("learn", f["speaker"])
+            for _ in range(50):
+                _, p = await learned()
+                if p["progN"]:
+                    break
+                await asyncio.sleep(0.05)
+            self.assertEqual((p["n"], p["enrolN"], p["progN"]), (11, 10, 1))
+            self.assertIsNotNone(p["lastAdded"])
+            # Within the rate limit: not again.
+            await self.utter(ws, 124, tone(300, speech_s=4.0, seed=24))
+            await asyncio.sleep(0.3)
+            self.assertEqual((await learned())[1]["progN"], 1)
+            self.assertFalse(os.path.exists(os.path.join(self.root, "mac.audio")))
+            # A delete turns learning off.
+            r = await self.ask(ws, {"t": "voiceprint", "op": "delete", "device": "mac", "ticket": sg.vp("delete", "mac")})
+            self.assertEqual((r["ok"], r["progressive"]), (True, False))
+            r = await self.ask(ws, {"t": "voiceprint", "op": "status", "ticket": sg.vp("status")})
+            self.assertFalse(r["progressive"]["on"])
             return True
 
         self.assertTrue(self.run_ws(flow))

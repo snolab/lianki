@@ -19,9 +19,19 @@ import { type ChatContext, cleanContext } from "./wire";
 export type ChatUi = {
   /** The input's draft, and the caret in it (null: the end). */
   draft: string;
+  /** Durable receipt for the owner's one-time pre-account draft adoption. */
+  legacyOwnerMigrated: boolean;
   caret: number | null;
   /** The draft as dictation left it (wire.ts dictatedDraft): a restored voice line still sends as `stt`. */
   pureDictation: string | null;
+  /**
+   * The words of the utterance still under way (the dimmed interim text), and
+   * the page load that heard them (performance.timeOrigin). A reload mid-sentence
+   * puts them in the draft instead of losing them (owner, 2026-11-14: a refresh
+   * ate half a spoken line); a hot swap in the same page load does not, since
+   * the mic is still hearing that utterance.
+   */
+  interim: { text: string; page: number } | null;
   /** The panel over the log. The menu is never restored, only the tree. */
   panel: "none" | "tree";
   /**
@@ -37,6 +47,8 @@ export type ChatUi = {
   reading: { id: string; from: number; at: number }[];
   /** Attached to the next line with the + menu (attach.ts): kept with the draft. */
   attached: ChatContext | null;
+  /** Message IDs of other voices manually expanded in Li chat (session storage). */
+  expandedOthers: string[];
   // Not kept: the log's scroll (at rest the compact log always shows the
   // newest lines), the bar's position (localStorage, remembered across
   // sessions), the full-screen log (only during a drag) and the mic (it
@@ -46,13 +58,16 @@ export const CHAT_UI_NAME = "chat";
 export const CHAT_UI_VERSION = 1;
 export const CHAT_UI_INITIAL: ChatUi = {
   draft: "",
+  legacyOwnerMigrated: false,
   caret: null,
   pureDictation: null,
+  interim: null,
   panel: "none",
   tree: null,
   spoken: {},
   reading: [],
   attached: null,
+  expandedOthers: [],
 };
 /** A draft longer than this is not restored (the input's own cap is lower). */
 const MAX_DRAFT = 20_000;
@@ -68,6 +83,17 @@ export function migrateChatUi(persisted: unknown, _version: number): ChatUi {
   // Only meaningful while the draft is still exactly the dictation.
   const pureDictation =
     typeof p.pureDictation === "string" && p.pureDictation === draft && draft ? draft : null;
+  const i = p.interim as Record<string, unknown> | null | undefined;
+  const interim =
+    i &&
+    typeof i === "object" &&
+    typeof i.text === "string" &&
+    i.text.trim() &&
+    i.text.length <= MAX_DRAFT &&
+    typeof i.page === "number" &&
+    Number.isFinite(i.page)
+      ? { text: i.text, page: i.page }
+      : null;
   const panel = p.panel === "tree" ? "tree" : "none";
   const spoken: Record<string, number> = {};
   if (p.spoken && typeof p.spoken === "object" && !Array.isArray(p.spoken))
@@ -90,15 +116,22 @@ export function migrateChatUi(persisted: unknown, _version: number): ChatUi {
         reading.push({ id: x.id, from: x.from as number, at: x.at });
     }
   const attached = cleanContext(p.attached) ?? null;
+  const expandedOthers: string[] = [];
+  if (Array.isArray(p.expandedOthers))
+    for (const id of p.expandedOthers.slice(0, 500))
+      if (typeof id === "string" && id.length <= 100) expandedOthers.push(id);
   return {
     draft,
+    legacyOwnerMigrated: p.legacyOwnerMigrated === true,
     caret,
     pureDictation,
+    interim,
     panel,
     tree: migrateTree(p.tree),
     spoken,
     reading,
     attached,
+    expandedOthers,
   };
 }
 
@@ -133,18 +166,111 @@ function migrateTree(v: unknown): KeptTree | null {
 /**
  * The chat's device preferences for how it looks (localStorage
  * `lk:pref:chat-view`, this device only, never synced): compact mode
- * (compact-view.ts), off until he turns it on on this device.
+ * (compact-view.ts), off until he turns it on on this device; full screen
+ * (full-screen.ts), on while the chat fills the app; the task bar hidden
+ * (EtaBar.tsx, its ▸/▾; owner, 2026-11-13), shown by default. A stored value
+ * from before a key existed keeps the others and reads that one as off.
  */
-export type ChatView = { compact: boolean };
-export const CHAT_VIEW_INITIAL: ChatView = { compact: false };
+export type ChatView = { compact: boolean; full: boolean; etaFolded: boolean };
+export const CHAT_VIEW_INITIAL: ChatView = { compact: false, full: false, etaFolded: false };
 export const chatPrefs = () =>
   createUiStore<ChatView>("chat-view", 1, CHAT_VIEW_INITIAL, { storage: "local" });
 
+/**
+ * How far the minimized chat is folded, and the edge it keeps to (fold.ts):
+ * localStorage `lk:pref:chat-fold`, this device only, never synced. Open or
+ * minimized stays where it was (`lk:debug-chat-open`); `tucked` counts only
+ * minimized.
+ */
+export type ChatFold = { tucked: boolean; edge: "left" | "right" };
+export const CHAT_FOLD_INITIAL: ChatFold = { tucked: false, edge: "right" };
+export const chatFold = () =>
+  createUiStore<ChatFold>("chat-fold", 1, CHAT_FOLD_INITIAL, {
+    storage: "local",
+    clean: (v) => {
+      const o = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
+      return {
+        ...(typeof o.tucked === "boolean" ? { tucked: o.tucked } : {}),
+        ...(o.edge === "left" || o.edge === "right" ? { edge: o.edge } : {}),
+      };
+    },
+  });
+
+/**
+ * The full-screen Gantt's time axis, logarithmic (the default) or linear
+ * (GanttFull.tsx, the Linear | Log toggle; owner, 2026-11-09 15:27 JST):
+ * localStorage `lk:pref:gantt`, this device only, never synced.
+ * `fitPercentile` and `fitWidth` override the home view's zoom defaults
+ * (gantt-view.ts GANTT_FIT_PERCENTILE, GANTT_FIT_WIDTH) for this device; no
+ * UI sets them yet, absent means the defaults.
+ */
+export type GanttPrefs = { scale: "log" | "linear"; fitPercentile?: number; fitWidth?: number };
+export const GANTT_PREFS_INITIAL: GanttPrefs = { scale: "log" };
+/** A share in (0, 1], else nothing. */
+const share = (v: unknown) => (typeof v === "number" && v > 0 && v <= 1 ? v : undefined);
+export const ganttPrefs = () =>
+  createUiStore<GanttPrefs>("gantt", 1, GANTT_PREFS_INITIAL, {
+    storage: "local",
+    clean: (v) => {
+      const o = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
+      const out: Partial<GanttPrefs> = {};
+      if (o.scale === "log" || o.scale === "linear") out.scale = o.scale;
+      const p = share(o.fitPercentile);
+      const w = share(o.fitWidth);
+      if (p !== undefined) out.fitPercentile = p;
+      if (w !== undefined) out.fitWidth = w;
+      return out;
+    },
+  });
+
+/**
+ * The Gantt's open categories (gantt-groups.ts; the ▸/▾ on a parent row, in
+ * the full-screen Gantt and the chat's task list alike): sessionStorage
+ * `lk:ui:gantt-groups`, this tab only. Folded is the default, so an empty
+ * list is every category folded. UI state only: category ids, never tasks.
+ */
+export type GanttGroupsUi = { open: string[] };
+export const GANTT_GROUPS_UI_INITIAL: GanttGroupsUi = { open: [] };
+export function cleanGanttGroupsUi(v: unknown): Partial<GanttGroupsUi> {
+  const o = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
+  if (!Array.isArray(o.open)) return {};
+  const ids = o.open.filter(
+    (x): x is string => typeof x === "string" && /^[a-z0-9][a-z0-9-]{0,39}$/.test(x),
+  );
+  return { open: [...new Set(ids)].slice(0, 50) };
+}
+export const ganttGroupsUi = () =>
+  createUiStore<GanttGroupsUi>("gantt-groups", 1, GANTT_GROUPS_UI_INITIAL, {
+    storage: "session",
+    clean: cleanGanttGroupsUi,
+  });
+
 /** The chat's UI store (one per page, shared by hot-swapped widget copies). */
-export const chatUi = () =>
-  createUiStore<ChatUi>(CHAT_UI_NAME, CHAT_UI_VERSION, CHAT_UI_INITIAL, {
+export const chatUi = (scope?: string) =>
+  createUiStore<ChatUi>(scope ? `${CHAT_UI_NAME}:${encodeURIComponent(scope)}` : CHAT_UI_NAME, CHAT_UI_VERSION, CHAT_UI_INITIAL, {
     storage: "session",
     // Every stored value goes through the same checks, whatever its version.
     clean: (v) => migrateChatUi(v, CHAT_UI_VERSION),
     migrate: (v, from) => migrateChatUi(v, from),
   });
+
+/** Dock width is a device preference, not synced. A viewport clamp never
+ * overwrites the remembered width; a later larger screen can restore it.
+ */
+export type ChatDock = { width: number | null };
+export const chatDock = () =>
+  createUiStore<ChatDock>(
+    "chat-dock",
+    1,
+    { width: null },
+    {
+      storage: "local",
+      clean: (value) => {
+        const v = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+        return {
+          width:
+            typeof v.width === "number" && Number.isFinite(v.width) && v.width > 0 ? v.width : null,
+        };
+      },
+    },
+  );

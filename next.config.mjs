@@ -1,20 +1,43 @@
+import { fileURLToPath } from "node:url";
 import { withIntlayer } from "next-intlayer/server";
+import { devOrigins } from "./lib/build/dev-origins.mjs";
+import { devSiteRewrites } from "./lib/build/dev-site-rewrites.mjs";
+
+/**
+ * Code calling useIntlayer("key") or getIntlayer("key") imports that one
+ * dictionary instead of the entry that holds all of them, in the browser and
+ * on the server alike (lib/build/intlayer-direct-loader.cjs).
+ */
+const intlayerDirect = () => ({
+  condition: { all: [{ not: "foreign" }, { content: /\b(?:useIntlayer|getIntlayer)\(/ }] },
+  loaders: [fileURLToPath(new URL("./lib/build/intlayer-direct-loader.cjs", import.meta.url))],
+});
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   // The whole-page dev server (docs/dev-whole-page.md) is opened on its LAN
-  // address; next dev refuses dev assets to other origins unless listed.
-  ...(process.env.LIANKI_DEV_WHOLE_PAGE === "1" && process.env.BETTER_AUTH_BASE_URL
-    ? { allowedDevOrigins: [new URL(process.env.BETTER_AUTH_BASE_URL).hostname] }
-    : {}),
+  // address, and a friend's dev box (devbox/README.md) on its tunnel host;
+  // next dev refuses dev assets to other origins unless listed.
+  ...(devOrigins(process.env).length ? { allowedDevOrigins: devOrigins(process.env) } : {}),
   // Which build this is, inlined into server and client alike: a page whose
   // id differs from the one lianki-push announces is out of date (workers/push;
   // CI publishes this same value after each deploy).
   env: {
-    NEXT_PUBLIC_BUILD_ID: (process.env.GITHUB_SHA ?? `local-${Date.now()}`).slice(0, 20),
+    // LIANKI_BUILD_SHA: the commit CI checked out (GitHub's runner refuses to
+    // override GITHUB_SHA via env, and under workflow_run it is main's head).
+    NEXT_PUBLIC_BUILD_ID: (
+      process.env.LIANKI_BUILD_SHA ??
+      process.env.GITHUB_SHA ??
+      `local-${Date.now()}`
+    ).slice(0, 20),
   },
   // Internal workspace package shipping TypeScript source (@lianki/core).
-  transpilePackages: ["@lianki/core", "@lianki/debug-chat", "@lianki/ui-state"],
+  transpilePackages: ["@lianki/core", "@lianki/debug-chat", "@lianki/ui-state", "@snomiao/rgui"],
+  // The whole-page dev server is its own app, 开发站 (lib/dev-site/pwa.ts):
+  // its manifest and service worker. None outside that server.
+  ...(devSiteRewrites(process.env).length
+    ? { rewrites: async () => ({ beforeFiles: devSiteRewrites(process.env) }) }
+    : {}),
   async headers() {
     return [
       {
@@ -31,6 +54,19 @@ const nextConfig = {
   // the deployed Worker always runs DB_BACKEND=d1, so the driver is dead weight
   // (~1 MiB gzipped). Local `next dev` keeps the real driver for MongoDB mode.
   turbopack: {
+    // rgui (vendored, docs/rgui.md) imports "./x.js" for x.ts; Turbopack takes
+    // that literally. The loader drops the .js in its sources only.
+    rules: {
+      "*.ts": [
+        {
+          condition: { path: /^packages\/rgui\/src\// },
+          loaders: [fileURLToPath(new URL("./lib/build/strip-js-ext-loader.cjs", import.meta.url))],
+          as: "*.ts",
+        },
+        intlayerDirect(),
+      ],
+      "*.tsx": [intlayerDirect()],
+    },
     resolveAlias: {
       "node:sqlite": "./lib/stubs/node-sqlite.js",
       ...(process.env.CF_BUILD === "1" ? { mongodb: "./lib/stubs/mongodb.js" } : {}),
@@ -75,6 +111,13 @@ const nextConfig = {
         { key: "Cache-Control", value: "no-store" },
       ],
     },
+    // A friend's dev box (devbox/README.md) is `next dev` behind Cloudflare, which
+    // turns next dev's "no-cache" into the zone's 4-hour browser TTL. Chunk names
+    // stay the same across edits there, so the browser kept running old code for
+    // hours (2026-11-07). Cloudflare leaves "no-store" alone.
+    ...(process.env.LIANKI_DEVBOX === "1"
+      ? [{ source: "/:path*", headers: [{ key: "Cache-Control", value: "no-store" }] }]
+      : []),
   ],
 };
 
@@ -98,4 +141,17 @@ if (process.env.NODE_ENV === "development") {
   );
 }
 
-export default withIntlayer(nextConfig);
+const config = await withIntlayer(nextConfig);
+
+// No dictionary lookup table anywhere, only the dictionaries each module
+// imports (lib/stubs/intlayer-no-dictionaries.mjs): every lookup is rewritten
+// (above). The visual editor's table goes too: the editor is not configured,
+// so its import never ran, but it was 5.7 MB of the Worker. withIntlayer sets
+// these aliases itself and its values win over ours, so they change afterwards.
+const aliases = config.turbopack?.resolveAlias;
+if (aliases) {
+  aliases["@intlayer/dictionaries-entry"] = "./lib/stubs/intlayer-no-dictionaries.mjs";
+  aliases["@intlayer/unmerged-dictionaries-entry"] = "./lib/stubs/intlayer-no-unmerged.mjs";
+}
+
+export default config;

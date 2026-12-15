@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 /**
  * The "Linky" gate end to end in Chromium (docs/wake-word.md), on the local
  * /harness page: the real Silero VAD, the real WASM spotter (downloaded from
@@ -6,7 +6,7 @@
  * session. The microphone is Chromium's fake capture device fed from a WAV
  * file, so nothing is recorded and nothing is played.
  *
- *   node scripts/dev/wake-word-qa.mjs --clip <wav with "Linky, …"> [--negative <wav without it>] [--save sent.wav]
+ *   bun scripts/dev/wake-word-qa.mjs --clip <wav with "Linky, …"> [--negative <wav without it>] [--save sent.wav]
  *
  * Checks: the mic on, the agent's {type: "wake", mode: "passive"} (here
  * `__lkMic.wake("passive")`) makes it passive (data-wake, the "Linky?" badge)
@@ -31,7 +31,7 @@ const NEG = arg("negative");
 /** `--save <file.wav>`: write what was sent to STT, to check where the cut fell. */
 const SAVE = arg("save");
 if (!CLIP) {
-  console.error("usage: node scripts/dev/wake-word-qa.mjs --clip <wav> [--negative <wav>]");
+  console.error("usage: bun scripts/dev/wake-word-qa.mjs --clip <wav> [--negative <wav>]");
   process.exit(2);
 }
 
@@ -103,7 +103,11 @@ async function run(clip, expectWake) {
   );
   await page.evaluate(() => globalThis.__lkMic.wake("passive"));
   check((await mic.getAttribute("data-wake")) === "passive", `${clip}: the agent made it passive`);
-  check(await page.getByTestId("debug-chat-mic-wake").isVisible(), "the Linky? badge shows");
+  check(
+    await page.getByTestId("debug-chat-mic-passive").isVisible(),
+    "the dashed passive ring shows",
+  );
+  check((await mic.textContent()).trim() === "", "no text on the mic: the ring shows the state");
   const log = () =>
     page.evaluate(() => (globalThis.__devLog ?? []).filter((e) => String(e.ev).startsWith("wake")));
   await page.waitForFunction(

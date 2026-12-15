@@ -30,6 +30,7 @@ function fakes(over: Partial<MicDeps> = {}) {
     return { id, getTracks: () => [track] };
   };
   const deps: MicDeps = {
+    guard: { minFrameRms: 0 }, // the fake audio is zeros; unit/stt-guard.test.ts has the gate
     getStream: async () => {
       calls.gum++;
       return makeStream();
@@ -370,6 +371,28 @@ describe("mic session: the local STT kept open while the mic is on", () => {
     await s.toggle(); // off
     expect(made[1].keeps).toEqual([true, false]);
   });
+
+  it("recheck goes to the socket in use, only while it is up (whisper-recheck.ts)", async () => {
+    let st: "idle" | "ready" = "idle";
+    const asked: unknown[] = [];
+    const f = fakes({
+      localStt: () => ({
+        begin: () => null,
+        keep: () => {},
+        close: () => {},
+        state: () => st,
+        subscribe: () => () => {},
+        request: async (m, o) => (asked.push([m, o]), { ok: true, text: "整段" }),
+      }),
+    });
+    const s = createMicSession(f.deps);
+    await expect(s.recheck({ t: "recheck" }, 5000)).rejects.toThrow("no local stt");
+    s.configure({ label: "", localStt: "wss://a.ts.net/x" });
+    await expect(s.recheck({ t: "recheck" }, 5000)).rejects.toThrow("no local stt");
+    st = "ready";
+    expect(await s.recheck({ t: "recheck" }, 5000)).toEqual({ ok: true, text: "整段" });
+    expect(asked).toEqual([[{ t: "recheck" }, { timeoutMs: 5000 }]]);
+  });
 });
 
 describe("mic session wiring", () => {
@@ -462,5 +485,48 @@ describe("mic session: voiceprint enrolment", () => {
     const s = createMicSession(fakes().deps);
     await s.enrolCapture(true, () => {});
     expect(s.enrolling()).toBe(false);
+  });
+});
+
+describe("mic session: the account's recordings", () => {
+  const speak = async (f: ReturnType<typeof fakes>) => {
+    f.events()!.onSpeechStart();
+    f.events()!.onSpeechEnd(new Float32Array(16_000).fill(0.05));
+    await new Promise((r) => setTimeout(r, 10));
+  };
+  it("hands each kept utterance to `record` with the config in force", async () => {
+    const kept: [string, string][] = [];
+    const f = fakes({ record: { keep: (r, cfg) => void kept.push([r.text, cfg.label]) } });
+    const s = createMicSession(f.deps);
+    s.configure({ label: "phone" });
+    await s.toggle();
+    await speak(f);
+    expect(kept).toEqual([["hello there.", "phone"]]);
+    await s.off();
+  });
+
+  it("asks `local` (with the config) for a passive utterance's transcript", async () => {
+    const asked: string[] = [];
+    const f = fakes({
+      kws: () => ({ load: async () => {}, spot: async () => ({ hit: false }) }),
+      record: { keep: () => {}, local: (cfg) => (asked.push(cfg.label), false) },
+    });
+    const s = createMicSession(f.deps);
+    s.configure({ label: "phone" });
+    await s.toggle();
+    s.wake("passive");
+    await speak(f);
+    expect(asked).toEqual(["phone"]);
+    // A sink without `local` says no.
+    const g = fakes({
+      kws: () => ({ load: async () => {}, spot: async () => ({ hit: false }) }),
+      record: { keep: () => {} },
+    });
+    const t = createMicSession(g.deps);
+    await t.toggle();
+    t.wake("passive");
+    await speak(g);
+    await s.off();
+    await t.off();
   });
 });

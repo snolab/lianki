@@ -11,8 +11,9 @@
  * switch puts `?lang=` in the URL.
  */
 import type { IconName } from "@/app/components/icons";
+import type { FlagKey } from "@/lib/flags";
 
-export type NavGroup = "main" | "advanced" | "data" | "account";
+export type NavGroup = "main" | "advanced" | "lab" | "data" | "account";
 
 export type NavItem = {
   key: string;
@@ -20,6 +21,22 @@ export type NavItem = {
   /** A Phosphor icon, drawn by app/components/icons.tsx. */
   icon: IconName;
   group: NavGroup;
+  /**
+   * Shown only while this feature flag is on, or to the owner (the page
+   * itself 404s otherwise): the server passes the keys to show.
+   */
+  flag?: FlagKey;
+  /**
+   * Developers only (a `dev` grant, lib/permissions.ts): the page 404s for
+   * anyone else, and the item is shown only when the server lists its key.
+   */
+  dev?: true;
+  /**
+   * "menu": reached from the account menu (avatar; also pinned at the rail's
+   * foot), not the rail. Owner, 2026-11-09: import, data and settings are
+   * account things; their URLs stay as they are.
+   */
+  place?: "menu";
 };
 
 // Home is navigation and onboarding; word lists are the main path. The
@@ -29,30 +46,55 @@ export type NavItem = {
 // group key stays "advanced".
 export const APP_NAV: NavItem[] = [
   { key: "home", href: "/home", icon: "house", group: "main" },
+  { key: "today", href: "/today", icon: "sparkle", group: "main", flag: "today.goal" },
   { key: "words", href: "/words", icon: "textAa", group: "main" },
   { key: "alphabet", href: "/alphabet", icon: "textAUnderline", group: "main" },
   { key: "learn", href: "/learn", icon: "graduationCap", group: "main" },
-  { key: "aiVocab", href: "/ai-vocab", icon: "brain", group: "main" },
-  { key: "polyglot", href: "/polyglot", icon: "globeHemisphereWest", group: "main" },
   { key: "selfIntro", href: "/self-intro", icon: "userSound", group: "main" },
-  { key: "read", href: "/read", icon: "bookOpen", group: "main" },
+  { key: "read", href: "/reader", icon: "bookOpen", group: "main" },
+  // My books (the user's shelf) and the catalogue it is filled from (owner, 2026-11-10).
+  { key: "books", href: "/books", icon: "bookBookmark", group: "main", flag: "books.mine" },
+  { key: "library", href: "/library", icon: "books", group: "main", flag: "library.catalogue" },
   { key: "roadmap", href: "/roadmap", icon: "mapTrifold", group: "main" },
   { key: "sites", href: "/sites", icon: "globe", group: "advanced" },
   { key: "review", href: "/review", icon: "play", group: "advanced" },
   { key: "cards", href: "/list", icon: "cards", group: "advanced" },
   { key: "addNote", href: "/add-note", icon: "plusCircle", group: "advanced" },
-  { key: "lab", href: "/lab", icon: "flask", group: "advanced" },
-  { key: "import", href: "/import", icon: "uploadSimple", group: "data" },
-  { key: "data", href: "/data", icon: "database", group: "data" },
-  { key: "preferences", href: "/preferences", icon: "gearSix", group: "account" },
+  // Experiments (实验室): /lab lists them all; each lives under /lab/<name>.
+  // Developers only (owner, 2026-11-10): app/(app)/lab/layout.tsx 404s the rest.
+  { key: "lab", href: "/lab", icon: "flask", group: "lab", dev: true },
+  { key: "aiVocab", href: "/lab/ai-vocab", icon: "brain", group: "lab", dev: true },
+  { key: "polyglot", href: "/lab/polyglot", icon: "globeHemisphereWest", group: "lab", dev: true },
+  // Owner, 2026-11-10: /my is the user's manager for all their own data
+  // (profile, preferences, files); first in the account menu after Profile.
+  { key: "myData", href: "/my", icon: "folder", group: "account", place: "menu" },
+  { key: "import", href: "/import", icon: "uploadSimple", group: "data", place: "menu" },
+  { key: "data", href: "/data", icon: "database", group: "data", place: "menu" },
+  { key: "preferences", href: "/my/preferences", icon: "gearSix", group: "account", place: "menu" },
   { key: "membership", href: "/membership", icon: "star", group: "account" },
 ];
 
-export const NAV_GROUPS: NavGroup[] = ["main", "advanced", "data", "account"];
+/** The nav items this viewer gets: every unflagged one, and flagged or dev ones in `shown`. */
+export function visibleNav(shown: readonly string[] = []): NavItem[] {
+  return APP_NAV.filter((i) => (!i.flag && !i.dev) || shown.includes(i.key));
+}
+
+/** The keys of the developer-only items, for a server that knows the viewer holds `dev`. */
+export const DEV_NAV_KEYS: string[] = APP_NAV.filter((i) => i.dev).map((i) => i.key);
+
+/** The rail's (and drawer's) items: the visible ones the account menu does not carry. */
+export function railNav(shown: readonly string[] = []): NavItem[] {
+  return visibleNav(shown).filter((i) => i.place !== "menu");
+}
+
+/** The account menu's page links, in menu order (profile comes first, before these). */
+export const MENU_NAV: NavItem[] = APP_NAV.filter((i) => i.place === "menu");
+
+export const NAV_GROUPS: NavGroup[] = ["main", "advanced", "lab", "data", "account"];
 
 /**
  * Which nav item a pathname belongs to. Longest matching href wins so
- * `/read/abc` highlights Read rather than nothing.
+ * `/reader/abc` highlights Read rather than nothing.
  */
 export function activeNavKey(pathname: string): string | null {
   let best: NavItem | null = null;

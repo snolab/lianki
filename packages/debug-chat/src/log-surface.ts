@@ -11,12 +11,38 @@ export const FADE = "linear-gradient(to bottom, transparent, black 2.5rem)";
 /** The compact surface fades over less, so its 3 lines stay legible. */
 export const FADE_SHORT = "linear-gradient(to bottom, transparent, black 0.9rem)";
 
+/**
+ * While the input is in use (focused, keyboard up), the log takes the touch
+ * itself, so a finger drags the history (owner, 2026-11-05 01:52 JST, iPhone
+ * PWA: "keyboard up, the history won't scroll"). At rest it stays
+ * click-through for the page under it, mic on or not (owner, 2026-11-10: a
+ * drag over the history scrolls /reader underneath). `overscroll-contain`:
+ * the end of the history does not hand the drag to the page behind the
+ * keyboard.
+ */
+export const LOG_TOUCH = "pointer-events-auto touch-pan-y overscroll-contain";
+
 /** Props for a log surface element: its classes and its fade mask. */
-export function logSurface({ expanded, fade }: { expanded: boolean; fade: boolean }) {
+export function logSurface({
+  expanded,
+  fade,
+  touch = false,
+}: {
+  expanded: boolean;
+  fade: boolean;
+  /**
+   * The log is engaged (log-engage.ts) or full screen: it takes the touch
+   * (LOG_TOUCH) and scrolls under a finger. Else it is no scroll box at all
+   * (`overflow-y-hidden`, still scrolled by code: the newest lines, a wheel
+   * over the bar), so a drag that starts on a link or a card in it pans the
+   * page underneath instead of the history.
+   */
+  touch?: boolean;
+}) {
   const mask = expanded ? FADE : FADE_SHORT;
   return {
     style: fade ? { maskImage: mask, WebkitMaskImage: mask } : undefined,
-    className: `min-h-12 space-y-0.5 overflow-y-auto px-0 py-1.5 transition-[max-height] duration-150 ease-out motion-reduce:transition-none ${expanded ? "max-h-[30vh]" : "max-h-[4.4rem]"}`,
+    className: `min-h-12 space-y-0.5 ${touch ? "overflow-y-auto" : "overflow-y-hidden"} px-0 py-1.5 transition-[max-height] duration-150 ease-out motion-reduce:transition-none ${expanded ? "max-h-[30vh]" : "max-h-[4.4rem]"}${touch ? ` ${LOG_TOUCH}` : ""}`,
   };
 }
 
@@ -77,7 +103,8 @@ export const LOG_SNAP_H_PX = 1600;
  * opened it. Its width never changes (a wider log would reflow its lines
  * under the reader's eye): only the height snaps (snapAxis), to the visible
  * area from top to bottom, less the notch, the home indicator or the
- * keyboard. The bar steps aside for it.
+ * keyboard. The bar steps aside for it, unless `barTop` is given (the mic
+ * is on: its button stays in sight): then the box ends above the bar.
  */
 export function fullLogBox(d: {
   vh: number;
@@ -88,10 +115,14 @@ export function fullLogBox(d: {
   /** The log's rect now. */
   log: { left: number; width: number; bottom: number; height: number };
   gap?: number;
-}): { left: number; width: number; top: number; bottom: number; hideBar: true } {
+  /** The bar's top edge when the bar stays (the mic is on), viewport px. */
+  barTop?: number;
+}): { left: number; width: number; top: number; bottom: number; hideBar: boolean } {
   const g = d.gap ?? FULL_LOG_GAP_PX;
   const top = Math.max(d.safe.top, d.visibleTop) + g;
-  const bottom = Math.round(Math.min(d.visibleBottom, d.vh - d.safe.bottom) - g);
+  const bottom = Math.round(
+    Math.min(d.visibleBottom, d.vh - d.safe.bottom, d.barTop ?? Infinity) - g,
+  );
   const fullH = bottom - top;
   const height = Math.round(snapAxis(fullH, d.log.height, LOG_SNAP_H_PX - (d.vh - fullH)));
   return {
@@ -99,7 +130,7 @@ export function fullLogBox(d: {
     width: Math.round(d.log.width),
     top: bottom - height,
     bottom,
-    hideBar: true,
+    hideBar: d.barTop === undefined,
   };
 }
 

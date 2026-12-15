@@ -18,6 +18,7 @@ import { dueMs } from "./ems";
 import {
   buildNextDueQuery,
   compareHLC,
+  excludeDomainsRegExp,
   type HLC,
   newServerHLC,
   sameOriginQuery,
@@ -29,8 +30,10 @@ import {
   asReviewOrder,
   DEFAULT_REVIEW_ORDER,
   reviewOrderMongo,
+  lookupYoutubeLanguages,
   sanitizeWatchStats,
   summarizeWatch,
+  youtubeVideoId,
   type ReviewOrder,
 } from "@lianki/core";
 import { authUserOrNull } from "./signInEmail";
@@ -41,6 +44,8 @@ import { normalizeUrl } from "@/lib/normalizeUrl";
 import { probeReachability } from "@/lib/probe";
 import { originOf } from "@/lib/next-card";
 import { checkRateLimit } from "@/lib/rateLimit";
+import { escapeHtml, safeHref, scriptJson } from "@/lib/security/escape";
+import { offSiteWritingGet } from "@/lib/security/route-guard";
 import { restoreNoteFromExport } from "@/lib/yaml-export";
 import {
   bulkDeleteNotes,
@@ -51,7 +56,10 @@ import {
   storeStats,
 } from "./lib/notesAdmin";
 import { dbBackend, getD1 } from "@/lib/d1";
+import { focusTermRegexes, parseFocus } from "@lianki/core/reviewFocus";
 import { D1FsrsCollection } from "./fsrsNotesD1Collection";
+import { cleanTitle, dropCountSeenChanging } from "@lianki/core/titleClean";
+import { titleRulesForUser } from "@/lib/titles/server";
 
 /**
  * The FSRS notes collection for the active backend. In D1 mode this is a shim
@@ -106,7 +114,13 @@ function nextDueQuery(req: Request, excludeUrl?: string) {
   const excludeDomains = url.searchParams.get("excludeDomains")?.split(",").filter(Boolean) ?? [];
   // Allow excludeUrl from query param as fallback (used by next-url endpoint)
   const exclude = excludeUrl ?? url.searchParams.get("excludeUrl") ?? undefined;
-  return buildNextDueQuery(excludeDomains, exclude);
+  // Review focus arrives per request because it is per device: the userscript
+  // and the site each keep their own, and neither syncs. Without passing it
+  // through, a cloud-picked next card would ignore a filter the local deck
+  // honours, and the two would disagree card by card.
+  const include = url.searchParams.get("include")?.trim();
+  const focus = include ? parseFocus(JSON.stringify({ query: include, until: null })) : null;
+  return buildNextDueQuery(excludeDomains, exclude, focus ? focusTermRegexes(focus) : undefined);
 }
 
 /**
@@ -136,6 +150,31 @@ function isHttpUrl(raw: string): boolean {
   }
 }
 
+/**
+ * The GETs here that write: grading, deleting, and the legacy /repeat page,
+ * which adds the card its `url` names. Kept as GETs for installed userscripts
+ * and the CLI, but never from another site or host (fsrsHandler).
+ */
+export function isMutatingGet(pathname: string): boolean {
+  return /^\/api\/fsrs\/(review\/|delete(\/|$)|repeat(\/|$))/i.test(pathname);
+}
+
+/**
+ * A card's url as the legacy pages open it: anything but a script url
+ * (`javascript:`, `data:`, `vbscript:`), which would run on lianki.com. Asked of
+ * the URL parser, as the browser will: it drops tabs and newlines inside the
+ * scheme, which a pattern over the raw text would miss. What doesn't parse
+ * has no scheme, so it stays a relative link.
+ */
+export function openable(url: string): string {
+  try {
+    const { protocol } = new URL(url);
+    if (protocol === "javascript:" || protocol === "data:" || protocol === "vbscript:")
+      return "about:blank";
+  } catch {}
+  return url;
+}
+
 export const fsrsHandler = async (req: Request, email?: string) => {
   const FSRSNotes = getFsrsNotes(email);
 
@@ -147,6 +186,28 @@ export const fsrsHandler = async (req: Request, email?: string) => {
     if (_order === null) _order = reviewOrderMongo(await getReviewOrder());
     return { "card.due": _order };
   };
+
+  // Title rules, resolved once per request: a batch add saves hundreds of notes.
+  let _titleRules: ReturnType<typeof titleRulesForUser> | null = null;
+  const titleRules = () => (_titleRules ??= titleRulesForUser());
+
+  /**
+   * The title to store for a page being saved (docs/title-clean.md): every way
+   * of saving goes through here, so an old userscript or a bookmarklet is
+   * cleaned too. Saved again with a number that moved, on a site no rule knows,
+   * the stored title shows it was a counter. Titles are not what cards are
+   * matched by (the url is), so this cannot make or merge a card.
+   */
+  async function capturedTitle(title: string, url: string) {
+    const clean = cleanTitle(title, { url, rules: await titleRules() });
+    if (!clean.startsWith("(") && !clean.startsWith("（")) return clean;
+    const stored = await FSRSNotes.findOne({ url });
+    return dropCountSeenChanging(clean, stored?.title);
+  }
+
+  /** A stored title as the legacy pages show it. Never written back. */
+  const shownTitle = async (note: { title?: string; url: string }) =>
+    note.title ? cleanTitle(note.title, { url: note.url, rules: await titleRules() }) : note.title;
 
   /**
    * The next card to review, preferring the origin the user is already on.
@@ -196,7 +257,7 @@ export const fsrsHandler = async (req: Request, email?: string) => {
     "GET /all$": async () =>
       new Response(
         sflow(FSRSNotes.find({ "card.due": { $lte: new Date() } }, { sort: { "card.due": 1 } }))
-          .map((note) => `window.open(${JSON.stringify(note.url)})`)
+          .map((note) => `window.open(${scriptJson(openable(note.url))})`)
           .onFlush((c) =>
             c.enqueue("window.close(); alert('ALL REVIEWS DONE, IT s TIME TO LEARN NEW TRICKS')"),
           )
@@ -285,7 +346,7 @@ export const fsrsHandler = async (req: Request, email?: string) => {
       const query: any = { "card.due": { $lte: new Date() } };
       if (excludeDomains.length > 0) {
         query.url = {
-          $not: new RegExp(excludeDomains.map((d) => d.replace(/\./g, "\\.")).join("|")),
+          $not: excludeDomainsRegExp(excludeDomains),
         };
       }
 
@@ -410,18 +471,9 @@ export const fsrsHandler = async (req: Request, email?: string) => {
         nextTitle: nextNote?.title ?? null,
       });
     },
-    "GET /api/fsrs/delete(?:/|$|\\?)": async (req, opt) => {
-      const note = (await getQueryNote(req, opt)) ?? DIE("note not found");
-      await FSRSNotes.deleteOne({ url: note.url });
-
-      const nextNote = await findNextDue(req, note.url);
-
-      return JSONR({
-        ok: true,
-        nextUrl: nextNote?.url ?? null,
-        nextTitle: nextNote?.title ?? null,
-      });
-    },
+    "GET /api/fsrs/delete(?:/|$|\\?)": async (req, opt) => deleteByQuery(req, opt),
+    // The same as POST: the GET stays for installed userscripts and the CLI.
+    "POST /api/fsrs/delete(?:/|$|\\?)": async (req, opt) => deleteByQuery(req, opt),
     // ── Data management (/data) ──────────────────────────────────────────
     // Filtered, paged listing behind the data table.
     "GET /api/fsrs/list(?:/|$|\\?)": async (req) => {
@@ -534,7 +586,9 @@ export const fsrsHandler = async (req: Request, email?: string) => {
     },
     // Per-video watch time. Stored apart from the note (see getWatchStatsStore)
     // so merely playing a video never enqueues a review card.
-    "POST /api/fsrs/watch(?:/|$|\\?)": async (req) => {
+    // `watch/?` then the end or a query: the sub-routes below (overview, enrich)
+    // must not be swallowed by these, since the table is matched last-first.
+    "POST /api/fsrs/watch/?(?:$|\\?)": async (req) => {
       const body = await req.json().catch(() => null);
       const { url, title, stats } = z
         .object({
@@ -555,7 +609,47 @@ export const fsrsHandler = async (req: Request, email?: string) => {
       const limit = Math.min(100, parseInt(top ?? "20", 10) || 20);
       return JSONR(await getWatchStatsStore(email).overview(limit));
     },
-    "GET /api/fsrs/watch(?:/|$|\\?)": async (req, opts) => {
+    // Fill in missing audio languages from the YouTube Data API (/stats, "Identify
+    // languages"). The client cannot read a video's audio language
+    // (ytInitialPlayerResponse is out of reach of a userscript sandbox and of an
+    // MV3 isolated world), so rows arrive unlabelled. Explicit, never on sync: it
+    // spends API quota. Without a key: 501 `youtube-not-configured`.
+    "POST /api/fsrs/watch/enrich(?:/|$|\\?)": async () => {
+      const apiKey = process.env.YOUTUBE_API_KEY;
+      if (!apiKey) return JSONR({ error: "youtube-not-configured" }, 501);
+      if (!checkRateLimit(`watch-enrich:${email}`, { windowMs: 60_000, max: 3 }).allowed)
+        return JSONR({ error: "rate-limited" }, 429);
+      const store = getWatchStatsStore(email);
+      const pending = (await store.listTop(500))
+        .filter((r) => !r.lang)
+        .map((row) => ({ row, id: youtubeVideoId(row.url) }))
+        .filter((x): x is { row: (typeof x)["row"]; id: string } => !!x.id)
+        .slice(0, 200); // bound the quota spend per request
+      if (!pending.length) return JSONR({ ok: true, checked: 0, labelled: 0 });
+      const found = await lookupYoutubeLanguages(
+        pending.map((p) => p.id),
+        apiKey,
+      );
+      let labelled = 0;
+      for (const { row, id } of pending) {
+        const hit = found.get(id);
+        if (!hit?.lang) continue;
+        // Through the CRDT under its own device id, so the label merges like any
+        // other observation instead of overwriting a device's own.
+        const last = new Date().toISOString();
+        await store.merge(
+          row.url,
+          {
+            v: 1,
+            by: { server: { wall: 0, media: 0, sessions: 0, days: {}, lang: hit.lang, last } },
+          },
+          row.title ?? hit.title,
+        );
+        labelled++;
+      }
+      return JSONR({ ok: true, checked: pending.length, labelled });
+    },
+    "GET /api/fsrs/watch/?(?:$|\\?)": async (req, opts) => {
       const { url } = getParams(req, opts);
       const row = await getWatchStatsStore(email).getByUrl(normalizeUrl(url));
       return JSONR({
@@ -568,7 +662,7 @@ export const fsrsHandler = async (req: Request, email?: string) => {
         sflow(FSRSNotes.find({ "card.due": { $lte: new Date() } }, { sort: await dueSort() }))
           .limit(1)
           .map((note) => {
-            const url = JSON.stringify(note.url);
+            const url = scriptJson(openable(note.url));
             const q = new URLSearchParams({
               id: note._id.toString(),
             }).toString();
@@ -588,12 +682,13 @@ export const fsrsHandler = async (req: Request, email?: string) => {
       const search = new URLSearchParams({
         id: note._id.toString(),
       }).toString();
-      const doctitle = `[${dueMs(note.card.due)}] ${note.title ?? note.url}`;
+      const shown = await shownTitle(note as FSRSNote);
+      const doctitle = `[${dueMs(note.card.due)}] ${shown ?? note.url}`;
       return HTMLR(
         sflow([
           sflow(`Current due: ${dueMs(note.card.due)}`),
 
-          sflow(`<script>document.title = ${JSON.stringify(doctitle)};</script>`),
+          sflow(`<script>document.title = ${scriptJson(doctitle)};</script>`),
 
           sflow(`<br/>`),
           sflow(Object.values(fsrsConfig.repeat(note.card, new Date())))
@@ -652,9 +747,9 @@ export const fsrsHandler = async (req: Request, email?: string) => {
 
           sflow(`<br/>`),
           sflow(
-            `Reviewing <a target="_blank" href="${note.url}">${
-              (note.title?.replace(/$/, " - ") ?? "") + note.url
-            }</a>`,
+            `Reviewing <a target="_blank" href="${safeHref(note.url)}">${escapeHtml(
+              (shown?.replace(/$/, " - ") ?? "") + note.url,
+            )}</a>`,
           ),
           sflow("<br/>"),
           sflow(`<a href="javascript:deleteCard()" accessKey='5'> DELETE </a>`),
@@ -713,9 +808,9 @@ export const fsrsHandler = async (req: Request, email?: string) => {
     "GET /delete-confirm(?:/|$|\\?)": async (req, opt) => {
       const note = (await getQueryNote(req, opt)) ?? DIE("fail to find note");
       return HTMLR(
-        `Are you sure you want to delete <a href="${note.url}">${
-          note.url
-        }</a>?<br/><a href="/delete/?${new URLSearchParams({
+        `Are you sure you want to delete <a href="${safeHref(note.url)}">${escapeHtml(
+          note.url,
+        )}</a>?<br/><a href="/delete/?${new URLSearchParams({
           // url: note.url,
           id: note._id.toString(),
         }).toString()}">YES</a> <a href="/list">NO</a>`,
@@ -736,6 +831,19 @@ export const fsrsHandler = async (req: Request, email?: string) => {
     },
   };
 
+  async function deleteByQuery(req: Request, opt: { params?: Record<string, string> }) {
+    const note = (await getQueryNote(req, opt)) ?? DIE("note not found");
+    await FSRSNotes.deleteOne({ url: note.url });
+
+    const nextNote = await findNextDue(req, note.url);
+
+    return JSONR({
+      ok: true,
+      nextUrl: nextNote?.url ?? null,
+      nextTitle: nextNote?.title ?? null,
+    });
+  }
+
   function notesPreviewFlow(): sflow<string> {
     return sflow(
       sflow(`<pre>\n`),
@@ -750,7 +858,8 @@ export const fsrsHandler = async (req: Request, email?: string) => {
 
       sflow(FSRSNotes.find({}, { sort: { "card.due": 1 } }))
         .map(
-          (note) => `${dueMs(note.card.due)} ${(note.title?.replace(/$/, " - ") ?? "") + note.url}`,
+          async (note) =>
+            `${dueMs(note.card.due)} ${escapeHtml(((await shownTitle(note))?.replace(/$/, " - ") ?? "") + note.url)}`,
         )
         .join("\n"),
       sflow("\n"),
@@ -942,13 +1051,15 @@ export const fsrsHandler = async (req: Request, email?: string) => {
       DIE(`Failed to normalize URL: ${url}`);
     }
 
+    const cleaned = title ? await capturedTitle(title, normalized) : undefined;
+
     let result;
     try {
       result = await FSRSNotes.findOneAndUpdate(
         { url: normalized },
         {
           $setOnInsert: { card: createEmptyCard(), url: normalized, hlc: newServerHLC() },
-          $set: { ...(title && { title }) },
+          $set: { ...(cleaned && { title: cleaned }) },
         },
         { upsert: true, returnDocument: "after", ...(restore ? { restore: true } : {}) },
       );
@@ -977,14 +1088,28 @@ export const fsrsHandler = async (req: Request, email?: string) => {
 
   const url = new URL(req.url, "http://localhost");
   const path = `${req.method} ${url.pathname}${url.search}`;
-  console.log(path);
+  // Method and path only: the query holds card urls and titles.
+  console.log(`${req.method} ${url.pathname}`);
+  // A GET that changes cards, from another site's link or redirect or from a
+  // sibling *.lianki.com host, is refused (CSRF: those are how a SameSite=Lax
+  // session cookie rides along). Same-origin fetches, the userscript and API
+  // tokens never look like this.
+  if (req.method === "GET" && isMutatingGet(url.pathname) && offSiteWritingGet(req))
+    return new Response("This link changes your cards; open it from Lianki itself.\n", {
+      status: 403,
+      headers: { "content-type": "text/plain; charset=utf-8", "x-content-type-options": "nosniff" },
+    });
   for (const [pattern, fn] of Object.entries(routes).toReversed()) {
     const m = path.match(pattern);
     if (m)
       return fn(req, { params: m.groups ?? {} }).catch((error) => {
-        return new Response(`Error: ${String(error.message ?? error)}; <a href='/'>Home</a>`, {
+        // Plain text: the message can carry a url or title from the query.
+        return new Response(`Error: ${String(error.message ?? error)}\n`, {
           status: 500,
-          headers: { "Content-Type": "text/html" },
+          headers: {
+            "content-type": "text/plain; charset=utf-8",
+            "x-content-type-options": "nosniff",
+          },
         });
       });
   }

@@ -6,6 +6,7 @@ import {
   fullLogHeight,
   keepEndGap,
   fullLogBox,
+  LOG_TOUCH,
   logSurface,
   snapAxis,
   anchorScrollTop,
@@ -39,6 +40,13 @@ describe("logSurface", () => {
     expect(open.className).toContain("max-h-[30vh]");
     expect(open.style?.maskImage).toBe(FADE);
     expect(logSurface({ expanded: false, fade: true }).style?.maskImage).toBe(FADE_SHORT);
+  });
+  it("takes the touch only while the input is in use, so the history drags (owner, 2026-11-05)", () => {
+    expect(logSurface({ expanded: true, fade: false }).className).not.toContain(LOG_TOUCH);
+    const typing = logSurface({ expanded: true, fade: false, touch: true }).className;
+    expect(typing).toContain("pointer-events-auto");
+    expect(typing).toContain("touch-pan-y");
+    expect(typing).toContain("overscroll-contain");
   });
 });
 
@@ -84,6 +92,14 @@ describe("size-snapping (snapAxis, fullLogBox)", () => {
       log: { left: 690, width: 320, bottom: 1300, height: 70 },
     });
     expect(tablet).toEqual({ left: 690, width: 320, top: 32, bottom: 1338, hideBar: true });
+  });
+
+  it("the mic on (barTop given): the bar stays, the box ends above it", () => {
+    const b = fullLogBox({ vh: 844, visibleTop: 0, visibleBottom: 844, safe, log, barTop: 760 });
+    expect(b).toEqual({ left: 62, width: 320, top: 55, bottom: 752, hideBar: false });
+    // The bar below the visible area (keyboard up): the visible area still decides.
+    const k = fullLogBox({ vh: 844, visibleTop: 0, visibleBottom: 508, safe, log, barTop: 760 });
+    expect(k).toMatchObject({ bottom: 500, hideBar: false });
   });
 
   it("with the keyboard up, it stops at the visible area", () => {

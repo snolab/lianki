@@ -30,9 +30,6 @@ import {
   TICK_GAIN,
   TICK_MS,
   HALLUCINATIONS,
-  HALLUCINATION_MAX_MS,
-  HALLUCINATION_MIN_PROB,
-  isHallucination,
   isHallucinationPhrase,
   stripHallucinationTail,
   cleanTranscript,
@@ -66,10 +63,13 @@ describe("micStatus and error notes", () => {
     expect(micErrorNote(domErr("NotFoundError"))).toBe("No microphone found");
     expect(micErrorNote(new SttError(401, "x"))).toBe("Sign in to use the mic");
     expect(micErrorNote(new SttError(429, "x"))).toMatch(/try again/);
-    expect(micErrorNote(new SttError(502, "x"))).toBe("Transcription failed (502)");
-    expect(micErrorNote(new Error("wasm blocked"))).toBe("Mic: wasm blocked");
-    expect(micErrorNote("odd")).toBe("Mic: odd");
-    expect(micErrorNote(null)).toBe("Mic: null");
+    // Anything else: one plain line, never a status or the browser's message.
+    expect(micErrorNote(new SttError(502, "x"))).toBe("The mic didn't work. Please try again.");
+    expect(micErrorNote(new Error("wasm blocked"))).toBe("The mic didn't work. Please try again.");
+    expect(micErrorNote("odd")).toBe("The mic didn't work. Please try again.");
+    expect(micErrorNote(null)).toBe("The mic didn't work. Please try again.");
+    expect(micErrorNote(domErr("NotFoundError"), "zh-CN")).toBe("找不到麦克风");
+    expect(micErrorNote(new SttError(401, "x"), "pt-BR")).toBe("Entre para usar o microfone");
     expect(isMicDenied(domErr("NotAllowedError"))).toBe(true);
     expect(isMicDenied(new Error("x"))).toBe(false);
     expect(isMicDenied(null)).toBe(false);
@@ -231,6 +231,7 @@ function harness(over: Partial<Parameters<typeof createMic>[0]> = {}) {
   const uploads: Up[] = [];
   const mic = createMic({
     load: v.factory,
+    guard: { minFrameRms: 0 }, // the fake audio is zeros; unit/stt-guard.test.ts has the gate
     upload: (wav, info) =>
       new Promise((resolve, reject) =>
         uploads.push({ ...info, samples: (wav.length - 44) / 2, resolve, reject }),
@@ -769,21 +770,20 @@ describe("createMic: hold while the agent speaks", () => {
 });
 
 describe("scheduleTick: the voice-send sound", () => {
-  it("schedules two sine oscillators through one gain with a fast attack and exponential decay", () => {
+  it("schedules two sine notes in turn, each with a fast attack and an exponential decay", () => {
     const calls: string[] = [];
     const oscs: { type: string; hz: number; start: number; stop: number; to: unknown }[] = [];
-    const gain = {
-      gain: {
-        setValueAtTime: (v: number, t: number) => calls.push(`set ${v} ${t}`),
-        linearRampToValueAtTime: (v: number, t: number) => calls.push(`lin ${v} ${t}`),
-        exponentialRampToValueAtTime: (v: number, t: number) => calls.push(`exp ${v} ${t}`),
-      },
-      connect: (n: unknown) => calls.push(`gain→${n}`),
-    };
     const ctx = {
       currentTime: 10,
       destination: "out",
-      createGain: () => gain,
+      createGain: () => ({
+        gain: {
+          setValueAtTime: (v: number, t: number) => calls.push(`set ${v} ${t}`),
+          linearRampToValueAtTime: (v: number, t: number) => calls.push(`lin ${v} ${t}`),
+          exponentialRampToValueAtTime: (v: number, t: number) => calls.push(`exp ${v} ${t}`),
+        },
+        connect: (n: unknown) => calls.push(`gain→${n}`),
+      }),
       createOscillator: () => {
         const o = { type: "", hz: 0, start: -1, stop: -1, to: null as unknown };
         oscs.push(o);
@@ -804,19 +804,22 @@ describe("scheduleTick: the voice-send sound", () => {
     const end = scheduleTick(ctx);
     expect(end).toBeCloseTo(10 + TICK_MS / 1000);
     expect(TICK_MS).toBeGreaterThanOrEqual(60);
-    expect(TICK_MS).toBeLessThanOrEqual(90);
-    expect(calls).toEqual([
+    expect(TICK_MS).toBeLessThanOrEqual(150);
+    expect(calls.slice(0, 4)).toEqual([
       "set 0.0001 10",
       `lin ${TICK_GAIN} 10.005`,
-      `exp 0.0001 ${end}`,
+      "exp 0.0001 10.05",
       "gain→out",
     ]);
-    expect(oscs.map((o) => [o.type, o.hz, o.to === gain, o.stop])).toEqual([
-      ["sine", 880, true, end],
-      ["sine", 1320, true, end],
+    // One after the other, so the second note is as loud as the first.
+    expect(oscs.map((o) => [o.type, o.hz])).toEqual([
+      ["sine", 880],
+      ["sine", 1320],
     ]);
     expect(oscs[0].start).toBe(10);
-    expect(oscs[1].start).toBeCloseTo(10.03);
+    expect(oscs[0].stop).toBeCloseTo(10.05);
+    expect(oscs[1].start).toBeCloseTo(10.05);
+    expect(oscs[1].stop).toBeCloseTo(end);
   });
 });
 
@@ -872,7 +875,7 @@ describe("the Whisper hallucination guard", () => {
     expect(stripHallucinationTail("下一个词，谢谢观看")).toBe("下一个词，");
     expect(stripHallucinationTail("次の単語。ご視聴ありがとうございました。")).toBe("次の単語。");
     expect(stripHallucinationTail("Next word. Thanks for watching!")).toBe("Next word.");
-    // Nothing but a credit: left for isHallucination (length and loudness) to judge.
+    // Nothing but a credit: left for judgeFinal (length and loudness) to judge.
     expect(stripHallucinationTail("感谢观看。")).toBe("感谢观看。");
     // A credit-like phrase inside the sentence stays.
     expect(stripHallucinationTail("他说感谢观看这个视频的人")).toBe("他说感谢观看这个视频的人");
@@ -885,15 +888,6 @@ describe("the Whisper hallucination guard", () => {
     expect(isHallucinationPhrase("おやすみなさい、また明日。")).toBe(false);
     expect(isHallucinationPhrase("")).toBe(false);
     expect(isHallucinationPhrase("。")).toBe(false);
-  });
-
-  it("drops the phrase from a short or faint utterance, keeps it from a long clear one", () => {
-    expect(isHallucination(PHRASE, 600, 0.9)).toBe(true);
-    expect(isHallucination(PHRASE, HALLUCINATION_MAX_MS - 1)).toBe(true);
-    expect(isHallucination(PHRASE, 3000, HALLUCINATION_MIN_PROB - 0.1)).toBe(true);
-    expect(isHallucination(PHRASE, 3000, 0.9)).toBe(false);
-    expect(isHallucination(PHRASE, 3000)).toBe(false);
-    expect(isHallucination("こんにちは。", 300, 0.1)).toBe(false);
   });
 
   /** One utterance of `sec` seconds of 0.1 s frames at speech probability `prob`, transcribed as `text`. */
@@ -914,14 +908,18 @@ describe("the Whisper hallucination guard", () => {
   it("createMic: a hallucination in a short segment is dropped and logged", async () => {
     const r = await say(PHRASE, 0.5, 0.9);
     expect(r.texts).toEqual([]);
-    expect(r.logs).toEqual([{ ev: "stt-hallucination", text: PHRASE, ms: 500, prob: 0.9 }]);
+    expect(r.logs).toMatchObject([
+      { ev: "stt-dropped", reason: "stock-courtesy", ms: 500, prob: 0.9 },
+    ]);
   });
 
   it("createMic: a hallucination in a long but faint segment is dropped", async () => {
     const r = await say(PHRASE, 3, 0.3);
     expect(r.texts).toEqual([]);
     // No frame reached speech: no speech at all.
-    expect(r.logs).toMatchObject([{ ev: "stt-hallucination", ms: 0, prob: 0.3 }]);
+    expect(r.logs).toMatchObject([
+      { ev: "stt-dropped", reason: "no-speech-frames", ms: 0, prob: 0.3 },
+    ]);
   });
 
   it("createMic: the same phrase said at length and clearly is kept", async () => {
@@ -959,7 +957,7 @@ describe("the Whisper hallucination guard", () => {
     expect(stripHallucinationTail("Hello there. Thanks for watching!")).toBe("Hello there.");
     expect(stripHallucinationTail("嗯 字幕志愿者 李宗盛")).toBe("嗯");
     expect(stripHallucinationTail("好的。我说中文，有时夹杂日本語和English。")).toBe("好的。");
-    // All phrase: left for isHallucination to judge; no phrase: unchanged.
+    // All phrase: left for judgeFinal to judge; no phrase: unchanged.
     expect(stripHallucinationTail("谢谢观看")).toBe("谢谢观看");
     expect(stripHallucinationTail("我喜欢李宗盛")).toBe("我喜欢李宗盛");
     expect(stripHallucinationTail("今天天气不错")).toBe("今天天气不错");
@@ -969,7 +967,7 @@ describe("the Whisper hallucination guard", () => {
     const r = await say("明天见。谢谢观看", 2, 0.9);
     expect(r.texts).toEqual(["明天见。"]);
     expect(r.logs).toEqual([
-      { ev: "stt-cleaned", prompt: 0, phrase: 1, repeat: 0, dropped: false, text: "谢谢观看" },
+      { ev: "stt-cleaned", prompt: 0, phrase: 1, repeat: 0, dropped: false, removedChars: 4 },
     ]);
   });
 
@@ -1051,7 +1049,7 @@ describe("cleanTranscript", () => {
       expect(clean(t).text).toBe(t);
   });
 
-  it("leaves a message of stock phrases alone to isHallucination", () => {
+  it("leaves a message of stock phrases alone to judgeFinal", () => {
     for (const t of ["感谢观看。", "谢谢观看 谢谢观看", "Thanks for watching!"])
       expect(clean(t)).toMatchObject({ text: t, drop: false, phrase: 0 });
   });

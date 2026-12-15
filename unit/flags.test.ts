@@ -1,8 +1,17 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createTestD1 } from "@/lib/d1/testDb";
 import { testSchema } from "@/lib/d1/testSchema";
 import type { D1Like } from "@/lib/d1/types";
-import { defaultFlags, FLAG_KEYS, FLAGS, flagIn, isFlagKey } from "@/lib/flags";
+import {
+  closedFlags,
+  defaultFlags,
+  FLAG_KEYS,
+  FLAG_OLD_KEYS,
+  FLAGS,
+  flagIn,
+  isFlagKey,
+} from "@/lib/flags";
 import {
   clearFlagCache,
   FLAG_CACHE_MS,
@@ -33,14 +42,58 @@ afterEach(() => {
 });
 
 describe("registry", () => {
-  test("the payment flags exist, every default is off, unknown keys are not flags", () => {
+  test("the payment flags exist, defaults are off but the few default-on ones, unknown keys are not flags", () => {
     expect(FLAG_KEYS).toContain("payments.stripe.live");
     expect(FLAG_KEYS).toContain("payments.komoju.live");
-    for (const k of FLAG_KEYS) {
-      expect(FLAGS[k].default).toBe(false);
-      expect(FLAGS[k].description.length).toBeGreaterThan(0);
-    }
-    expect(Object.values(defaultFlags()).every((v) => v === false)).toBe(true);
+    // Default-on is for a flag that keeps something already live switchable, or a
+    // feature the owner asked to ship on (today.goal, words.onboarding and the
+    // card-height pinch, 2026-11-10; /library and My books /books, 2026-11-10; the
+    // voiceprint in his account, tap card 2026-11-10 23:31 JST, audience owner + dev;
+    // the cracked "↓ back" slips, asked 2026-11-10 22:59 JST, audience owner + dev;
+    // a new version applying itself on a clean page, asked 2026-11-11 19:33 JST;
+    // mic recordings in his account, tap card 2026-11-14 ~03:35 JST, audience owner + dev;
+    // the login-streak credits, which grant and never charge, 2026-11-14;
+    // his devices reading a line together, asked 2026-11-14 20:2x JST, audience owner;
+    // mini apps at /m, asked 2026-11-15 05:2x JST, audience owner, publishing needs dev;
+    // the sign-up bonus, which grants and never charges, asked 2026-11-15 12:4x JST;
+    // every agent's lane state and its system lines, 全员入群 2026-11-15, audience owner).
+    const on = FLAG_KEYS.filter((k) => FLAGS[k].default);
+    expect(on).toEqual([
+      "app.auto-update",
+      "today.goal",
+      "words.onboarding",
+      "stt.voiceprint-cloud",
+      "voice.recordings",
+      "stt.polish",
+      "voice.auto-polish",
+      "voice.fold-others",
+      "voice.echo-dedupe",
+      // His Mac's Whisper re-reads each run before its polish, asked 2026-11-15 03:17 JST, audience owner.
+      "stt.whisper-recheck",
+      "stt.two-mic-merge",
+      "chat.lane-events",
+      "library.catalogue",
+      "books.mine",
+      "voice.sync-speak",
+      "voice.polish-readback",
+      "words.pinch-card-height",
+      "words.shatter",
+      "credits.login-streak",
+      "credits.signup-bonus",
+      "mini-apps",
+      // Li in his own thread, asked 2026-11-15 13:4x JST, audience owner.
+      "partner.owner-thread",
+      // The spend alert, asked 2026-11-15 15:0x JST, audience owner.
+      "partner.spend-alert",
+    ]);
+    for (const k of FLAG_KEYS) expect(FLAGS[k].description.length).toBeGreaterThan(0);
+    expect(FLAGS["payments.stripe.live"].default).toBe(false);
+    expect(
+      Object.entries(defaultFlags())
+        .filter(([, v]) => v)
+        .map(([k]) => k),
+    ).toEqual(on);
+    expect(Object.values(closedFlags()).every((v) => v === false)).toBe(true);
     expect(isFlagKey("payments.stripe.live")).toBe(true);
     for (const k of ["payments.paypal.live", "", "toString", "__proto__", 1, null, undefined])
       expect(isFlagKey(k)).toBe(false);
@@ -62,13 +115,13 @@ describe("store", () => {
     d1 = createTestD1(testSchema());
   });
 
-  test("a fresh database reads all off", async () => {
+  test("a fresh database reads every flag at its default (off, but the default-on ones)", async () => {
     expect(await loadFlags(d1)).toEqual(defaultFlags());
     expect(await listFlags(d1)).toEqual(
       FLAG_KEYS.map((key) => ({
         key,
         description: FLAGS[key].description,
-        enabled: false,
+        enabled: FLAGS[key].default as boolean,
         updatedAt: null,
         updatedBy: null,
       })),
@@ -114,6 +167,49 @@ describe("store", () => {
     expect(await loadFlags(d1)).toEqual(defaultFlags());
   });
 
+  test("a stored row overrides a default-on flag, both ways", async () => {
+    expect((await loadFlags(d1))["stt.polish"]).toBe(true);
+    await setFlag(d1, "stt.polish", false, BY, NOW);
+    expect((await loadFlags(d1))["stt.polish"]).toBe(false);
+    expect((await listFlags(d1)).find((f) => f.key === "stt.polish")?.enabled).toBe(false);
+    await setFlag(d1, "stt.polish", true, BY, NOW);
+    expect((await loadFlags(d1))["stt.polish"]).toBe(true);
+  });
+
+  test("migration 0067 carries stt.polish-off over inverted, and leaves a stt.polish row alone", async () => {
+    const sql = readFileSync("db/migrations/0067_stt_polish_flag.sql", "utf8");
+    const put = (key: string, on: number) =>
+      d1
+        .raw()
+        .prepare(
+          "INSERT INTO feature_flags (key, enabled, updated_at, updated_by) VALUES (?, ?, ?, ?)",
+        )
+        .run(key, on, NOW.toISOString(), BY);
+    put("stt.polish-off", 1);
+    d1.raw().exec(sql);
+    expect((await loadFlags(d1))["stt.polish"]).toBe(false);
+    expect((await flagLog(d1))[0]).toMatchObject({ key: "stt.polish", enabled: false });
+    // Run again (or polish-off off later): an existing stt.polish row wins.
+    d1.raw().prepare("UPDATE feature_flags SET enabled = 0 WHERE key = 'stt.polish-off'").run();
+    d1.raw().exec(sql);
+    expect((await loadFlags(d1))["stt.polish"]).toBe(false);
+    // polish-off stored off: polish stays on.
+    const fresh = createTestD1(testSchema());
+    fresh
+      .raw()
+      .prepare(
+        "INSERT INTO feature_flags (key, enabled, updated_at, updated_by) VALUES ('stt.polish-off', 0, ?, ?)",
+      )
+      .run(NOW.toISOString(), BY);
+    fresh.raw().exec(sql);
+    expect((await loadFlags(fresh))["stt.polish"]).toBe(true);
+    // Nothing stored: no row written, the default (on) stands.
+    const none = createTestD1(testSchema());
+    none.raw().exec(sql);
+    expect(await flagLog(none)).toEqual([]);
+    expect((await loadFlags(none))["stt.polish"]).toBe(true);
+  });
+
   test("a stored row for a key the registry no longer knows is ignored; only 1 is on", async () => {
     d1.raw()
       .prepare(
@@ -131,6 +227,55 @@ describe("store", () => {
     expect((await listFlags(d1)).map((f) => f.key)).toEqual(FLAG_KEYS);
   });
 
+  describe("a renamed flag keeps its stored state", () => {
+    const put = (key: string, enabled: 0 | 1) =>
+      d1
+        .raw()
+        .prepare(
+          "INSERT INTO feature_flags (key, enabled, updated_at, updated_by) VALUES (?, ?, ?, ?)",
+        )
+        .run(key, enabled, NOW.toISOString(), BY);
+    const OLD = "live.custom-frontend";
+
+    test("an old key is never a registry key, and points at one", () => {
+      expect(FLAG_OLD_KEYS["my-box"]).toBe(OLD);
+      for (const [key, old] of Object.entries(FLAG_OLD_KEYS)) {
+        expect(isFlagKey(key)).toBe(true);
+        expect(isFlagKey(old)).toBe(false);
+      }
+    });
+
+    test("no row under the new key: the old key's value, on or off", async () => {
+      put(OLD, 1);
+      expect((await loadFlags(d1))["my-box"]).toBe(true);
+      const on = (await listFlags(d1)).find((f) => f.key === "my-box");
+      expect(on).toMatchObject({ enabled: true, updatedAt: NOW.toISOString(), updatedBy: BY });
+
+      d1.raw().prepare("UPDATE feature_flags SET enabled = 0 WHERE key = ?").run(OLD);
+      expect((await loadFlags(d1))["my-box"]).toBe(false);
+    });
+
+    test("no row under either key is off", async () => {
+      expect((await loadFlags(d1))["my-box"]).toBe(false);
+    });
+
+    test("a row under the new key wins, even off over an old on", async () => {
+      put(OLD, 1);
+      put("my-box", 0);
+      expect((await loadFlags(d1))["my-box"]).toBe(false);
+      expect((await listFlags(d1)).find((f) => f.key === "my-box")?.enabled).toBe(false);
+    });
+
+    test("setFlag writes the new key, leaves the old row, and refuses the old key", async () => {
+      put(OLD, 1);
+      await setFlag(d1, "my-box", false, BY, NOW);
+      expect((await loadFlags(d1))["my-box"]).toBe(false);
+      const old = d1.raw().prepare("SELECT enabled FROM feature_flags WHERE key = ?").get(OLD);
+      expect(old).toEqual({ enabled: 1 });
+      await expect(setFlag(d1, OLD, true, BY, NOW)).rejects.toBeInstanceOf(FlagError);
+    });
+  });
+
   test("the table refuses a value other than 0 or 1", () => {
     expect(() =>
       d1
@@ -144,6 +289,33 @@ describe("store", () => {
 });
 
 describe("readFlags: cache window and fail-closed", () => {
+  test("the cache is the isolate's, not this module copy's: route handlers and pages share it", async () => {
+    // The build gives route handlers and page rendering each a copy of
+    // lib/flags-store; a copy finds the one cache on globalThis.
+    const shared = () =>
+      (globalThis as { __lkFlagCache?: { cache: unknown; generation: number } }).__lkFlagCache;
+    const d1 = createTestD1(testSchema());
+    let reads = 0;
+    const db = () => {
+      reads++;
+      return d1;
+    };
+    const now = () => 1_000_000;
+    await readFlags(db, now);
+    expect(shared()?.cache).toEqual({ at: 1_000_000, values: expect.any(Object) });
+    d1.raw()
+      .prepare(
+        "INSERT INTO feature_flags (key, enabled, updated_at, updated_by) VALUES (?, 1, ?, ?)",
+      )
+      .run("payments.stripe.live", NOW.toISOString(), BY);
+    // What another copy does to the shared state (a write on /dev/flags clears it)…
+    shared()!.cache = null;
+    shared()!.generation++;
+    // …this copy sees at once.
+    expect((await readFlags(db, now))["payments.stripe.live"]).toBe(true);
+    expect(reads).toBe(2);
+  });
+
   test("cached for FLAG_CACHE_MS (at most 30 s), then re-read: a change lands without a deploy", async () => {
     expect(FLAG_CACHE_MS).toBeLessThanOrEqual(30_000);
     const d1 = createTestD1(testSchema());
@@ -243,7 +415,7 @@ describe("readFlags: cache window and fail-closed", () => {
           () => broken,
           () => 1,
         ),
-      ).toEqual(defaultFlags());
+      ).toEqual(closedFlags());
       // A getter that throws (no request context) is off too.
       expect(
         await readFlags(
@@ -252,7 +424,7 @@ describe("readFlags: cache window and fail-closed", () => {
           },
           () => 1,
         ),
-      ).toEqual(defaultFlags());
+      ).toEqual(closedFlags());
     } finally {
       console.error = realError;
     }
@@ -358,7 +530,10 @@ describe("readFlags: cache window and fail-closed", () => {
 
   test("off the D1 backend every flag is off, without touching a database", async () => {
     process.env.DB_BACKEND = "mongodb";
-    expect(await readFlags()).toEqual(defaultFlags());
+    // No D1 (the getter's answer off the D1 backend): all off, a default-on flag too.
+    // Given explicitly: unit/support/testMocks.ts may stand in for lib/d1 in a shared run.
+    expect(await readFlags(() => null)).toEqual(closedFlags());
+    clearFlagCache();
     expect(await flagOn("payments.stripe.live")).toBe(false);
   });
 });

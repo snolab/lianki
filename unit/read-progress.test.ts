@@ -9,6 +9,7 @@ import {
   sentenceCount,
   sentenceRanges,
   sentenceState,
+  showsReading,
   type ReadEvent,
   type ReadProgress,
 } from "@lianki/debug-chat/read-progress";
@@ -16,6 +17,21 @@ import {
 const run = (p: ReadProgress, ...evs: ReadEvent[]) => evs.reduce(readStep, p);
 
 describe("readStep: following the voice queue", () => {
+  it("drop: one line's sentences leave the mirror, and the session's smaller count then matches", () => {
+    let p = run(
+      initialRead(),
+      { type: "queued", n: 3 },
+      { type: "enqueue", id: "ask", n: 2 },
+      { type: "enqueue", id: "b", n: 1 },
+      { type: "start" },
+    );
+    p = run(p, { type: "drop", id: "ask" }, { type: "queued", n: 1 }, { type: "start" });
+    expect(p.queue).toEqual([{ id: "b", idx: 0 }]);
+    expect(sentenceState(p, "b", 0)).toBe("speaking");
+    expect(p.done).toEqual({});
+    expect(readStep(p, { type: "drop", id: "none" })).toBe(p);
+  });
+
   it("a reply read through: each sentence speaking, then spoken", () => {
     let p = run(initialRead(), { type: "queued", n: 3 }, { type: "enqueue", id: "a", n: 3 });
     expect(p.unmatched).toBe(0);
@@ -138,5 +154,19 @@ describe("resuming after a reload", () => {
         now,
       ).map((r) => r.id),
     ).toEqual(["fresh"]);
+  });
+});
+
+describe("showsReading: which lines are drawn in their sentences", () => {
+  const back = (ids: string[]) => (id: string) => (ids.includes(id) ? "Read back." : undefined);
+  it("an agent line, always", () => {
+    expect(showsReading({ id: "a", from: "agent" }, back([]))).toBe(true);
+  });
+  it("his own line only when it was read back in his clone (polish-readback.ts)", () => {
+    expect(showsReading({ id: "o", from: "owner" }, back(["o"]))).toBe(true);
+    expect(showsReading({ id: "o", from: "owner" }, back([]))).toBe(false);
+  });
+  it("anyone else's line, never", () => {
+    expect(showsReading({ id: "f", from: "friend" }, back(["f"]))).toBe(false);
   });
 });

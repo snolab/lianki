@@ -2,6 +2,7 @@ import { intlayerMiddleware } from "next-intlayer/middleware";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { isSupportedLocale } from "@/lib/constants";
+import { BOX_PATH_HEADER } from "@/lib/box-oauth/return-path";
 import {
   DEFAULT_LOCALE,
   LOCALE_HEADER,
@@ -9,27 +10,44 @@ import {
   PARTNER_FRAME_HEADER,
   isAppRoute,
   isPartnerFramePath,
-  localeFromAcceptLanguage,
   localeRoot,
 } from "@/lib/app-locale";
+import { movedPath } from "@/lib/moved-routes";
+import { LOCALE_SRC_COOKIE, LOCALE_SRC_HEADER, requestLocale } from "@/lib/account-locale";
+import { isMiniHost, miniHostPath } from "@/lib/mini-apps/origin";
 
 const YEAR_S = 365 * 24 * 60 * 60;
 /** intlayer's locale header, which the root layout reads (app/layout.tsx, getRootLocale). */
 const INTLAYER_LOCALE_HEADER = "x-intlayer-locale";
 
-function appRouteLocale(request: NextRequest): string {
-  const requested = request.nextUrl.searchParams.get(LOCALE_PARAM);
-  if (requested && isSupportedLocale(requested)) return requested;
+/**
+ * ?lang= → `lang` cookie → Accept-Language. A signed-in account's language is
+ * put first later, on the server (lib/account-locale.ts): no session here.
+ */
+function appRouteLocale(request: NextRequest) {
+  return requestLocale(
+    request.nextUrl.searchParams.get(LOCALE_PARAM),
+    request.cookies.get(LOCALE_PARAM)?.value,
+    request.headers.get("accept-language"),
+  );
+}
 
-  const cookie = request.cookies.get(LOCALE_PARAM)?.value;
-  if (cookie && isSupportedLocale(cookie)) return cookie;
-
-  return localeFromAcceptLanguage(request.headers.get("accept-language"));
+/** `/agent-guide.md` or `/agent-guide.<lang>.md` → the guide's language (base tag, lower case), or null. */
+export function agentGuideFile(pathname: string): { lang: string | null } | null {
+  const m = /^\/agent-guide(?:\.([A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})?))?\.md$/.exec(pathname);
+  if (!m) return null;
+  return { lang: m[1] ? m[1].split("-")[0]!.toLowerCase() : null };
 }
 
 export function middleware(request: NextRequest) {
   const { pathname, searchParams } = request.nextUrl;
   const host = request.headers.get("host");
+
+  // The mini apps' own host (docs/mini-apps.md, "Isolation"): only an app's
+  // file and the public /m/ files there, never a Lianki page.
+  if (isMiniHost(host) && !miniHostPath(pathname)) {
+    return new NextResponse("Not found", { status: 404 });
+  }
 
   // Redirect www.lianki.com → lianki.com (canonical domain)
   if (host === "www.lianki.com") {
@@ -38,14 +56,39 @@ export function middleware(request: NextRequest) {
     return NextResponse.redirect(canonicalUrl, 308);
   }
 
+  // The AI-assistant guide as a public file (docs/api-for-agents.md):
+  // /agent-guide.md (Accept-Language) and /agent-guide.<lang>.md, e.g.
+  // agent-guide.zh-CN.md → ?lang=zh. The query (?scopes=…) is kept.
+  const guide = agentGuideFile(pathname);
+  if (guide) {
+    const to = new URL("/api/agent-guide", request.url);
+    for (const [k, v] of searchParams) to.searchParams.set(k, v);
+    if (guide.lang) to.searchParams.set("lang", guide.lang);
+    return NextResponse.rewrite(to);
+  }
+
   // Redirect legacy /cn/* → /zh/*
   if (pathname === "/cn" || pathname.startsWith("/cn/")) {
     return NextResponse.redirect(new URL(pathname.replace(/^\/cn/, "/zh"), request.url));
   }
 
-  // Legacy prefixed app routes: /ja/list → /list?lang=ja
   const [, maybeLocale, ...rest] = pathname.split("/");
   const restPath = `/${rest.join("/")}`;
+
+  // Moved pages (lib/moved-routes.ts): one permanent hop to the new address,
+  // subpath and query kept — also from a legacy locale prefix (/ja/polyglot).
+  const prefixed = isSupportedLocale(maybeLocale) && rest.length > 0;
+  const moved = movedPath(prefixed ? restPath : pathname);
+  if (moved) {
+    const target = new URL(moved, request.url);
+    target.search = searchParams.toString();
+    if (prefixed && maybeLocale !== DEFAULT_LOCALE && !target.searchParams.has(LOCALE_PARAM)) {
+      target.searchParams.set(LOCALE_PARAM, maybeLocale);
+    }
+    return NextResponse.redirect(target, 308);
+  }
+
+  // Legacy prefixed app routes: /ja/list → /list?lang=ja
   if (isSupportedLocale(maybeLocale) && rest.length > 0 && isAppRoute(restPath)) {
     const target = new URL(restPath, request.url);
     target.search = searchParams.toString();
@@ -60,18 +103,27 @@ export function middleware(request: NextRequest) {
   // App routes carry the locale in ?lang=. Resolve it here and pass it down as a
   // request header, because layouts cannot read searchParams.
   if (isAppRoute(pathname)) {
-    const locale = appRouteLocale(request);
+    const { locale, source } = appRouteLocale(request);
     const headers = new Headers(request.headers);
     headers.set(LOCALE_HEADER, locale);
+    // Decided here; a request can never claim a source itself.
+    headers.set(LOCALE_SRC_HEADER, source);
     // Decided here from the path alone; a request can never set or clear it itself.
     headers.delete(PARTNER_FRAME_HEADER);
     if (isPartnerFramePath(pathname)) headers.set(PARTNER_FRAME_HEADER, "1");
+    // The page to come back to after a box's /sign-in (lib/box-oauth/return-path.ts).
+    headers.delete(BOX_PATH_HEADER);
+    if (process.env.LIANKI_BOX_CLIENT_ID)
+      headers.set(BOX_PATH_HEADER, `${pathname}${request.nextUrl.search}`);
 
     const response = NextResponse.next({ request: { headers } });
     // An explicit ?lang= (a language switch, or a shared link) sticks, so the
     // app's own links can stay bare.
-    if (searchParams.get(LOCALE_PARAM) === locale) {
+    // It is a pick by hand for this browser session: the account's language
+    // never overrides it (lib/account-locale.ts, the `pick` marker).
+    if (source === "param") {
       response.cookies.set(LOCALE_PARAM, locale, { path: "/", sameSite: "lax", maxAge: YEAR_S });
+      response.cookies.set(LOCALE_SRC_COOKIE, "pick", { path: "/", sameSite: "lax" });
     }
     return response;
   }

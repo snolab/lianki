@@ -52,10 +52,15 @@ QA may run at any hour, but the Mac must not make a sound:
   and every engine gets an init script that mutes media elements, zeroes Web
   Audio and stubs `speechSynthesis`.
   `unit/qa-silent.test.ts` fails on a launcher that skips it.
-- `bun run qa:all` runs under `scripts/qa/with-muted-mac.sh`. It mutes the
-  Mac's output for the run, restores the previous state afterwards, is
-  ref-counted across concurrent runs, and survives `kill -9`. Wrap any other
-  browser script the same way: `bash scripts/qa/with-muted-mac.sh <cmd>`.
+- That layer is all there is: QA never touches the Mac's mute or volume (owner,
+  2026-11-06). `bun run qa:all` starts with `scripts/qa/qa-audio-free.mjs`, which
+  proves the layer in each engine without being able to make a sound itself:
+  frames of every kind, popups, `new Audio()`, `<audio autoplay>`, Web Audio,
+  worklets, `speechSynthesis`, workers. `unit/qa-silent.test.ts` fails on a
+  mute or volume call, or a speech or playback command, anywhere in `scripts/`,
+  `tests/`, `unit/` or the hooks.
+- Launches are always headless, and Chromium always gets a fake capture device,
+  so no run can reach the real microphone.
 
 ### QA the **deployed D1/Workers path** — `bun run qa:all`
 
@@ -96,8 +101,8 @@ front under Bun. When wrangler is bumped, regenerate it with
 ### Long-session soaks (leaks, slowdowns)
 
 ```bash
-QA_BASE=http://localhost:<port> node scripts/qa/words-soak.mjs   # /words, 16 min (SOAK_MIN)
-node scripts/dev/debug-chat-soak.mjs                              # the chat widget on /harness, 10 min
+QA_BASE=http://localhost:<port> bun scripts/qa/words-soak.mjs   # /words, 16 min (SOAK_MIN)
+bun scripts/dev/debug-chat-soak.mjs                              # the chat widget on /harness, 10 min
 ```
 
 Both run an iPhone-sized, muted Chromium (`--mute-audio`; word clips are a
@@ -125,11 +130,41 @@ scroll step).
 
 ## Prerequisites
 
-- Node.js 20+ or Bun
+- Bun (runs everything locally — see "Bun and Node" below)
+- Node.js only where that section lists it (≥ 22.12 for the CI deploy; the npm CLI supports ≥ 18)
 - MongoDB instance (local or cloud)
 - (Optional) Resend API key for magic-link email
 - (Optional) GitHub/Google OAuth credentials
 - (Optional) OpenAI API key for blog auto-translation
+
+## Bun and Node
+
+Bun runs the toolchain (owner, 2026-11-03: no Node-based tooling; native TS
+tools). Typecheck is tsgo (`@typescript/native-preview`), lint and format are
+oxlint and oxfmt, unit tests are `bun test`. Our own scripts run on Bun:
+`dev:db`, every `qa:*` script and the suites `qa:all` spawns, `test:e2e`,
+`scripts/dev/*-qa.mjs` and the soaks (`#!/usr/bin/env bun`), the userscript
+and extension builds, `prepare` (husky), Storybook and the userscript Vite dev
+server (`bunx --bun …`), `scripts/ci/slack-alert.sh`. Write new scripts as
+`bun <file>`, never `node <file>`, and call tools with `bunx`, not `npx`.
+
+`bunx <tool>` honours a tool's `#!/usr/bin/env node` shebang. On the owner's
+Mac `node` is a symlink to Bun, so locally those tools run on Bun too (hence
+`patches/miniflare@*.patch`); where a real Node is on the PATH (CI) they run
+on Node. Kept on Node, one reason each:
+
+| Kept on Node                                                                    | Why                                                                                                                                         |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `deploy-worker.yml` `setup-node` 22 (OpenNext build, `wrangler deploy`)         | The production deploy stays on wrangler's and OpenNext's supported runtime (Node ≥ 22); Bun needs our miniflare patch.                      |
+| `nightly-qa.yml` (the Playwright image's Node 24)                               | The image ships it, so there wrangler, OpenNext and the `playwright test` suites run on Node; the `qa-*.mjs` suites run on Bun. |
+| `next dev` / `next build` / `opennextjs-cloudflare` (node shebangs)             | Next and OpenNext support Node only; locally they run on Bun through the `node → bun` symlink.                                              |
+| `playwright test` (`test`, `test:sync`, `test:ext`, qa:all's spec suites)       | The test runner does not support Bun officially; library-only suites (`qa-*.mjs`, `test:e2e`) run on Bun.                                   |
+| `packages/lianki-cli` (`#!/usr/bin/env node`, `engines.node >=18`), `publish-cli.yml` | The published `lianki` CLI: `npx lianki` users may have only Node, so it stays Node ≥ 18 compatible and is smoke-tested and published with npm. |
+| `migrate-mongo-to-d1.yml` (`tsx`)                                               | Bun's TLS mishandled SNI to MongoDB Atlas. The one-off Mongo → D1 migration (done 2026-10-06), kept for a rollback re-run.                  |
+| `docker-compose.yml` (`node` image)                                             | Legacy and unused; its note says the Bun image broke Next's Edge VM.                                                                        |
+| `typescript` (tsc) devDependency                                                | Not called by us (tsgo typechecks), but Next requires it when `tsconfig.json` exists, and intlayer (`zod-to-ts`) and others peer-depend on it. |
+| root `engines.node >=22.12`, `.nvmrc`                                           | For the Node pieces above (wrangler; `node:sqlite` null rows).                                                                              |
+| `.husky/pre-commit` `bunx lint-staged`                                          | lint-staged and secretlint have node shebangs; `bunx --bun lint-staged` works (checked 2026-11-04) — switch it when the hook is next edited. |
 
 ## Getting Started
 
@@ -210,24 +245,33 @@ bun build
 
 The project uses Husky, split by speed:
 
-**`pre-commit`** (fast, every commit):
+**`pre-commit`** (seconds, staged files only — `.lintstagedrc.mjs`,
+`scripts/pre-commit.ts`):
 
-- secretlint on staged files (lint-staged)
-- `bun run lint`: oxlint + `oxfmt --check` over the whole repo, check-only
-  (~0.1 s; fails the commit instead of rewriting it — `bun fix` repairs)
-- TypeScript type checking
-- Unit tests with coverage (`bun run test:unit -- --coverage`)
-- Auto-syncs `lianki.meta.js` + validates the userscript `@version` bump
+- secretlint on every staged file
+- oxlint `--fix` + oxfmt on staged JS/TS outside `packages/` (lint-staged
+  re-stages the fixes; an error oxlint cannot fix fails the commit)
+- Only when their inputs are staged (`scripts/pre-commit-plan.ts`): builds the
+  userscript from `src/lianki.user.ts`, validates the `@version` bump and syncs
+  `lianki.meta.js` + `lib/userscript-version.ts`; regenerates
+  `lib/state-tree.generated.ts` from `docs/state-tree.md` and
+  `lib/blog.corpus.json` from `blog/`
 
-**`pre-push`** (full integration, before sharing):
+**`pre-push`** (before sharing, cheapest first):
 
-- `bun run lint` and typecheck first (seconds), then `bun run qa:all` — builds
-  the OpenNext Worker and runs the API/UI/sync/userscript suites against
-  `wrangler dev` on local D1 (see the qa:all section above). CI runs qa:all only
-  nightly, so this hook is the per-change gate.
+- `bun run lint` (whole repo, check-only), typecheck, then only the unit tests
+  that reach the change (`bun scripts/gate/affected.ts unit`)
+- then only the qa:all suites the change reaches (`bun scripts/gate/affected.ts
+  qa`, which runs `qa-all.mjs --suites=…`, or nothing). A change to the
+  toolchain, test setup or shared core runs the full unit suite with coverage
+  and the full qa:all; `LIANKI_GATE_FULL=1` forces it. CI runs everything
+  ([docs/shipping.md](docs/shipping.md), "Only what changed").
+- only qa:all's time-sensitive suites wait, for load-based admission to a
+  machine-wide gate; everything else starts at once
+  ([docs/shipping.md](docs/shipping.md), "Admission by load")
 
 Never use `--no-verify` (AGENTS.md hard rule) — it skips the userscript meta
-sync and secret scan.
+sync and secret scan on commit, and every local gate on push.
 
 ## Project Structure
 
@@ -297,7 +341,7 @@ The project is configured for Vercel deployment:
    - `GITHUB_INTL_TOKEN`
 4. Deploy
 
-**Production**: https://lianki.com (deploys from `main` branch)
+**Production**: https://lianki.com (deploys from the `prod` branch; `main` is released to it daily, docs/shipping.md "Daily release")
 
 ### Docker
 

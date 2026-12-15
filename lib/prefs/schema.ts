@@ -7,6 +7,23 @@
  * Nothing free-form: no device URL, tailnet host, file path or typed text can
  * pass any schema here (unit/prefs-schema.test.ts probes every key).
  *
+ * One exception, by the owner (2026-11-05 14:25 JST): `byok.backend`, the
+ * user's own AI backend (docs/byok.md) — provider, base URL and model, only
+ * when they tick 「同步到我的账号」. Only that exact shape passes, its URL
+ * under lib/byok/config.ts's rules; the server stores it and never fetches
+ * it. The API key has no key here: it never leaves the device.
+ *
+ * A second, by the owner (2026-11-06): `titles.rules`, the patterns that clean
+ * notification prefixes out of page titles (docs/title-clean.md). A pattern is
+ * short text in a restricted syntax and a host names a public site, because
+ * per-site patterns are the point; device and tailnet hosts do not pass.
+ *
+ * A third, by the owner (2026-11-09): `links.allowedHosts`, the sites the
+ * person said not to be asked about again before leaving for them
+ * (@lianki/core/externalLink). Bare public hosts only; device and tailnet
+ * hosts, IP addresses, schemes and paths do not pass. The same hosts appear
+ * in `asks.dontAsk` ids (`link-site:<host>`, lib/dont-ask.ts), under the same rule.
+ *
  * A field whose shape changes gets a new key (`swipe-feel.tweaks2`); the old
  * row is then simply no longer read.
  */
@@ -15,6 +32,21 @@ import { allImmersionSites, IMMERSION_LANGUAGES } from "@/lib/immersion-sites";
 import { FEEL_RANGES } from "@/lib/words/swipe-feel";
 import { BLOG_LOCALES } from "@/lib/constants";
 import { TEXT_MAX, TEXT_MIN } from "@/lib/text-size-boot";
+import { CARD_HEIGHT_RANGE } from "@/lib/words/row-pinch";
+import { cleanBackend } from "@/lib/byok/config";
+import {
+  isTitleHost,
+  isTitlePattern,
+  TITLE_HOST_MAX,
+  TITLE_PATTERN_MAX,
+  TITLE_RULES_ADD_MAX,
+  TITLE_RULES_OFF_MAX,
+} from "@lianki/core/titleClean";
+import { isAllowedHost, ALLOWED_HOSTS_MAX } from "@lianki/core/externalLink";
+import { checkDontAsk } from "@/lib/dont-ask";
+import { BADGE_MODES } from "@/lib/app-badge";
+import { LANG_TAG_MAX, LANG_TAG_RE, PREFERRED_LANGS_MAX } from "@/lib/lang-order";
+import { STORED_LEVEL_IDS } from "@/lib/lang-levels";
 
 // ── Limits ────────────────────────────────────────────────────────────────
 
@@ -55,6 +87,60 @@ const textScale = z
   .max(TEXT_MAX)
   .refine((v) => Math.abs(v * 20 - Math.round(v * 20)) < 1e-6);
 
+/** Nothing that names a place: a scheme, a host, a path. */
+const placeLike = (s: string) => /:\/\/|\.ts\.net|localhost|127\.0\.0\.1|\/|\.\w{2,}$/i.test(s);
+/**
+ * The reader's sense picks (lib/read/sense-pick.ts): "word@sentence-hash" →
+ * "lang\tterm", a word and a dictionary term — at most PICKS_MAX of them.
+ */
+const sensePicks = z
+  .record(
+    z
+      .string()
+      .max(80)
+      .regex(/^[^\t\n]+@[0-9a-f]{8}$/),
+    z
+      .string()
+      .max(60)
+      .regex(/^[a-z]{2,3}\t[^\t\n]+$/),
+  )
+  .refine((m) => Object.keys(m).length <= 24)
+  .refine((m) => !Object.entries(m).some(([k, v]) => placeLike(k) || placeLike(v)));
+/** Materials he said no to tidying (lib/read/polish-offer.ts): ids, under the 2 KB cap. */
+const polishSkips = z.array(z.string().regex(/^[A-Za-z0-9_-]{1,40}$/)).max(40);
+/** A BYOK backend exactly as lib/byok/config.ts cleans it (no key field can pass). */
+const byokBackend = z
+  .object({
+    provider: z.string().max(40),
+    baseUrl: z.string().max(300),
+    model: z.string().max(120),
+  })
+  .strict()
+  .refine((b) => {
+    const c = cleanBackend(b);
+    return !!c && c.baseUrl === b.baseUrl && c.provider === b.provider && c.model === b.model;
+  });
+
+/** The difference from the default title rules (@lianki/core/titleClean). */
+const titleRules = z
+  .object({
+    off: z.array(z.string().regex(/^[0-9a-f]{8}$/)).max(TITLE_RULES_OFF_MAX),
+    add: z
+      .array(
+        z
+          .object({
+            host: z.string().max(TITLE_HOST_MAX).refine(isTitleHost),
+            pattern: z.string().max(TITLE_PATTERN_MAX).refine(isTitlePattern),
+          })
+          .strict(),
+      )
+      .max(TITLE_RULES_ADD_MAX),
+  })
+  .strict();
+
+/** A stored BCP 47 tag (lib/lang-order.ts). */
+const langTag = z.string().max(LANG_TAG_MAX).regex(LANG_TAG_RE);
+
 export const PREF_SCHEMAS = {
   // /words study settings
   "words.showAll": z.boolean(),
@@ -64,6 +150,10 @@ export const PREF_SCHEMAS = {
   "words.gradeTones": z.boolean(),
   "words.voiceMode": z.boolean(),
   "words.swipeMirror": z.boolean(),
+  // the rows' height, a factor of the default (lib/words/row-pinch.ts, pinched on the list)
+  "words.cardHeight": z.number().min(CARD_HEIGHT_RANGE[0]).max(CARD_HEIGHT_RANGE[1]),
+  // the first-visit walkthrough was finished or skipped (lib/words/onboarding.ts)
+  "words.onboarded": z.boolean(),
   // the swipe (Experimental)
   "swipe.variant": z.enum(["js", "native"]),
   "swipe-feel.preset": z.enum(["light", "heavy"]),
@@ -74,16 +164,55 @@ export const PREF_SCHEMAS = {
   "text-size.ui": textScale,
   "text-size.chat": textScale,
   "text-size.cards": textScale,
+  "text-size.read": textScale,
   "ui.locale": z.enum(BLOG_LOCALES as unknown as [string, ...string[]]),
   "nav-pins.pinned": z.array(appPath).max(12),
   "home.lang": z.enum(IMMERSION_CODES),
   "home.pins": z.array(catalogUrl).max(100),
   "lab.immersionLangs": z.array(z.enum(IMMERSION_CODES)).max(IMMERSION_CODES.length),
   "lab.immersionTranspose": z.boolean(),
+  // preferred languages, in order (lib/lang-order.ts): material in many languages lists these first; [] = automatic.
+  // An item is a plain tag (level unset, the original shape) or { lang, level } (lib/lang-levels.ts).
+  "lang.preferred": z
+    .array(
+      z.union([langTag, z.object({ lang: langTag, level: z.enum(STORED_LEVEL_IDS) }).strict()]),
+    )
+    .max(PREFERRED_LANGS_MAX),
+  // /read: which language's entry a word means where it stands
+  "read.sensePicks": sensePicks,
+  // /read: the offer to tidy a raw transcript, off for good or for some texts
+  "read.polishOffer": z.boolean(),
+  "app.autoUpdate": z.boolean(),
+  "read.translatorNotes": z.boolean(),
+  "read.polishSkips": polishSkips,
+  // /vibe: a language's share of a conversation, in percent, before lines go into it
+  "vibe.translateMinPct": z.number().int().min(1).max(99),
+  // page titles: cleaning notification prefixes
+  "titles.rules": titleRules,
+  // links that leave Lianki: the disclaimer before another site, and its bypasses
+  "links.confirm": z.boolean(),
+  "links.allowedHosts": z.array(z.string().refine(isAllowedHost)).max(ALLOWED_HOSTS_MAX),
+  // every "don't ask again" and when it asks again (lib/dont-ask.ts): known ids
+  // (a link-site id carries a public host, as above) → [times chosen, day chosen, day due]
+  "asks.dontAsk": z
+    .record(z.string(), z.tuple([z.number().int(), z.number().int(), z.number().int()]))
+    .refine((m) => {
+      const ok = checkDontAsk(m);
+      return Object.keys(m).every((k) => ok[k] !== undefined);
+    }),
+  // the app-icon badge (lib/app-badge.ts, docs/app-badge.md): what its number counts
+  "notify.badge": z.enum(BADGE_MODES),
+  // mails the account turned off (lib/mail-templates/kinds.ts); false = do not send
+  "mail.loginNotice": z.boolean(),
   // the chat's voice (packages/debug-chat); echo cancel stays on the device
   "chat-voice.rate": z.union([z.literal(1), z.literal(1.25), z.literal(1.5), z.literal(2)]),
   "chat-voice.out": z.enum(["speech", "cloud"]),
   "chat-voice.speak": z.boolean(),
+  // The voice cues' two switches (packages/debug-chat cues.ts).
+  "chat-voice.cueSend": z.boolean(),
+  "chat-voice.cueSpeech": z.boolean(),
+  // the user's own AI backend (not the key), when they sync it; null: not synced
+  "byok.backend": z.union([z.null(), byokBackend]),
 } as const satisfies Record<string, z.ZodType>;
 
 export type PrefKey = keyof typeof PREF_SCHEMAS;

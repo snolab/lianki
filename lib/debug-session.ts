@@ -1,5 +1,8 @@
 import { isSessionTag, isUserId, sessionTag } from "@/lib/dev-eval";
-import { isOwner } from "@/lib/owner";
+import { readHolders } from "@/lib/account-permission";
+import { normalizeEmail } from "@/lib/permissions";
+import { FLAGS, isFlagKey } from "@/lib/flags";
+import { CONFIG, isConfigKey, parseStoredConfig } from "@/lib/config";
 
 /**
  * Is the owner's sign-in session with this tag still live? Asked by
@@ -29,16 +32,20 @@ export async function sessionLive(
   db: SessionDb | null | undefined,
   user: unknown,
   tag: unknown,
-  opts: { ownerEmails?: string; now?: () => number } = {},
+  opts: { now?: () => number } = {},
 ): Promise<boolean> {
   if (!db || !isUserId(user) || !isSessionTag(tag)) return false;
   const { results } = await db
     .prepare(SQL)
     .bind(user)
     .all<{ id: string; expiresAt: string | number; email: string | null }>();
+  // The `dev` grant (eval is dev tooling), straight from D1, no snapshot. Like
+  // the session read above, a D1 error throws: renewal stops and the hub
+  // treats it as unsure, not as gone.
+  const owners = await readHolders(db, "dev");
   const t = (opts.now ?? Date.now)();
   for (const s of results) {
-    if (!isOwner(s.email, opts.ownerEmails)) return false;
+    if (!owners.includes(normalizeEmail(s.email))) return false;
     if (new Date(s.expiresAt).getTime() > t && (await sessionTag(s.id)) === tag) return true;
   }
   return false;
@@ -60,4 +67,36 @@ export function rateLimiter(max: number, windowMs: number, now: () => number = D
     }
     return ++n <= max;
   };
+}
+
+/**
+ * One feature flag, straight from D1 (`feature_flags`; lib/flags-store.ts
+ * keeps the cached path for requests). Registry keys only; no DB, or a key
+ * not in lib/flags.ts, is false. A stored row is on only when exactly 1; no
+ * row is the registry default. Throws on a D1 error.
+ */
+export async function flagLive(db: SessionDb | null | undefined, key: unknown): Promise<boolean> {
+  if (!db || !isFlagKey(key)) return false;
+  const { results } = await db
+    .prepare("SELECT enabled FROM feature_flags WHERE key = ?")
+    .bind(key)
+    .all<{ enabled: number }>();
+  // A stored row decides; with none, the registry default (stt.polish is on by default).
+  const row = results[0];
+  return row ? row.enabled === 1 : (FLAGS[key].default as boolean);
+}
+
+/**
+ * A config value for a hub without D1 (lib/config.ts registry keys only;
+ * anything else is undefined): the stored row if it validates, else the
+ * default (docs/config-store.md, "fail to defaults"). A D1 error throws.
+ */
+export async function configLive(db: SessionDb | null | undefined, key: unknown): Promise<unknown> {
+  if (!isConfigKey(key)) return undefined;
+  if (!db) return CONFIG[key].default;
+  const { results } = await db
+    .prepare("SELECT value_json FROM config_values WHERE key = ?")
+    .bind(key)
+    .all<{ value_json: string }>();
+  return parseStoredConfig(key, results[0]?.value_json) ?? CONFIG[key].default;
 }

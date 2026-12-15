@@ -8,15 +8,26 @@
  *   change made on /dev/flags reaches every isolate within 30 s, no deploy.
  *   Concurrent misses share one query. No snapshot older than the window is
  *   ever returned — cached, joined or held (a held read past it is off).
+ * - **Defaults**: a key with no row reads as its registry default
+ *   (lib/flags.ts; off, but for a few that keep a live thing switchable).
  * - **Fail closed**: off the D1 backend, or when the read throws, every flag is
- *   OFF for that call. A failure is not cached, so the next call tries again.
+ *   OFF for that call, a default-on one too. A failure is not cached, so the next call tries again.
  * - **Write** with `setFlag()`: registry keys only; the row and its log entry
  *   in one batch (one transaction). The writing isolate drops its cache at
  *   once; the others follow within the window.
  */
 import { dbBackend, getD1 } from "@/lib/d1";
 import type { D1Like, D1StmtLike } from "@/lib/d1/types";
-import { defaultFlags, FLAGS, isFlagKey, type FlagKey } from "./flags";
+import { snapshotCache } from "@/lib/snapshot-cache";
+import {
+  closedFlags,
+  defaultFlags,
+  FLAG_KEYS,
+  FLAGS,
+  isFlagKey,
+  storedFlagRow,
+  type FlagKey,
+} from "./flags";
 
 export type D1WithBatch = D1Like & { batch(stmts: D1StmtLike[]): Promise<unknown> };
 
@@ -25,26 +36,22 @@ export const FLAG_CACHE_MS = 30_000;
 
 export type FlagSnapshot = Record<FlagKey, boolean>;
 
-let cache: { at: number; values: FlagSnapshot } | null = null;
-/** The shared read, and when it started (its snapshot is at least that old). */
-let inflight: { at: number; p: Promise<FlagSnapshot> } | null = null;
-/** Bumped by every clear, so a read that started before it never fills the cache. */
-let generation = 0;
+/**
+ * One cache per isolate, on globalThis (lib/snapshot-cache.ts): route handlers
+ * and page rendering get their own copy of this module, and module-level state
+ * was two caches up to 30 s apart (qa-yt-songs, 2026-11-09). Fails closed.
+ */
+const flagCache = snapshotCache<FlagSnapshot>({
+  slot: "__lkFlagCache",
+  ttlMs: FLAG_CACHE_MS,
+  fallback: closedFlags,
+  copy: (v) => ({ ...v }),
+  event: "flags",
+});
 
 /** Forget the cached snapshot (after a write here; and between unit tests). */
 export function clearFlagCache(): void {
-  cache = null;
-  inflight = null;
-  generation++;
-}
-
-async function fetchFlags(db: () => D1Like | null, at: number, gen: number): Promise<FlagSnapshot> {
-  const d1 = db();
-  if (!d1) return defaultFlags();
-  const values = await loadFlags(d1);
-  // Only a real read is cached, and only if no write cleared the cache meanwhile.
-  if (gen === generation) cache = { at, values };
-  return values;
+  flagCache.clear();
 }
 
 /** Read every flag straight from D1 (no cache). Throws on a D1 error. */
@@ -53,8 +60,13 @@ export async function loadFlags(d1: D1Like): Promise<FlagSnapshot> {
     .prepare("SELECT key, enabled FROM feature_flags")
     .all<{ key: string; enabled: number }>();
   const values = defaultFlags();
-  // Unknown keys are ignored; only exactly 1 is on.
-  for (const r of results) if (isFlagKey(r.key)) values[r.key] = r.enabled === 1;
+  const rows = new Map(results.map((r) => [r.key, r]));
+  // Unknown keys are ignored (a renamed flag's old key is read through its new
+  // one); only exactly 1 is on.
+  for (const key of FLAG_KEYS) {
+    const r = storedFlagRow(rows, key);
+    if (r) values[key] = r.enabled === 1;
+  }
   return values;
 }
 
@@ -70,35 +82,10 @@ export async function readFlags(
   db: () => D1Like | null = defaultDb,
   now: () => number = Date.now,
 ): Promise<FlagSnapshot> {
-  const t = now();
-  if (cache && t - cache.at >= 0 && t - cache.at < FLAG_CACHE_MS) return { ...cache.values };
-  // Concurrent misses share one query; it is forgotten once settled, so a
-  // failure is retried by the next call rather than remembered. A read that
-  // started a window ago or more is not joined: its answer may predate a flip
-  // by more than FLAG_CACHE_MS, so a fresh read starts instead.
-  const fresh = (at: number, end: number) => end - at >= 0 && end - at < FLAG_CACHE_MS;
-  let mine = inflight;
-  if (!mine || !fresh(mine.at, t)) {
-    const started = { at: t, p: fetchFlags(db, t, generation) };
-    mine = inflight = started;
-    started.p.then(
-      () => void (inflight === started && (inflight = null)),
-      () => void (inflight === started && (inflight = null)),
-    );
-  }
-  try {
-    const values = await mine.p;
-    // The same bound on the way out: a read held past the window is too old to
-    // act on, whoever started it. Fail closed.
-    if (!fresh(mine.at, now())) {
-      console.error(JSON.stringify({ event: "flags.read-stale", ms: now() - mine.at }));
-      return defaultFlags();
-    }
-    return { ...values };
-  } catch (e) {
-    console.error(JSON.stringify({ event: "flags.read-failed", error: String(e) }));
-    return defaultFlags();
-  }
+  return flagCache.read(async () => {
+    const d1 = db();
+    return d1 ? loadFlags(d1) : null;
+  }, now);
 }
 
 /** Whether one flag is on now (fail closed, cached like `readFlags`). */
@@ -128,11 +115,12 @@ export async function listFlags(d1: D1Like): Promise<FlagRow[]> {
     .all<{ key: string; enabled: number; updated_at: string; updated_by: string }>();
   const byKey = new Map(results.map((r) => [r.key, r]));
   return (Object.keys(FLAGS) as FlagKey[]).map((key) => {
-    const r = byKey.get(key);
+    const r = storedFlagRow(byKey, key);
     return {
       key,
       description: FLAGS[key].description,
-      enabled: r?.enabled === 1,
+      // No row: the registry default (a stored row always wins).
+      enabled: r ? r.enabled === 1 : (FLAGS[key].default as boolean),
       updatedAt: r?.updated_at ?? null,
       updatedBy: r?.updated_by ?? null,
     };

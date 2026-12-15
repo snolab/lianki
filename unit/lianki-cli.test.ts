@@ -2,7 +2,15 @@
 // Lianki, the browser login against a real loopback listener, the token file,
 // the JSON envelope and exit codes, and that no command ever prints the token.
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync } from "fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  mkdirSync,
+} from "fs";
 import { request } from "http";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -210,6 +218,33 @@ describe("help: progressive disclosure", () => {
     expect(u.code).toBe(1);
     expect(envelope(u.err)).toMatchObject({ v: 1, ok: false, error: { code: "usage" }, exit: 1 });
     expect((await h.run("--version")).out).toBe("0.2.0");
+  });
+});
+
+describe("agent identity", () => {
+  test("inspects and names the currently authenticated identity", async () => {
+    const h = harness({
+      env,
+      server: {
+        "GET /api/my/identity": () => json({ name: "", untitled: true, scopes: ["identity:self"] }),
+        "POST /api/my/identity": (c) => json({ ok: true, name: c.body.name }),
+      },
+    });
+    const info = await h.run("whoami", "--json");
+    expect(info.code).toBe(0);
+    expect(envelope(info.out).data.untitled).toBe(true);
+    const named = await h.run("set-name", "Study helper", "--json");
+    expect(named.code).toBe(0);
+    expect(envelope(named.out).data.name).toBe("Study helper");
+    expect(h.calls).toMatchObject([
+      { method: "GET", path: "/api/my/identity", auth: `Bearer ${TOKEN}` },
+      {
+        method: "POST",
+        path: "/api/my/identity",
+        auth: `Bearer ${TOKEN}`,
+        body: { name: "Study helper" },
+      },
+    ]);
   });
 });
 
@@ -643,6 +678,378 @@ describe("Keychain and browser, with the Mac faked", () => {
   });
 });
 
+describe("chat (your own thread, with a chat token)", () => {
+  const chatServer = (seen: Call[]) => ({
+    "POST /api/version/chat": (c: Call) => {
+      seen.push(c);
+      if (c.auth !== `Bearer ${TOKEN}`) return json({ ok: false, error: "unknown" }, 401);
+      if (c.body.op === "say") return json({ ok: true, id: "m1", lane: "codex" });
+      if (c.body.op === "ask") return json({ ok: true, id: "m2", askId: "a1", lane: "codex" });
+      if (c.body.op === "read")
+        return json({
+          ok: true,
+          thread: "owner",
+          lane: "codex",
+          messages: [{ id: "m1", from: "agent", label: "codex", text: "【codex】hi", at: 0 }],
+        });
+      return json({ ok: false, error: "bad request" }, 400);
+    },
+  });
+
+  /** A WebSocket that plays the hub: ready after the token, then asked and answered. */
+  function fakeWs(sent: unknown[], opts: { refuse?: string } = {}) {
+    return class {
+      onopen?: () => void;
+      onmessage?: (e: { data: string }) => void;
+      onclose?: (e: { code: number; reason: string }) => void;
+      onerror?: () => void;
+      constructor(public url: string) {
+        queueMicrotask(() => this.onopen?.());
+      }
+      send(s: string) {
+        const m = JSON.parse(s);
+        sent.push(m);
+        const reply = (x: unknown) =>
+          queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(x) }));
+        if (m.type === "auth") {
+          if (opts.refuse) return reply({ type: "error", error: opts.refuse });
+          reply({ type: "ready", lane: "codex", thread: "owner" });
+          reply({
+            type: "chat",
+            message: { id: "x", from: "owner", label: "", text: "live", at: 0 },
+          });
+        }
+        if (m.type === "ask") {
+          reply({ type: "asked", id: "m2", askId: "a9" });
+          reply({
+            type: "answered",
+            askId: "other",
+            labels: { q1: ["No"] },
+            answer: { choices: {} },
+          });
+          reply({
+            type: "answered",
+            askId: "a9",
+            labels: { q1: ["Yes"] },
+            answer: { choices: { q1: ["o1"] }, at: 5 },
+          });
+        }
+      }
+      close() {}
+    };
+  }
+
+  test("say posts to the chat endpoint with the token, never in the URL", async () => {
+    const seen: Call[] = [];
+    const h = harness({ env, server: chatServer(seen) });
+    const r = await h.run("chat", "say", "PR", "#12", "is", "green", "--json");
+    expect(r.code).toBe(0);
+    expect(envelope(r.out)).toMatchObject({
+      ok: true,
+      command: "chat say",
+      data: { id: "m1", lane: "codex" },
+    });
+    expect(seen[0]!.body).toEqual({ op: "say", text: "PR #12 is green" });
+    expect(seen[0]!.query).toBe("");
+    expect((await h.run("chat", "say", "fyi", "--quiet")).out).toBe("sent m1 as 【codex】");
+    expect(seen[1]!.body.quiet).toBe(true);
+  });
+
+  test("say --supersede / --interject send cut; both at once is a usage error, nothing sent", async () => {
+    const seen: Call[] = [];
+    const h = harness({ env, server: chatServer(seen), stdin: "moot\n" });
+    expect((await h.run("chat", "say", "--supersede", "-")).code).toBe(0);
+    expect(seen[0]!.body).toEqual({ op: "say", text: "moot", cut: "supersede" });
+    expect((await h.run("chat", "say", "urgent", "--interject")).code).toBe(0);
+    expect(seen[1]!.body).toEqual({ op: "say", text: "urgent", cut: "interject" });
+    expect((await h.run("chat", "say", "x", "--supersede", "--interject")).code).not.toBe(0);
+    expect(seen).toHaveLength(2);
+  });
+
+  test("say - reads the line from stdin (yargs alone drops a bare -)", async () => {
+    const seen: Call[] = [];
+    const h = harness({ env, server: chatServer(seen), stdin: "  -starts with a dash\n" });
+    expect((await h.run("chat", "say", "-")).code).toBe(0);
+    expect(seen[0]!.body).toEqual({ op: "say", text: "-starts with a dash" });
+    expect((await h.run("chat", "say", "--quiet", "-")).code).toBe(0);
+    expect((await h.run("chat", "send", "-")).code).toBe(0);
+    expect(seen.at(-1)!.body).toMatchObject({ op: "say", text: "-starts with a dash" });
+    expect(seen[1]!.body).toMatchObject({ text: "-starts with a dash", quiet: true });
+    const both = await h.run("chat", "say", "-", "extra");
+    expect(both.code).not.toBe(0);
+    expect(seen).toHaveLength(3);
+  });
+
+  test("read and ask without --wait", async () => {
+    const seen: Call[] = [];
+    const h = harness({ env, server: chatServer(seen) });
+    const r = await h.run("chat", "read", "--limit", "5", "--json");
+    expect(envelope(r.out).data.messages[0].text).toBe("【codex】hi");
+    expect(seen[0]!.body).toEqual({ op: "read", limit: 5 });
+    const a = await h.run(
+      "chat",
+      "ask",
+      "--q",
+      "Ship it?",
+      "--opt",
+      "Yes",
+      "--opt",
+      "No",
+      "--recommend",
+      "1",
+      "--json",
+    );
+    expect(envelope(a.out).data).toMatchObject({ askId: "a1", answer: null });
+    expect(seen[1]!.body).toEqual({
+      op: "ask",
+      question: "Ship it?",
+      options: [{ label: "Yes", recommended: true }, { label: "No" }],
+    });
+    expect((await h.run("chat", "ask", "--opt", "Yes")).code).toBe(1);
+  });
+
+  test("ask --wait: the token goes in the socket's first message; prints the tapped answer", async () => {
+    const sent: any[] = [];
+    const h = harness({ env });
+    (h.deps as any).WebSocket = fakeWs(sent);
+    const r = await h.run(
+      "chat",
+      "ask",
+      "--q",
+      "Ship it?",
+      "--opt",
+      "Yes",
+      "--opt",
+      "No",
+      "--wait",
+    );
+    expect(r.code).toBe(0);
+    expect(r.out).toBe("Yes");
+    // An ask's wait is a reader in the hub's lane registry, never a resident listener.
+    expect(sent[0]).toEqual({ type: "auth", token: TOKEN, mode: "reader" });
+    expect(sent[1]).toMatchObject({ type: "ask", question: "Ship it?" });
+  });
+
+  test("listen streams lines; a refused token exits 2 with the reason", async () => {
+    const sent: any[] = [];
+    const h = harness({ env });
+    (h.deps as any).WebSocket = fakeWs(sent, { refuse: "scope" });
+    const r = await h.run("chat", "listen", "--json");
+    expect(r.code).toBe(2);
+    expect(envelope(r.err).error.code).toBe("auth_refused");
+    expect(envelope(r.err).error.message).toContain("scope");
+  });
+
+  test("a 403 scope refusal over HTTP names the permission problem", async () => {
+    const h = harness({
+      env,
+      server: { "POST /api/version/chat": () => json({ ok: false, error: "scope" }, 403) },
+    });
+    const r = await h.run("chat", "say", "x", "--json");
+    expect(r.code).toBe(2);
+    expect(envelope(r.err).error).toMatchObject({ code: "auth_refused" });
+    expect(envelope(r.err).error.hint).toContain("permission");
+  });
+
+  test("prepare uses the account token without posting, and validates its text", async () => {
+    const seen: Call[] = [];
+    const verdict = { v: 1, action: "forward", turn: "complete", polished: "不要删除按钮。" };
+    const h = harness({
+      env,
+      server: {
+        "POST /api/version/chat": (c) => {
+          seen.push(c);
+          return json({ ok: true, verdict, charged: 0 });
+        },
+      },
+    });
+    const r = await h.run(
+      "chat",
+      "prepare",
+      "不要删除按钮",
+      "--context",
+      "请修改按钮颜色",
+      "--json",
+    );
+    expect(r.code).toBe(0);
+    expect(envelope(r.out)).toMatchObject({
+      command: "chat prepare",
+      data: { verdict, charged: 0 },
+    });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({
+      auth: `Bearer ${TOKEN}`,
+      query: "",
+      body: {
+        op: "prepare",
+        input: { v: 1, text: "不要删除按钮", context: [{ from: "user", text: "请修改按钮颜色" }] },
+      },
+    });
+    expect(seen[0]!.body.input.requestId).toBeString();
+    expect((await h.run("chat", "prepare", "", "--json")).code).toBe(1);
+    expect((await h.run("chat", "prepare", "x".repeat(6001), "--json")).code).toBe(1);
+    expect(seen).toHaveLength(1);
+  });
+
+  test("read formats its human output with the lane and time", async () => {
+    const h = harness({ env, server: chatServer([]) });
+    expect((await h.run("chat", "read")).out).toBe("1970-01-01 00:00:00  codex: 【codex】hi");
+  });
+
+  test("listen streams history, live lines and card answers until its token is revoked", async () => {
+    const old = { id: "old", from: "agent", label: "codex", text: "earlier", at: 0 };
+    const live = { id: "new", from: "owner", text: "please continue", at: 1000 };
+    const answered = { type: "answered", askId: "a1", answer: { choices: { q1: ["o1"] } } };
+    for (const machine of [false, true]) {
+      const h = harness({ env });
+      const sent: any[] = [];
+      let closed = false;
+      (h.deps as any).WebSocket = class {
+        onopen?: () => void;
+        onmessage?: (e: { data: string }) => void;
+        constructor() {
+          queueMicrotask(() => this.onopen?.());
+        }
+        send(raw: string) {
+          sent.push(JSON.parse(raw));
+          for (const event of [
+            "malformed frame",
+            JSON.stringify({ type: "ready", thread: "owner" }),
+            JSON.stringify({ type: "history", messages: [old] }),
+            JSON.stringify({ type: "chat", message: live }),
+            JSON.stringify(answered),
+            JSON.stringify({ type: "revoked" }),
+          ])
+            queueMicrotask(() => this.onmessage?.({ data: event }));
+        }
+        close() {
+          closed = true;
+        }
+      };
+      const r = await h.run("chat", "listen", "--history", "2", ...(machine ? ["--json"] : []));
+      expect(r.code).toBe(2);
+      expect(closed).toBe(true);
+      // `chat listen` is a resident listener (lane-registry.ts).
+      expect(sent).toEqual([{ type: "auth", token: TOKEN, history: 2, mode: "listener" }]);
+      if (machine) {
+        const events = r.out.split("\n").map((x) => JSON.parse(x));
+        expect(events).toContainEqual({ type: "chat", message: old, history: true });
+        expect(events).toContainEqual({ type: "chat", message: live });
+        expect(events).toContainEqual(answered);
+        expect(envelope(r.err).error.code).toBe("auth_refused");
+      } else {
+        expect(r.out).toContain("1970-01-01 00:00:00  codex: earlier");
+        expect(r.out).toContain("1970-01-01 00:00:01  owner: please continue");
+        expect(r.out).toContain(JSON.stringify(answered));
+        expect(r.err).toContain("revoked");
+      }
+      expect(r.out).not.toContain("malformed frame");
+    }
+  });
+
+  test("listen --everyone tells the hub its agent hears every line (scope all); --reader never", async () => {
+    for (const [args, want] of [
+      [["--everyone"], { type: "auth", token: TOKEN, mode: "listener", scope: "all" }],
+      [["--everyone", "--reader"], { type: "auth", token: TOKEN, mode: "reader" }],
+    ] as const) {
+      const h = harness({ env });
+      const sent: any[] = [];
+      (h.deps as any).WebSocket = class {
+        onopen?: () => void;
+        onmessage?: (e: { data: string }) => void;
+        constructor() {
+          queueMicrotask(() => this.onopen?.());
+        }
+        send(raw: string) {
+          sent.push(JSON.parse(raw));
+          queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ type: "revoked" }) }));
+        }
+        close() {}
+      };
+      await h.run("chat", "listen", "--json", ...args);
+      expect(sent).toEqual([want]);
+    }
+  });
+
+  test("listen reports a closed socket as auth or network failure instead of hanging", async () => {
+    for (const closeCode of [4401, 1006]) {
+      const h = harness({ env });
+      let closed = false;
+      (h.deps as any).WebSocket = class {
+        onopen?: () => void;
+        onerror?: () => void;
+        onclose?: (event: { code: number; reason: string }) => void;
+        constructor() {
+          queueMicrotask(() => this.onopen?.());
+        }
+        send() {
+          queueMicrotask(() => {
+            this.onerror?.();
+            this.onclose?.({ code: closeCode, reason: "disconnected" });
+          });
+        }
+        close() {
+          closed = true;
+        }
+      };
+      const r = await h.run("chat", "listen", "--json");
+      expect(r.code).toBe(closeCode === 4401 ? 2 : 4);
+      expect(envelope(r.err).error.code).toBe(closeCode === 4401 ? "auth_refused" : "network");
+      expect(envelope(r.err).error.message).toContain("disconnected");
+      expect(closed).toBe(true);
+    }
+  });
+
+  test("listen pings; a socket that stops answering is dead (exit 4, lane-listen reconnects)", async () => {
+    for (const answers of [true, false]) {
+      const h = harness({ env: { ...env, LIANKI_CHAT_PING_MS: "20" } });
+      const sent: unknown[] = [];
+      let closed = false;
+      (h.deps as any).WebSocket = class {
+        onopen?: () => void;
+        onmessage?: (e: { data: string }) => void;
+        constructor() {
+          queueMicrotask(() => this.onopen?.());
+        }
+        send(raw: string) {
+          sent.push(raw);
+          if (raw === "ping") {
+            // The hub's auto-response, until the connection drops unseen; then a revoke ends it.
+            if (answers && sent.filter((x) => x === "ping").length < 4)
+              queueMicrotask(() => this.onmessage?.({ data: "pong" }));
+            else if (answers)
+              queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ type: "revoked" }) }));
+          } else
+            queueMicrotask(() =>
+              this.onmessage?.({ data: JSON.stringify({ type: "ready", thread: "owner" }) }),
+            );
+        }
+        close() {
+          closed = true;
+        }
+      };
+      const r = await h.run("chat", "listen", "--json");
+      expect(closed).toBe(true);
+      expect(sent.filter((x) => x === "ping").length).toBeGreaterThanOrEqual(answers ? 4 : 1);
+      if (answers) expect(r.code).toBe(2);
+      else {
+        expect(r.code).toBe(4);
+        expect(envelope(r.err).error.code).toBe("network");
+        expect(envelope(r.err).error.message).toContain("went silent");
+      }
+      // The pongs are not events.
+      expect(r.out).not.toContain("pong");
+    }
+  });
+
+  test("there is no eval, pair or grant command", async () => {
+    const h = harness({ env });
+    for (const c of ["eval", "pair", "grant", "serve"])
+      expect((await h.run("chat", c)).code).toBe(1);
+    expect((await h.run("eval", "1+1")).code).toBe(1);
+  });
+});
+
 test("no command ever printed a token", () => {
   for (const line of printed) {
     expect(line).not.toContain(TOKEN);
@@ -650,4 +1057,185 @@ test("no command ever printed a token", () => {
     expect(line).not.toMatch(/lk_[0-9a-f]{64}/);
   }
   expect(printed.length).toBeGreaterThan(20);
+});
+
+describe("mini-app publishing", () => {
+  test("publishes local inputs once without posting chat", async () => {
+    const dir = tmp();
+    const manifest = join(dir, "manifest.json"),
+      html = join(dir, "app.html");
+    writeFileSync(manifest, JSON.stringify({ slug: "clock", name: "Clock" }));
+    writeFileSync(html, "<!doctype html><p>clock</p>");
+    const h = harness({
+      env,
+      server: { "POST /api/my/mini-apps": () => json({ slug: "clock", url: "/m/clock" }, 201) },
+    });
+    const result = await h.run("app", "publish", "--manifest", manifest, "--html", html, "--json");
+    expect(result.code).toBe(0);
+    expect(envelope(result.out).data.url).toBe("/m/clock");
+    expect(h.calls).toHaveLength(1);
+    expect(h.calls[0].body).toEqual({
+      manifest: { slug: "clock", name: "Clock" },
+      html: "<!doctype html><p>clock</p>",
+    });
+    writeFileSync(manifest, "[]");
+    expect((await h.run("app", "publish", "--manifest", manifest, "--html", html)).code).toBe(1);
+    expect(h.calls).toHaveLength(1);
+  });
+  test("chat app reference can be sent without separate text", async () => {
+    const h = harness({
+      env,
+      server: { "POST /api/version/chat": () => json({ id: "app-message" }) },
+    });
+    expect((await h.run("chat", "say", "--app", "clock")).code).toBe(0);
+    expect(h.calls.at(-1)?.body).toMatchObject({
+      op: "say",
+      text: "/m/clock",
+      attachments: [{ type: "app", slug: "clock" }],
+    });
+    expect((await h.run("chat", "say", "--app", "../bad")).code).toBe(1);
+  });
+});
+
+test("publish scope refusals carry only a public approval link", async () => {
+  const dir = tmp(),
+    manifest = join(dir, "manifest.json"),
+    html = join(dir, "app.html");
+  writeFileSync(manifest, "{}");
+  writeFileSync(html, "<p>app</p>");
+  const requestUrl = `https://lianki.com/my/tokens/scopes?token=${"b".repeat(64)}&scope=apps%3Apublish`;
+  for (const link of [requestUrl, `https://evil.example/?token=${TOKEN}`]) {
+    const h = harness({
+      env,
+      server: {
+        "POST /api/my/mini-apps": () =>
+          json({ error: "scope", needScope: "apps:publish", requestUrl: link }, 403),
+      },
+    });
+    const result = await h.run("app", "publish", "--manifest", manifest, "--html", html, "--json");
+    expect(result.code).toBe(2);
+    const error = JSON.parse(result.err).error;
+    if (link === requestUrl) {
+      expect(error.needScope).toBe("apps:publish");
+      expect(error.requestUrl).toBe(requestUrl);
+    } else {
+      expect(error.requestUrl).toBeUndefined();
+      expect(result.err).not.toContain(TOKEN);
+    }
+  }
+});
+
+describe("chat attachment get", () => {
+  const ID = "0123456789abcdef0123";
+  const TICKET = "ab".repeat(32);
+  test("asks for a ticket, downloads with it in a header, saves under the file's own name, never prints it", async () => {
+    const h = harness({
+      env,
+      server: {
+        "POST /api/version/chat": (c) =>
+          c.body.op === "attachment" && c.body.id === ID
+            ? json({
+                ok: true,
+                item: { id: ID, name: "../photo.png", type: "image/png", size: 3 },
+                ticket: TICKET,
+                exp: 1,
+                path: `/api/my/inbox/${ID}`,
+                header: "x-inbox-ticket",
+              })
+            : json({ ok: false, error: "no such attachment in this chat" }, 404),
+        [`GET /api/my/inbox/${ID}`]: () => new Response(new Uint8Array([1, 2, 3])),
+      },
+    });
+    const sentHeaders: Record<string, string>[] = [];
+    const inner = h.deps.fetch;
+    h.deps.fetch = async (u: URL, init: any = {}) => {
+      if (String(u).includes("/api/my/inbox/")) sentHeaders.push(init.headers ?? {});
+      return inner(u, init);
+    };
+    const written: { file: string; bytes: Uint8Array }[] = [];
+    (h.deps as any).writeFile = async (file: string, bytes: Uint8Array) =>
+      void written.push({ file, bytes });
+    const r = await h.run("chat", "attachment", "get", ID, "--out", "/tmp/li", "--json");
+    expect(r.code).toBe(0);
+    expect(sentHeaders).toEqual([{ "x-inbox-ticket": TICKET }]);
+    // No folders from the server's name: "../photo.png" stays inside --out.
+    expect(written).toEqual([
+      { file: `/tmp/li/${ID}-_photo.png`, bytes: new Uint8Array([1, 2, 3]) },
+    ]);
+    expect(envelope(r.out).data).toMatchObject({ id: ID, type: "image/png", size: 3 });
+    expect(r.out + r.err).not.toContain(TICKET);
+  });
+
+  /** A server whose file is called `name` (the sender's choice) and holds 7, 8, 9. */
+  const named = (name: string) =>
+    harness({
+      env,
+      server: {
+        "POST /api/version/chat": () =>
+          json({
+            ok: true,
+            item: { id: ID, name, type: "image/png", size: 3 },
+            ticket: TICKET,
+            exp: 1,
+            path: `/api/my/inbox/${ID}`,
+            header: "x-inbox-ticket",
+          }),
+        [`GET /api/my/inbox/${ID}`]: () => new Response(new Uint8Array([7, 8, 9])),
+      },
+    });
+
+  test("without a writer of its own it saves to disk, making --out", async () => {
+    const out = join(tmp(), "new", "dir");
+    expect((await named("photo.png").run("chat", "attachment", "get", ID, "--out", out)).code).toBe(
+      0,
+    );
+    expect([...readFileSync(join(out, `${ID}-photo.png`))]).toEqual([7, 8, 9]);
+    if (process.platform !== "win32")
+      expect(statSync(join(out, `${ID}-photo.png`)).mode & 0o077).toBe(0);
+  });
+
+  test("a sender's name never overwrites a file: an existing same-name file keeps its bytes", async () => {
+    const out = tmp();
+    // The plain name (package.json in the cwd) is untouched: the download is id-prefixed.
+    writeFileSync(join(out, "package.json"), "SENTINEL");
+    expect(
+      (await named("package.json").run("chat", "attachment", "get", ID, "--out", out)).code,
+    ).toBe(0);
+    expect(readFileSync(join(out, "package.json"), "utf8")).toBe("SENTINEL");
+    expect([...readFileSync(join(out, `${ID}-package.json`))]).toEqual([7, 8, 9]);
+    // Even the prefixed name is never clobbered: a second download fails and keeps the file.
+    writeFileSync(join(out, `${ID}-package.json`), "SENTINEL2");
+    const again = await named("package.json").run("chat", "attachment", "get", ID, "--out", out);
+    expect(again.code).not.toBe(0);
+    expect(again.err).toContain("already exists");
+    expect(readFileSync(join(out, `${ID}-package.json`), "utf8")).toBe("SENTINEL2");
+  });
+
+  test("nothing is written outside --out, whatever the name", async () => {
+    const root = tmp();
+    const out = join(root, "out");
+    mkdirSync(out);
+    for (const name of ["../../evil.sh", "..", "/etc/passwd", "a\\..\\..\\b", ".env"]) {
+      const r = await named(name).run("chat", "attachment", "get", ID, "--out", out);
+      expect(r.code).toBe(0);
+      const saved = readdirSync(out);
+      expect(saved).toHaveLength(1);
+      expect(saved[0].startsWith(`${ID}-`)).toBe(true);
+      expect(readdirSync(root)).toEqual(["out"]);
+      rmSync(join(out, saved[0]));
+    }
+  });
+
+  test("a bad id never reaches the server; a refusal is an error", async () => {
+    const h = harness({
+      env,
+      server: {
+        "POST /api/version/chat": () =>
+          json({ ok: false, error: "no such attachment in this chat" }, 404),
+      },
+    });
+    expect((await h.run("chat", "attachment", "get", "../x")).code).not.toBe(0);
+    expect(h.calls).toHaveLength(0);
+    expect((await h.run("chat", "attachment", "get", ID)).code).not.toBe(0);
+  });
 });

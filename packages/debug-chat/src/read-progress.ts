@@ -14,7 +14,13 @@
  * - the count shrinking marks that many head sentences spoken; a pause
  *   keeps the count (the head restarts later: it stays the head);
  * - the count dropping to 0 with sentences left ("Stop reading") drops
- *   them: they stay unspoken.
+ *   them: they stay unspoken;
+ * - `drop` takes one line's sentences out (a withdrawn ask, voice.ts drop),
+ *   sent just before the session's own smaller count, which then matches
+ *   (also each line a superseding line cut, voice.ts onDrop);
+ * - `insert` puts an interjecting line's sentences at the session's place
+ *   for them (voice.ts onInterject), not at the end, and counts them as
+ *   queued, so the session's larger count that follows matches.
  */
 import { chunk, sentences } from "./voice";
 
@@ -33,7 +39,9 @@ export type ReadProgress = {
 export type ReadEvent =
   | { type: "queued"; n: number }
   | { type: "start" }
-  | { type: "enqueue"; id: string; n: number; from?: number };
+  | { type: "enqueue"; id: string; n: number; from?: number }
+  | { type: "drop"; id: string }
+  | { type: "insert"; id: string; n: number; at: number };
 
 export const initialRead = (done: Record<string, number> = {}): ReadProgress => ({
   queue: [],
@@ -80,6 +88,27 @@ export function readStep(p: ReadProgress, ev: ReadEvent): ReadProgress {
     }
     case "start":
       return p.queue[0] ? { ...p, speaking: p.queue[0] } : p;
+    case "drop": {
+      const left = p.queue.filter((e) => e.id !== ev.id);
+      const k = p.queue.length - left.length;
+      if (!k) return p;
+      return {
+        ...p,
+        queue: left,
+        speaking: p.speaking?.id === ev.id ? null : p.speaking,
+        queued: Math.max(0, p.queued - k),
+      };
+    }
+    case "insert": {
+      if (ev.n <= 0) return p;
+      const add = Array.from({ length: ev.n }, (_, i) => ({ id: ev.id, idx: i }));
+      const at = Math.max(0, Math.min(ev.at, p.queue.length));
+      return {
+        ...p,
+        queue: [...p.queue.slice(0, at), ...add, ...p.queue.slice(at)],
+        queued: p.queued + ev.n,
+      };
+    }
     case "enqueue": {
       if (ev.n <= 0) return p;
       // `from`: a reply resumed mid-way (after a reload) starts at that sentence.
@@ -148,4 +177,19 @@ export function sentenceState(
 ): "spoken" | "speaking" | "unread" {
   if (p.speaking && p.speaking.id === id && p.speaking.idx === idx) return "speaking";
   return idx < (p.done[id] ?? 0) ? "spoken" : "unread";
+}
+
+/**
+ * Whether a line shows how far the reading got (its sentences wrapped,
+ * spoken/speaking/unread): an agent's line, and his own voice line read back
+ * in his cloned voice (polish-readback.ts `readbackOf`). The mirror claims
+ * both; before, only agent lines were drawn, so a read-back was heard with
+ * no highlight at all (owner, 2026-11-15: "朗读的高亮好像没了").
+ */
+export function showsReading(
+  m: { id: string; from: string },
+  readBack: (id: string) => string | undefined,
+): boolean {
+  if (m.from === "agent") return true;
+  return m.from === "owner" && readBack(m.id) !== undefined;
 }

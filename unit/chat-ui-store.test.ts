@@ -54,6 +54,35 @@ describe("chatUi (on @lianki/ui-state)", () => {
     expect(chatUi()).toBe(chatUi());
   });
 
+  it("drafts remain isolated across accounts, reloads and widget hot swaps", () => {
+    chatUi().setState({ draft: "legacy unscoped draft" });
+    const a = chatUi("account-a");
+    a.setState({
+      draft: "private dictated words",
+      pureDictation: "private dictated words",
+      interim: { text: "unfinished speech", page: 10 },
+    });
+    expect(chatUi("account-a")).toBe(a);
+    expect(chatUi("account-b").getState()).toMatchObject({
+      draft: "",
+      pureDictation: null,
+      interim: null,
+    });
+    chatUi("account-b").setState({ draft: "other account typed words", pureDictation: null });
+    resetUiStores();
+    expect(chatUi("account-a").getState()).toMatchObject({
+      draft: "private dictated words",
+      pureDictation: "private dictated words",
+      interim: { text: "unfinished speech", page: 10 },
+    });
+    expect(chatUi("account-b").getState()).toMatchObject({
+      draft: "other account typed words",
+      pureDictation: null,
+      interim: null,
+    });
+    expect(chatUi().getState().draft).toBe("legacy unscoped draft");
+  });
+
   it("a damaged entry is cleaned on the way in", () => {
     data.set(
       "lk:ui:chat",
@@ -71,9 +100,11 @@ describe("chatUi (on @lianki/ui-state)", () => {
 describe("migrateChatUi", () => {
   it("keeps a valid state as it is", () => {
     const s: ChatUi = {
+      legacyOwnerMigrated: false,
       draft: "hello there",
       caret: 5,
       pureDictation: "hello there",
+      interim: { text: "and then I", page: 1_700_000_000_000.5 },
       panel: "tree",
       tree: {
         focus: ["Plan", "Lane B"],
@@ -86,8 +117,21 @@ describe("migrateChatUi", () => {
       spoken: { m1: 2, m2: 1 },
       reading: [{ id: "m3", from: 1, at: 1_000 }],
       attached: { selection: "a quoted line", path: "/words", title: "Words" },
+      expandedOthers: ["m-other-1"],
     };
     expect(migrateChatUi(s, CHAT_UI_VERSION)).toEqual(s);
+  });
+
+  it("keeps half a spoken line only when it is words with its page load", () => {
+    expect(migrateChatUi({}, 1).interim).toBeNull();
+    expect(migrateChatUi({ interim: { text: "  ", page: 1 } }, 1).interim).toBeNull();
+    expect(migrateChatUi({ interim: { text: "hi" } }, 1).interim).toBeNull();
+    expect(migrateChatUi({ interim: "hi" }, 1).interim).toBeNull();
+    expect(migrateChatUi({ interim: { text: "x".repeat(20_001), page: 1 } }, 1).interim).toBeNull();
+    expect(migrateChatUi({ interim: { text: "我说到", page: 2 } }, 1).interim).toEqual({
+      text: "我说到",
+      page: 2,
+    });
   });
 
   it("keeps an attached selection only when it is well formed and bounded", () => {

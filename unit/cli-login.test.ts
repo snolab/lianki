@@ -181,6 +181,9 @@ describe("the page's parameters", () => {
   });
 });
 
+/** What the user picks on /cli-login: permissions and an expiry (no defaults). */
+const PICK = { scopes: ["study", "chat:read"], expiry: { days: 30 } };
+
 describe("the code exchange", () => {
   async function flow(now = T0) {
     const verifier = randomId(48);
@@ -204,7 +207,7 @@ describe("the code exchange", () => {
     const { verifier, params, requestId } = await flow();
     const a = await approveRequest(
       db(),
-      { requestId, userId: "u1", state: params.state },
+      { requestId, userId: "u1", state: params.state, ...PICK },
       T0 + 1000,
     );
     if (!a.ok) throw new Error("approve failed");
@@ -245,23 +248,35 @@ describe("the code exchange", () => {
   test("a state mismatch, another user, or a second click gets no code", async () => {
     const { params, requestId } = await flow();
     expect(
-      await approveRequest(db(), { requestId, userId: "u1", state: randomId(24) }, T0 + 1),
+      await approveRequest(db(), { requestId, userId: "u1", state: randomId(24), ...PICK }, T0 + 1),
     ).toEqual({ ok: false, status: 404 });
     expect(
-      await approveRequest(db(), { requestId, userId: "u2", state: params.state }, T0 + 1),
+      await approveRequest(db(), { requestId, userId: "u2", state: params.state, ...PICK }, T0 + 1),
     ).toEqual({ ok: false, status: 404 });
     expect(
-      await approveRequest(db(), { requestId: "x/y", userId: "u1", state: params.state }, T0 + 1),
+      await approveRequest(
+        db(),
+        { requestId: "x/y", userId: "u1", state: params.state, ...PICK },
+        T0 + 1,
+      ),
     ).toEqual({ ok: false, status: 400 });
-    expect(await approveRequest(db(), { requestId, userId: "u1", state: 5 }, T0 + 1)).toEqual({
+    expect(
+      await approveRequest(db(), { requestId, userId: "u1", state: 5, ...PICK }, T0 + 1),
+    ).toEqual({
       ok: false,
       status: 400,
     });
     expect(
-      (await approveRequest(db(), { requestId, userId: "u1", state: params.state }, T0 + 1)).ok,
+      (
+        await approveRequest(
+          db(),
+          { requestId, userId: "u1", state: params.state, ...PICK },
+          T0 + 1,
+        )
+      ).ok,
     ).toBe(true);
     expect(
-      await approveRequest(db(), { requestId, userId: "u1", state: params.state }, T0 + 2),
+      await approveRequest(db(), { requestId, userId: "u1", state: params.state, ...PICK }, T0 + 2),
     ).toEqual({ ok: false, status: 404 });
   });
 
@@ -270,7 +285,7 @@ describe("the code exchange", () => {
     expect(
       await approveRequest(
         db(),
-        { requestId, userId: "u1", state: params.state },
+        { requestId, userId: "u1", state: params.state, ...PICK },
         T0 + PENDING_TTL_MS,
       ),
     ).toEqual({ ok: false, status: 404 });
@@ -278,7 +293,11 @@ describe("the code exchange", () => {
 
   test("the code expires after 60 s, and an expired code is burnt", async () => {
     const { verifier, params, requestId } = await flow();
-    const a = await approveRequest(db(), { requestId, userId: "u1", state: params.state }, T0);
+    const a = await approveRequest(
+      db(),
+      { requestId, userId: "u1", state: params.state, ...PICK },
+      T0,
+    );
     if (!a.ok) throw new Error("approve failed");
     const x = { code: codeOf(a.redirect), verifier, redirectUri: params.redirectUri };
     expect(await exchangeCode(db(), x, T0 + CODE_TTL_MS)).toEqual({
@@ -291,7 +310,11 @@ describe("the code exchange", () => {
 
   test("a wrong verifier mints nothing and burns the code", async () => {
     const { verifier, params, requestId } = await flow();
-    const a = await approveRequest(db(), { requestId, userId: "u1", state: params.state }, T0);
+    const a = await approveRequest(
+      db(),
+      { requestId, userId: "u1", state: params.state, ...PICK },
+      T0,
+    );
     if (!a.ok) throw new Error("approve failed");
     const code = codeOf(a.redirect);
     expect(
@@ -309,7 +332,11 @@ describe("the code exchange", () => {
 
   test("the redirect it was sent to must match; malformed input is refused up front", async () => {
     const { verifier, params, requestId } = await flow();
-    const a = await approveRequest(db(), { requestId, userId: "u1", state: params.state }, T0);
+    const a = await approveRequest(
+      db(),
+      { requestId, userId: "u1", state: params.state, ...PICK },
+      T0,
+    );
     if (!a.ok) throw new Error("approve failed");
     expect(
       await exchangeCode(
@@ -416,6 +443,31 @@ describe("apiTokenUser", () => {
     });
   });
 
+  test("a named MCP client is audited with its tool; no header, no row", async () => {
+    await seedToken();
+    const audits = () =>
+      d1
+        .raw()
+        .prepare("SELECT kind, detail FROM security_audit WHERE kind LIKE 'api-token.%'")
+        .all() as {
+        kind: string;
+        detail: string;
+      }[];
+    expect(await apiTokenUser(req(`Bearer ${TOKEN}`))).toMatchObject({ id: "u1" });
+    expect(audits()).toEqual([]);
+    d1.raw().prepare("UPDATE api_tokens SET last_used_at = NULL").run();
+    const named = new Request("https://lianki.com/api/prefs", {
+      headers: {
+        Authorization: `Bearer ${TOKEN}`,
+        "x-lianki-client": "mcp/0.4.0 tool=lianki_settings_get",
+      },
+    });
+    expect(await apiTokenUser(named)).toMatchObject({ id: "u1" });
+    expect(audits()).toEqual([
+      { kind: "api-token.use", detail: "settings GET cli via mcp/0.4.0 lianki_settings_get" },
+    ]);
+  });
+
   test("anything else: null, never the cookie", async () => {
     await seedToken();
     for (const h of [
@@ -484,7 +536,7 @@ describe("/api/prefs with a Bearer token", async () => {
 });
 
 describe("/api/cli-login/token", async () => {
-  const { POST, DELETE } = await import("@/app/api/cli-login/token/route");
+  const { GET, POST, DELETE } = await import("@/app/api/cli-login/token/route");
   const post = (body: unknown, ip = "203.0.113.5") =>
     POST(
       new Request("https://lianki.com/api/cli-login/token", {
@@ -503,7 +555,7 @@ describe("/api/cli-login/token", async () => {
       { userId: "u1", email: "u1@example.com" },
       { redirectUri, state, challenge: await s256(verifier), host: "mac" },
     );
-    const a = await approveRequest(db(), { requestId, userId: "u1", state });
+    const a = await approveRequest(db(), { requestId, userId: "u1", state, ...PICK });
     if (!a.ok) throw new Error("approve failed");
     const r = await post({
       code: new URL(a.redirect).searchParams.get("code"),
@@ -524,9 +576,29 @@ describe("/api/cli-login/token", async () => {
           headers: auth ? { Authorization: auth } : {},
         }),
       );
+    // GET: the token describes itself (`lianki mcp` lists its tools by it).
+    const self = (auth?: string) =>
+      GET(
+        new Request("https://lianki.com/api/cli-login/token", {
+          headers: auth ? { Authorization: auth } : {},
+        }),
+      );
+    expect((await self()).status).toBe(401);
+    expect((await self(`Bearer lk_${"b".repeat(64)}`)).status).toBe(401);
+    const me = await self(`Bearer ${j.token}`);
+    expect(me.status).toBe(200);
+    expect(me.headers.get("cache-control")).toBe("no-store");
+    expect(await me.json()).toEqual({
+      id: await sha256Hex(j.token),
+      name: "lianki CLI mac",
+      scopes: j.scopes,
+      expiresAt: j.expiresAt,
+    });
+
     expect((await del()).status).toBe(401);
     expect((await del(`Bearer ${j.token}`)).status).toBe(200);
     expect((await del(`Bearer ${j.token}`)).status).toBe(404);
+    expect((await self(`Bearer ${j.token}`)).status).toBe(401);
   });
 
   test("is rate-limited per IP", async () => {
