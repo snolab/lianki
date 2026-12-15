@@ -1,5 +1,17 @@
+import {
+  PAGE_CHAT_HTTP_INTERNAL_PATH,
+  PAGE_CHAT_HTTP_HEADER,
+  PAGE_CHAT_HTTP_WAIT_MS,
+  readPageChatHttpInput,
+  type PageChatHttpResult,
+} from "../../../lib/page-chat-http-wire";
+import { verifyPageChatHttpTicket } from "../../../lib/page-chat-http-ticket";
+import { publicPageChatResult } from "../../../lib/page-chat-http-result";
+import { importTicketPublicKey } from "../../../lib/stt-ticket";
 import { HubWork } from "../../../lib/hub-work";
 import { boundedSessions } from "../../../lib/bounded-sessions";
+import { verifiedRefs } from "../../../lib/inbox/thread-files";
+import type { AttachmentRef } from "../../../packages/debug-chat/src/wire";
 /**
  * The remote-eval and chat hub (docs/monitoring.md, "Remote eval (owner
  * debug)", "Chat with the agent" and "Friends").
@@ -281,8 +293,16 @@ import {
   ECHO_SHOW_MAX,
   ECHO_SLACK_MAX,
   ECHO_SLACK_MS,
+  ECHO_HALLUCINATIONS,
+  ECHO_RECENT_MS,
+  ECHO_WINDOW_LEAD_MS,
+  ECHO_WINDOW_MATCH_MIN,
+  ECHO_WINDOW_SHARE,
+  ECHO_WINDOW_TAIL_MS,
   PlayStore,
+  echoHallucinated,
   echoReportMatch,
+  echoWindowMatch,
   echoVerdict,
   SELF_ME_MARGIN,
   signedSelf,
@@ -326,6 +346,22 @@ import {
   twoMicMatch,
 } from "../../../packages/debug-chat/src/two-mic";
 import { OwnerAi } from "./owner-ai";
+import { PartnerTurn, type TurnLine } from "./partner-turn";
+import { standardVoiceSkip } from "./partner-voice";
+import { routeLine } from "../../../lib/lane-route";
+import {
+  PARTNER_STANDARD_FLAG,
+  PARTNER_TURN_DELAY_KEY,
+  PARTNER_TURN_DELAY_MS,
+  PARTNER_TURN_DELAY_MAX,
+  PARTNER_TURN_WAIT_KEY,
+  PARTNER_TURN_WAIT_MS,
+  PARTNER_TURN_WAIT_MAX,
+  OWNER_LI_NAMES,
+  OWNER_LI_NAMES_KEY,
+  OWNER_SPOKEN_NEEDS_NAME,
+  OWNER_SPOKEN_NEEDS_NAME_KEY,
+} from "../../../lib/partner-ai-config";
 import { partnerHistoryLine } from "../../../lib/partner-lines";
 import { type RosterEntry, rollCallText, rosterOf } from "../../../packages/debug-chat/src/roster";
 import { PARTNER_SUBPROTOCOL, STT_TICKET_SKEW_S } from "../../../lib/stt-ticket";
@@ -350,7 +386,13 @@ import {
   USER_WINDOW_TOKENS_MAX,
   costUsd,
   reserveInTokens,
+  CHECKPOINT_KEEP_KEY,
+  CHECKPOINT_KEEP_PCT,
+  PARTNER_POLISH_LINE_CHARS,
+  PARTNER_POLISH_LINES,
+  PARTNER_STABLE_FLAG,
 } from "../../../lib/partner-ai-config";
+import { advanceWindow, parseWindow } from "../../../lib/partner-window";
 import {
   type HourBuckets,
   addToBucket,
@@ -374,7 +416,24 @@ import {
 import { AVATAR_PATH } from "../../../packages/debug-chat/src/svg-avatar";
 import { CHAT_PATH, REVOKED_PATH, TokenChat, partKey, tokenAtt } from "./token-chat";
 import { playRefusal, srcHost } from "../../../packages/debug-chat/src/play-audio";
-import { BOX_HEADER, EMBED_HEADER } from "./auth";
+import {
+  BOX_HEADER,
+  EMBED_HEADER,
+  PAGE_CHAT_HEADER,
+  SUB_ORIGIN_HEADER,
+  SUB_THREADS_PATH,
+  SUB_THREAD_HEADER,
+} from "./auth";
+import {
+  PER_ORIGIN_FLAG,
+  type SiteThread,
+  type SubThreadRecord,
+  hostOrigin,
+  isSubHash,
+  parseSubThread,
+  subRecordKey,
+  subThread,
+} from "../../../lib/li-thread";
 import { type ChatLogRequest, chatLogLine, passageLogId } from "../../../lib/chat-log-line";
 import {
   ETA_AGENT,
@@ -386,6 +445,15 @@ import {
   forLanes,
   parseEtaPing,
 } from "../../../lib/eta-ping";
+import {
+  REPLY_KEYS,
+  REPLY_STATES,
+  type ReplyState,
+  STATE_TREE_SENDER_DEFAULT,
+  STATE_TREE_SENDER_KEY,
+  LANE_TABLE_KEY,
+  whoShown,
+} from "../../../lib/eta-reply";
 import {
   CLIPS_GONE_MS,
   CLIPS_HIDDEN_MS,
@@ -429,6 +497,7 @@ export type DebugState = {
   setWebSocketAutoResponse?(pair?: unknown): void;
   /** The runtime's gate: no other event is delivered until `f` settles. */
   blockConcurrencyWhile?<T>(f: () => Promise<T>): Promise<T>;
+  waitUntil?(promise: Promise<unknown>): void;
   storage: Storage;
 };
 /** A controller's keepalive (scripts/dev/keepalive.ts): "ping" is answered "pong". */
@@ -465,6 +534,8 @@ type PageAtt = {
    * grant's pages, never joins a recording session.
    */
   embed?: true;
+  /** Signed page-chat capability: this site only, no private account summaries. */
+  chatOnly?: true;
   /**
    * The owner's box (docs/box-oauth.md, "Chat on the owner's box"): an embed
    * page from that box client's exact origin. Chat only as above, plus what
@@ -605,6 +676,10 @@ type SessionsRpc = {
   partnerReply?(req: PartnerRequest): Promise<unknown>;
   /** The chat inbox's agent ops (lib/inbox/agent.ts); an older main Worker has none. */
   inbox?(req: { op: string; id?: string }): Promise<unknown>;
+  /** Which of these ids are this account's own files (lib/inbox/thread-files.ts); an older main Worker has none: no files kept. */
+  threadFiles?(req: { userId: string; ids: string[] }): Promise<unknown>;
+  /** A chat token's single-use ticket for a file in its thread (lib/inbox/thread-ticket.ts). */
+  threadTicket?(req: { userId: string; owner: boolean; id: string }): Promise<unknown>;
   /** An eval token's connect or use (lib/eval-token.ts); an older main Worker has none: refused. */
   evalToken?(req: {
     op: "connect" | "use";
@@ -682,7 +757,21 @@ type EchoReportsConf = {
   slackMs: number;
   keepMs: number;
   showMax: number;
+  /** Flag voice.echo-window: spoken while a page played (or in the tail) and matching its words at `matchMin` is an echo. */
+  windowOn: boolean;
+  leadMs: number;
+  tailMs: number;
+  share: number;
+  /** voice.echoWindowMatchMin: inside the window, the words must match what played this much. */
+  matchMin: number;
+  /** A report ended this long before the utterance still counts for words and STT noise. */
+  recentMs: number;
+  hallucinations: readonly string[];
 };
+/** Flag: the play window (lib/echo-reports.ts echoWindowMatch; on by default, owner). */
+export const ECHO_WINDOW_FLAG = "voice.echo-window";
+/** The widest voice.echoRecentMs the config takes: the hub's cheap first look uses it. */
+const ECHO_RECENT_MAX = 120_000;
 /**
  * A kept echo as his pages get it (the `echo` frame, the `echoes` snapshot):
  * the words, who and when, its echo mark; never the hub's undo bookkeeping.
@@ -711,8 +800,14 @@ export const AUTO_POLISH_BY = "auto";
 const polishStands = (x: ChatMessage) => (x.edited?.count ?? 0) > 0 && x.edited?.by !== MERGE_BY;
 /** Lines further apart than this are never one automatic run (an old unpolished line is left alone). */
 export const AUTO_POLISH_RUN_MS = 60_000;
-/** Kept lines before the run sent as context (lines, each cut to AUTO_POLISH_CONTEXT_CHARS). */
-export const AUTO_POLISH_CONTEXT = 6;
+/**
+ * Kept lines before the run sent as read-only context: at most this many
+ * (config voice.autoPolishContextLines), together at most
+ * AUTO_POLISH_CONTEXT_TOTAL characters (voice.autoPolishContextChars), each
+ * cut to AUTO_POLISH_CONTEXT_CHARS.
+ */
+export const AUTO_POLISH_CONTEXT = 12;
+export const AUTO_POLISH_CONTEXT_TOTAL = 2000;
 export const AUTO_POLISH_CONTEXT_CHARS = 300;
 /** Defaults for the live config the hub reads (lib/config.ts: voice.autoPolish*). */
 export const AUTO_POLISH_TAIL_MS = 1500;
@@ -754,6 +849,12 @@ export const IDENTITY_HEADERS = {
 } as const;
 /** The main Worker tells the hub a session was deleted (sign-out), over its PUSH binding. */
 const SIGNED_OUT_PATH = "/internal/signed-out";
+/**
+ * The main Worker tells the hub an account's settings changed from outside its
+ * pages (an agent's `lianki_settings_set`, `lianki settings set`), over its PUSH
+ * binding: that account's open pages pull them (docs/prefs-sync.md).
+ */
+export const PREFS_CHANGED_PATH = "/internal/prefs-changed";
 /** The main Worker tells the hub a box lost box:chat, over its PUSH binding. */
 const BOX_CLOSED_PATH = "/internal/box-closed";
 /** A box chat socket closed because its box lost box:chat (hub-side, on purpose). */
@@ -870,8 +971,15 @@ function clipsParse<R>(raw: unknown, f: (m: Record<string, unknown>) => R | null
  * site) gets the listener count only: never a pairing, a session, a grant,
  * the page list (labels, ids) or the nodes, and no `self`.
  */
-function pageState(a: PageAtt, s: HubState): HubState & { self?: string } {
-  if (a.embed) return { type: "state", pending: null, sessions: [], listeners: s.listeners ?? 0 };
+function pageState(a: PageAtt, s: HubState): HubState & { self?: string; chatOnly?: true } {
+  if (a.embed)
+    return {
+      type: "state",
+      pending: null,
+      sessions: [],
+      listeners: s.listeners ?? 0,
+      ...(a.chatOnly ? { chatOnly: true } : {}),
+    };
   return { ...s, self: a.id };
 }
 
@@ -981,6 +1089,25 @@ export class DebugHub {
   private ownerLaneAt = 0;
   /** Per thread: the latest AI turn started (a newer message makes an older reply stale). */
   private aiTurn = new Map<string, number>();
+  private standardTurns = new PartnerTurn<{
+    page: PageAtt;
+    context?: ChatContext;
+    scene?: SttScene;
+  }>({
+    timer: { set: (f, ms) => this.timer.set(f, ms), clear: (h) => this.timer.clear(h) },
+    delayMs: PARTNER_TURN_DELAY_MS,
+    maxWaitMs: PARTNER_TURN_WAIT_MS,
+    now: () => this.now(),
+    maxLines: PARTNER_POLISH_LINES,
+    reply: async (_thread, lines, { page, context, scene }, current) => {
+      const last = lines.at(-1)!;
+      await this.aiReply(page, page.email ?? "", last.at, context, scene, last.id, {
+        lines,
+        current,
+      });
+    },
+    failed: () => console.log(JSON.stringify({ msg: "partner.standard-failed" })),
+  });
   /** Li in the owner's thread (owner-ai.ts): his unaddressed lines no lane answered. */
   private ownerAi = new OwnerAi<{ page: PageAtt; context?: ChatContext; scene?: SttScene }>({
     now: () => this.now(),
@@ -1007,6 +1134,13 @@ export class DebugHub {
   });
   /** `lianki chat`: API-token sockets and calls, each in its account's own thread (token-chat.ts). */
   private tokens: TokenChat;
+  private pageHttpPublic?: string;
+  private pageHttpGate: Promise<unknown> = Promise.resolve();
+  private pageHttpPending = new Map<
+    string,
+    { id: string; text: string; ack: Promise<number | undefined> }
+  >();
+  private pageHttpWaiters = new Map<string, Set<() => void>>();
   /** The progress hub (same Worker): told when a listener connects, so queued ETA lines go out. */
   private progress?: ProgressNs;
 
@@ -1017,6 +1151,7 @@ export class DebugHub {
     private timer: HubTimer = realTimer,
   ) {
     this.work = new HubWork(this.now);
+    this.pageHttpPublic = (env as { PARTNER_TICKET_PUB?: string } | undefined)?.PARTNER_TICKET_PUB;
     // The speaker-attestation public keys (the Mac's: voiceprint.py attest-key); without any no tag is kept.
     this.speakerKeys = speakerKeyRing(env);
     const sessions = (env as { SESSIONS?: SessionsRpc } | undefined)?.SESSIONS;
@@ -1030,6 +1165,7 @@ export class DebugHub {
         await this.post(m);
       },
       history: (thread) => this.history(thread),
+      partnerStandardOn: () => this.standardOn(),
       replay: (thread, afterSeq, throughSeq, limit) =>
         this.replay(thread, afterSeq, throughSeq, limit),
       acknowledgeRead: (thread, identity, seq) => this.acknowledgeRead(thread, identity, seq),
@@ -1535,7 +1671,7 @@ export class DebugHub {
     newPost = false,
   ): Promise<number> {
     const thread = m.thread ?? OWNER_THREAD;
-    return this.nextChatSeq(thread, async (seq, tx) => {
+    const committed = await this.nextChatSeq(thread, async (seq, tx) => {
       if (newPost) {
         let last = this.lastLogicalAt.get(thread);
         if (last === undefined) {
@@ -1554,6 +1690,8 @@ export class DebugHub {
         if (row.id === m.id && key !== msgKey(thread, seq)) await tx.delete(key);
       if (oldKey && oldKey !== msgKey(thread, seq)) await tx.delete(oldKey);
     });
+    this.wakePageHttp(thread);
+    return committed;
   }
 
   /** Keep one chat message (dropping its thread's oldest past CHAT_HISTORY) and send it on. */
@@ -1576,7 +1714,8 @@ export class DebugHub {
     for (const { ws, a } of this.pages(m.thread))
       if (!only || (a.id && only.includes(a.id))) send(ws, toPage);
     // Listeners by node: that node's, and its ancestors' as observers (the root's sees all).
-    for (const { ws, a } of this.listeners()) {
+    // A site's thread (lib/li-thread.ts) is Li's alone: no lane hears it.
+    for (const { ws, a } of parseSubThread(m.thread) ? [] : this.listeners()) {
       const route = routeTo(a.node, m.to);
       if (route) send(ws, route === "observed" ? { ...out, observed: true } : out);
     }
@@ -1993,6 +2132,15 @@ export class DebugHub {
     try {
       selfOn = (await this.flagValue(SELF_VOICE_FLAG)) !== false;
     } catch {}
+    let windowOn = true;
+    try {
+      windowOn = (await this.flagValue(ECHO_WINDOW_FLAG)) !== false;
+    } catch {}
+    let hallucinations: readonly string[] = ECHO_HALLUCINATIONS;
+    try {
+      const v = await this.sessions?.config?.("voice.echoHallucinations");
+      if (Array.isArray(v)) hallucinations = v.filter((x): x is string => typeof x === "string");
+    } catch {}
     const reports: EchoReportsConf = {
       on: reportsOn,
       selfOn,
@@ -2001,6 +2149,13 @@ export class DebugHub {
       slackMs: await num("voice.echoSlackMs", ECHO_SLACK_MS),
       keepMs: await num("voice.echoPlayKeepMs", ECHO_PLAY_KEEP_MS),
       showMax: Math.max(1, await num("voice.echoShowMax", ECHO_KEEP)),
+      windowOn,
+      leadMs: await num("voice.echoWindowLeadMs", ECHO_WINDOW_LEAD_MS),
+      tailMs: await num("voice.echoWindowTailMs", ECHO_WINDOW_TAIL_MS),
+      share: Math.min(1, await num("voice.echoWindowShare", ECHO_WINDOW_SHARE)),
+      matchMin: Math.min(1, await num("voice.echoWindowMatchMin", ECHO_WINDOW_MATCH_MIN)),
+      recentMs: Math.min(ECHO_RECENT_MAX, await num("voice.echoRecentMs", ECHO_RECENT_MS)),
+      hallucinations,
     };
     this.echoConf = { at: t, on, conf, reports };
     return this.echoConf;
@@ -2052,22 +2207,71 @@ export class DebugHub {
     // The cheap first look: a play report near it in time, or a line it could echo.
     const span = utteranceSpan(line.at, line.timing, page?.hubSpan);
     this.plays.prune(t, this.echoConf?.reports.keepMs ?? ECHO_PLAY_KEEP_MS);
-    const nearPlays = this.plays.overlapping(span, ECHO_SLACK_MAX, t).length > 0;
+    // Reports that ended up to the widest recent reach before it count too (words, STT noise).
+    const reach = (ms: number) => ({ from: span.from - ms, to: span.to });
+    const nearPlays = this.plays.overlapping(reach(ECHO_RECENT_MAX), ECHO_SLACK_MAX, t).length > 0;
     const maybeLanded = !!echoMatch(await this.newestLines(ECHO_SCAN), cur, widest);
     // Our own TTS voice, signed by the Mac (layer (c)): an echo whatever the text says.
     const maybeSelf = signedSelf(line.speaker);
     if (!nearPlays && !maybeLanded && !maybeSelf) return false;
     const { on, conf, reports } = await this.echoOn();
     if (!on) return false;
-    const report =
+    const recent =
       reports.on && nearPlays
-        ? echoReportMatch(
+        ? this.plays.overlapping(reach(reports.recentMs), reports.slackMs, t)
+        : [];
+    const report = recent.length
+      ? echoReportMatch(
+          line.text,
+          recent,
+          span,
+          { similarity: reports.similarity, minChars: conf.minChars, slackMs: reports.slackMs },
+          page?.key,
+        )
+      : undefined;
+    // Spoken while one of his pages played, or in its tail: an echo only when its words
+    // match what played, at the window's lower cut (voice.echoWindowMatchMin). Time
+    // alone never folds (owner, 2026-11-26 05:20 JST: his own question 2713e7d1 was
+    // folded at 0.308). On the device that played, always. From another device only for a line from the
+    // cloud recogniser with no voiceprint tag (the path that hallucinates and has no
+    // self print); a line from the Mac's own STT is left to the words and the self
+    // print there, so his answers spoken over a phone's reading ("120", "20") stay his.
+    // The reports that may count are chosen first, so another device's sound never
+    // takes the place of this page's own (review of #1108).
+    const unvouched = !line.speaker && line.stt?.route !== "local";
+    const eligible = unvouched ? recent : recent.filter((r) => r.page === page?.key);
+    const inWindow =
+      reports.windowOn && eligible.length
+        ? echoWindowMatch(
             line.text,
-            this.plays.overlapping(span, reports.slackMs, t),
+            eligible,
             span,
-            { similarity: reports.similarity, minChars: conf.minChars, slackMs: reports.slackMs },
+            {
+              leadMs: reports.leadMs,
+              tailMs: reports.tailMs,
+              share: reports.share,
+              matchMin: reports.matchMin,
+              minChars: conf.minChars,
+            },
+            t,
             page?.key,
           )
+        : undefined;
+    // A known STT hallucination while something played lately: what it made of our sound.
+    const noisePhrase =
+      reports.windowOn && recent.length
+        ? echoHallucinated(line.text, reports.hallucinations)
+        : undefined;
+    const last = recent.at(-1);
+    const noise =
+      noisePhrase && last
+        ? {
+            sim: 1,
+            voice: last.voice,
+            ...(last.ref.includes("#") ? { of: last.ref.slice(0, last.ref.lastIndexOf("#")) } : {}),
+            overlapMs: 0,
+            samePage: last.page === page?.key,
+          }
         : undefined;
     // Read again: other lines may have landed while the main Worker answered.
     const landed = maybeLanded
@@ -2076,6 +2280,8 @@ export class DebugHub {
     const verdict = echoVerdict({
       ...(report ? { report } : {}),
       ...(landed ? { landed, landedOf: landed.entry[1].id } : {}),
+      ...(inWindow ? { window: inWindow } : {}),
+      ...(noise ? { noise } : {}),
       ...(line.speaker ? { speaker: line.speaker } : {}),
       selfOn: reports.selfOn,
       selfMeMargin: reports.selfMeMargin,
@@ -2173,7 +2379,15 @@ export class DebugHub {
     if (mark?.shown) this.toOwnerPages({ type: "echo-gone", ids: [id] });
     await this.post({ ...line, thread: OWNER_THREAD });
     // "This was me" on his page: now it is his line, and Li may answer it (owner-ai.ts).
-    if (page && line.from === "owner")
+    if (
+      page &&
+      line.from === "owner" &&
+      !(await this.standardReply(page, {
+        id: line.id,
+        at: line.at,
+        spoken: line.source === "stt",
+      }))
+    )
       await this.ownerAi.line(
         {
           id: line.id,
@@ -2771,6 +2985,183 @@ export class DebugHub {
     return (await this.friends()).find((f) => f.email.toLowerCase() === want);
   }
 
+  private wakePageHttp(thread: string) {
+    for (const wake of this.pageHttpWaiters.get(thread) ?? []) wake();
+  }
+
+  /** A bounded event wait, never a periodic database poll. */
+  private waitPageHttp(
+    thread: string,
+    signal: AbortSignal,
+  ): { done: Promise<void>; cancel(): void } | null {
+    let total = 0;
+    for (const v of this.pageHttpWaiters.values()) total += v.size;
+    const set = this.pageHttpWaiters.get(thread) ?? new Set<() => void>();
+    if (total >= 64 || set.size >= 4) return null;
+    let release!: () => void;
+    const done = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let timer: ReturnType<typeof setTimeout>;
+    const cancel = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", cancel);
+      set.delete(cancel);
+      if (!set.size) this.pageHttpWaiters.delete(thread);
+      release();
+    };
+    set.add(cancel);
+    this.pageHttpWaiters.set(thread, set);
+    timer = setTimeout(cancel, PAGE_CHAT_HTTP_WAIT_MS);
+    signal.addEventListener("abort", cancel, { once: true });
+    if (signal.aborted) cancel();
+    return { done, cancel };
+  }
+
+  /** The binding-only route accepts a signed single-use operation, never page-selected authority. */
+  private async pageChatHttp(req: Request): Promise<Response> {
+    const json = (body: PageChatHttpResult, status = 200) =>
+      Response.json(body, {
+        status,
+        headers: { "cache-control": "private, no-store" },
+      });
+    if (
+      req.method !== "POST" ||
+      new URL(req.url).hostname !== "lianki-push" ||
+      !this.pageHttpPublic
+    )
+      return json({ ok: false, error: "invalid" }, 403);
+    const action = await readPageChatHttpInput(req);
+    if (!action || action === "too-large" || action.op === "hello")
+      return json({ ok: false, error: "invalid" }, 400);
+    let claims;
+    try {
+      claims = await verifyPageChatHttpTicket(
+        req.headers.get(PAGE_CHAT_HTTP_HEADER) ?? "",
+        await importTicketPublicKey(this.pageHttpPublic),
+        action,
+        this.now(),
+      );
+    } catch {
+      return json({ ok: false, error: "unavailable" }, 503);
+    }
+    if (!claims) return json({ ok: false, error: "invalid" }, 403);
+    // Serialize the consume check+write. DO requests otherwise interleave at storage awaits.
+    const consume = this.pageHttpGate.then(async () => {
+      const key = `phjti:${String(claims.exp).padStart(12, "0")}:${claims.jti}`;
+      if ((await this.ctx.storage.get(key)) !== undefined) return false;
+      await this.ctx.storage.put(key, claims.exp);
+      // Expiry-first keys make bounded cleanup drain the oldest entries first, independent of random IDs.
+      const old = await this.ctx.storage.list<number>({ prefix: "phjti:", limit: 128 });
+      for (const [expired, exp] of old)
+        if (exp * 1000 < this.now()) await this.ctx.storage.delete(expired);
+      return true;
+    });
+    this.pageHttpGate = consume.catch(() => {});
+    if (!(await consume)) return json({ ok: false, error: "invalid" }, 403);
+    const bound = await this.subThreadFor(
+      new URL(req.url),
+      {
+        userId: claims.sub,
+        email: "",
+        owner: claims.own === true,
+      },
+      true,
+      { hash: claims.th, origin: claims.ho },
+    );
+    if (!bound) return json({ ok: false, error: "invalid" }, 403);
+    const thread = bound.thread;
+    if ((await this.ctx.storage.get<FriendRecord>(friendKey(claims.sub)))?.blocked)
+      return json({ ok: false, error: "blocked" }, 403);
+    if (action.op === "read") {
+      const waiter = action.wait ? this.waitPageHttp(thread, req.signal) : null;
+      if (action.wait && !waiter) return json({ ok: false, error: "busy" }, 429);
+      try {
+        let range = await this.replay(thread, action.afterSeq);
+        if (waiter && range.throughSeq === range.headSeq && action.afterSeq === range.headSeq) {
+          await waiter.done;
+          if (req.signal.aborted) return json({ ok: false, error: "cancelled" }, 499);
+          range = await this.replay(thread, action.afterSeq);
+        }
+        const body = publicPageChatResult({
+          ok: true,
+          kind: "history",
+          range,
+          ...(this.pageHttpPending.get(thread)
+            ? { pending: this.pageHttpPending.get(thread)!.id }
+            : {}),
+        });
+        return body ? json(body) : json({ ok: false, error: "unavailable" }, 503);
+      } finally {
+        waiter?.cancel();
+      }
+    }
+    // Install a reservation synchronously, before history storage yields, to deduplicate concurrent sends.
+    const pending = this.pageHttpPending.get(thread);
+    if (pending) {
+      if (pending.id !== action.id) return json({ ok: false, error: "busy" }, 409);
+      if (pending.text !== action.text) return json({ ok: false, error: "id-conflict" }, 409);
+      const seq = await pending.ack;
+      return seq
+        ? json({ ok: true, kind: "accepted", id: action.id, seq })
+        : json({ ok: false, error: "unavailable" }, 503);
+    }
+    if (this.pageHttpPending.size >= 64) return json({ ok: false, error: "busy" }, 429);
+    let accept!: (seq: number | undefined) => void;
+    const ack = new Promise<number | undefined>((resolve) => {
+      accept = resolve;
+    });
+    this.pageHttpPending.set(thread, { id: action.id, text: action.text, ack });
+    const task = (async () => {
+      try {
+        const old = (await this.history(thread)).find((m) => m.id === action.id);
+        if (old) {
+          if (old.text === action.text && old.from !== "agent") accept(old.seq);
+          return;
+        }
+        const page: PageAtt = {
+          role: "page",
+          label: claims.ho,
+          thread,
+          user: claims.sub,
+          embed: true,
+          chatOnly: true,
+        };
+        const socket: Socket = {
+          send() {},
+          close() {},
+          serializeAttachment() {},
+          deserializeAttachment() {
+            return page;
+          },
+        };
+        await this.friendChat(
+          socket,
+          page,
+          action.id,
+          action.text,
+          undefined,
+          undefined,
+          false,
+          async (seq) => {
+            accept(seq);
+          },
+        );
+      } finally {
+        accept(undefined);
+        this.pageHttpPending.delete(thread);
+        this.wakePageHttp(thread);
+      }
+    })();
+    // Native DO lifetime covers the AI reply after durable acceptance has been returned.
+    if (this.ctx.waitUntil) this.ctx.waitUntil(task.catch(() => {}));
+    else await task.catch(() => {});
+    const seq = await ack;
+    return seq
+      ? json({ ok: true, kind: "accepted", id: action.id, seq })
+      : json({ ok: false, error: "unavailable" }, 503);
+  }
+
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url);
     if (url.pathname === "/internal/hub-diagnostics")
@@ -2783,8 +3174,11 @@ export class DebugHub {
         { headers: { "cache-control": "no-store" } },
       );
     this.work.touch();
+    if (url.pathname === PAGE_CHAT_HTTP_INTERNAL_PATH) return this.pageChatHttp(req);
     if (url.pathname.startsWith("/internal/friends")) return this.friendsApi(req, url);
+    if (url.pathname === SUB_THREADS_PATH) return this.subThreadsApi(url);
     if (url.pathname === SIGNED_OUT_PATH) return this.signedOutApi(req);
+    if (url.pathname === PREFS_CHANGED_PATH) return this.prefsChangedApi(req);
     if (url.pathname === ETA_PATH) return this.etaApi(req);
     if (url.pathname === SPEND_ALERT_PATH) return this.spendApi(req);
     if (url.pathname === REVOKED_PATH) return this.tokensRevoked(req);
@@ -2829,11 +3223,22 @@ export class DebugHub {
     const embed = ticket !== null;
     if (embed && !(await this.burnTicket(ticket)))
       return new Response("forbidden", { status: 403 });
+    const chatOnly = embed && req.headers.get(PAGE_CHAT_HEADER) === "1";
+    if (
+      chatOnly &&
+      (!isSubHash(req.headers.get(SUB_THREAD_HEADER)) ||
+        !hostOrigin(req.headers.get(SUB_ORIGIN_HEADER)))
+    )
+      return new Response("forbidden", { status: 403 });
     const pair = new WebSocketPair();
     const ws = pair[1];
     this.ctx.acceptWebSocket(ws);
     // Which box client a ticket socket is (index.ts verified its origin); only ever with a ticket.
     const box = embed ? (req.headers.get(BOX_HEADER) ?? undefined) : undefined;
+    // A site-bound pill ticket (index.ts, auth.ts ticketSite): only ever with a ticket.
+    const subHash = embed ? req.headers.get(SUB_THREAD_HEADER) : null;
+    const subOrigin = embed ? hostOrigin(req.headers.get(SUB_ORIGIN_HEADER)) : null;
+    const site = isSubHash(subHash) && subOrigin ? { hash: subHash, origin: subOrigin } : undefined;
     if (control)
       await this.connectController(
         ws,
@@ -2841,7 +3246,7 @@ export class DebugHub {
         req.headers.get(TOKEN_HEADER),
         req.headers.get(EVAL_TOKEN_HEADER),
       );
-    else await this.connectPage(ws, url, who, embed, box);
+    else await this.connectPage(ws, url, who, embed, box, site, chatOnly);
     // The browser fails a socket whose offered subprotocol is not selected.
     return new Response(null, {
       status: 101,
@@ -2909,6 +3314,90 @@ export class DebugHub {
    * ask (only a page's tap does) and never carries ownerGrant. 503 when the
    * flag cannot be read: the progress hub tries again.
    */
+  /**
+   * The state tree's live words (lib/eta-reply.ts keys over DebugSessions.config):
+   * the reminders' sender name and, for a reply, its three templates. A key
+   * that cannot be read, or reads empty, keeps its default.
+   */
+  private async etaWords(
+    reply: boolean,
+  ): Promise<{ sender: string; reply: Partial<Record<ReplyState, string>>; lanes: unknown }> {
+    // The lane table (chat.lanes), for the lanes' display names; unreadable: the built-ins.
+    let lanes: unknown = [];
+    try {
+      const v = this.sessions?.config ? await this.sessions.config(LANE_TABLE_KEY) : undefined;
+      if (Array.isArray(v)) lanes = v;
+    } catch {}
+    const read = async (key: string) => {
+      try {
+        const v = this.sessions?.config ? await this.sessions.config(key) : undefined;
+        // "busy": the main Worker's rate limit, not a value.
+        return typeof v === "string" && v.trim() && v !== "busy" ? v.trim() : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    const out: { sender: string; reply: Partial<Record<ReplyState, string>>; lanes: unknown } = {
+      sender: (await read(STATE_TREE_SENDER_KEY)) ?? STATE_TREE_SENDER_DEFAULT,
+      reply: {},
+      lanes,
+    };
+    if (reply)
+      for (const s of REPLY_STATES) {
+        const v = await read(REPLY_KEYS[s]);
+        if (v) out.reply[s] = v;
+      }
+    return out;
+  }
+
+  private etaOwnerPosting: Promise<void> = Promise.resolve();
+
+  /** One rolling chat line per agent in a fixed one-minute window; receipt prompts stay separate. */
+  private async postEtaOwner(line: ChatMessage & { thread: string }, assignee: string) {
+    const run = this.etaOwnerPosting.then(async () => {
+      const key = `etaowner:${assignee}`;
+      const old = await this.ctx.storage.get<{ id: string; at: number; items: [string, string][] }>(
+        key,
+      );
+      const current =
+        old && this.now() - old.at >= 0 && this.now() - old.at < 60_000
+          ? (await this.history(OWNER_THREAD)).find((m) => m.id === old.id && m.source === "eta")
+          : undefined;
+      if (old && current && old.items.length < 16) {
+        const items = new Map(old.items);
+        items.set(line.eta!.id, line.text);
+        const next: ChatMessage = {
+          ...current,
+          text: [...items.values()].join("\n"),
+          edited: { at: this.now(), by: ETA_AGENT, count: (current.edited?.count ?? 0) + 1 },
+        };
+        await this.writeLine(undefined, next);
+        await this.chatLogUpdate(OWNER_THREAD, next);
+        await this.ctx.storage.put(key, { ...old, items: [...items] });
+        await this.tellEdit(
+          {
+            type: "edited",
+            id: next.id,
+            thread: OWNER_THREAD,
+            text: next.text,
+            raw: next.text,
+            edited: next.edited!,
+          },
+          next.to,
+        );
+        return;
+      }
+      await this.post(line);
+      await this.ctx.storage.put(key, {
+        id: line.id,
+        at: this.now(),
+        items: [[line.eta!.id, line.text]],
+      });
+    });
+    this.etaOwnerPosting = run.catch(() => {});
+    await run;
+  }
+
   private async etaApi(req: Request): Promise<Response> {
     if (req.method !== "POST") return new Response("method not allowed", { status: 405 });
     let ping: ReturnType<typeof parseEtaPing> = null;
@@ -2930,27 +3419,37 @@ export class DebugHub {
     const listeners = this.agents().filter((c) => routeTo(c.a.node, ROOT_NODE)).length;
     if (forLanes(ping) && listeners === 0)
       return Response.json({ ok: true, delivered: false, queued: true, listeners: 0 });
+    // The reminders' sender is the state tree, by its live name (chat.stateTreeSender),
+    // so "@codex: …" never reads as codex speaking. A reply is the agent's own: its name.
+    const reply = ping.kind === "reply";
+    const words = await this.etaWords(reply);
+    const re = reply ? await this.ctx.storage.get<string>(`etaline:${ping.id}`) : undefined;
     const line: ChatMessage & { thread: string } = {
       id: crypto.randomUUID().slice(0, 8),
       from: "agent",
-      label: ETA_LABEL,
-      text: etaLineText(ping, this.now()),
+      label: reply ? whoShown(ping.assignee ?? "agent", words.lanes) : words.sender,
+      text: etaLineText(ping, this.now(), words.reply, words.lanes),
       at: this.now(),
       thread: OWNER_THREAD,
       to: ROOT_NODE,
-      agentId: ETA_AGENT,
+      agentId: reply ? (ping.assignee ?? ETA_AGENT) : ETA_AGENT,
       source: "eta",
-      // The lanes' lines are quiet; the owner's (late, silent, waiting, blocked on him) are read aloud like any agent line.
-      ...(forLanes(ping) ? { quiet: true } : {}),
+      // The lanes' lines and the replies to them are quiet; the owner's (late, silent, waiting, blocked on him) are read aloud like any agent line.
+      ...(forLanes(ping) || reply ? { quiet: true } : {}),
       eta: {
         id: ping.id,
         etaAt: ping.etaAt,
         ...(ping.kind && ping.kind !== "due" ? { kind: ping.kind } : {}),
         ...(ping.code ? { code: ping.code } : {}),
         ...(ping.lane ? { lane: ping.lane } : {}),
+        ...(ping.agent ? { agent: ping.agent } : {}),
+        ...(re ? { re } : {}),
       },
     };
-    await this.post(line);
+    if (!reply && !forLanes(ping) && ping.assignee) await this.postEtaOwner(line, ping.assignee);
+    else await this.post(line);
+    // The reminder a later reply answers (eta.re): this node's latest lanes' line.
+    if (forLanes(ping)) await this.ctx.storage.put(`etaline:${ping.id}`, line.id);
     console.log(
       JSON.stringify({
         msg: "debug.eta",
@@ -3029,6 +3528,33 @@ export class DebugHub {
   }
 
   /**
+   * POST /internal/prefs-changed {user}: every open page of that account (the
+   * owner's carry `user`, a friend's thread is their id) gets `{type: "prefs"}`
+   * and pulls its settings from /api/prefs with its own sign-in. The nudge
+   * carries no values. How many pages were told.
+   */
+  private async prefsChangedApi(req: Request): Promise<Response> {
+    if (req.method !== "POST") return new Response("method not allowed", { status: 405 });
+    let body: { user?: unknown };
+    try {
+      body = (await req.json()) as typeof body;
+    } catch {
+      return Response.json({ error: "bad json" }, { status: 400 });
+    }
+    if (!isUserId(body.user)) return Response.json({ error: "expected {user}" }, { status: 400 });
+    const user = body.user;
+    const t = this.now();
+    let delivered = 0;
+    for (const { ws, a } of this.sockets("page"))
+      if (a.user === user || a.thread === user) {
+        send(ws, { type: "prefs", at: t });
+        delivered++;
+      }
+    console.log(JSON.stringify({ msg: "debug.prefs-changed", delivered }));
+    return Response.json({ ok: true, delivered });
+  }
+
+  /**
    * `session` is over (sign-out, or the main Worker says it is gone): no eval
    * grant bound to it renews any more, and the owner pages that connected
    * with it lose it (their attachment no longer names a session, so they can
@@ -3095,7 +3621,13 @@ export class DebugHub {
   /** One automatic polish at a time; a line that lands meanwhile runs it again after. */
   private autoBusy = false;
   private autoAgain = false;
-  private autoConf?: { at: number; tailMs: number; minChars: number };
+  private autoConf?: {
+    at: number;
+    tailMs: number;
+    minChars: number;
+    contextLines: number;
+    contextChars: number;
+  };
 
   /**
    * One of the owner's voice lines was kept: the hub's own polish is due once
@@ -3143,17 +3675,20 @@ export class DebugHub {
   private async autoPolishConf() {
     const t = this.now();
     if (this.autoConf && t - this.autoConf.at < AUTO_POLISH_CONF_MS) return this.autoConf;
-    const num = async (key: string, dflt: number) => {
+    // `zero`: 0 is a value (no context), not "unset".
+    const num = async (key: string, dflt: number, zero = false) => {
       try {
         const v = await this.sessions?.config?.(key);
-        return typeof v === "number" && v > 0 ? v : dflt;
+        return typeof v === "number" && (v > 0 || (zero && v === 0)) ? v : dflt;
       } catch {
         return dflt;
       }
     };
     const tailMs = await num("voice.autoPolishTailMs", AUTO_POLISH_TAIL_MS);
     const minChars = await num("voice.autoPolishMinChars", AUTO_POLISH_MIN_CHARS);
-    return (this.autoConf = { at: t, tailMs, minChars });
+    const contextLines = await num("voice.autoPolishContextLines", AUTO_POLISH_CONTEXT, true);
+    const contextChars = await num("voice.autoPolishContextChars", AUTO_POLISH_CONTEXT_TOTAL, true);
+    return (this.autoConf = { at: t, tailMs, minChars, contextLines, contextChars });
   }
 
   /**
@@ -3161,9 +3696,15 @@ export class DebugHub {
    * hub's merge, a summary) has touched yet, newest first — ended by any
    * other line, a polished one, one still being spoken, one shorter than
    * voice.autoPolishMinChars, or one more than AUTO_POLISH_RUN_MS older than
-   * the newest. Then the kept lines before it, as context.
+   * the newest. Then the kept lines before it (his and everyone's replies),
+   * newest first, as read-only context within `bounds`: a line that would pass
+   * the character budget ends it.
    */
-  private autoPolishPick(kept: [string, ChatMessage][], minChars: number) {
+  private autoPolishPick(
+    kept: [string, ChatMessage][],
+    minChars: number,
+    bounds = { lines: AUTO_POLISH_CONTEXT, chars: AUTO_POLISH_CONTEXT_TOTAL },
+  ) {
     const run: [string, ChatMessage][] = [];
     let i = 0;
     for (; i < kept.length && run.length < MERGE_LINES; i++) {
@@ -3177,12 +3718,16 @@ export class DebugHub {
       run.push(kept[i]!);
     }
     const context: { from: string; text: string }[] = [];
-    for (; i < kept.length && context.length < AUTO_POLISH_CONTEXT; i++) {
+    let chars = 0;
+    for (; i < kept.length && context.length < bounds.lines; i++) {
       const [, x] = kept[i]!;
       if (x.collapsedInto || !x.text.trim()) continue;
+      const text = x.text.slice(0, AUTO_POLISH_CONTEXT_CHARS);
+      if (chars + text.length > bounds.chars) break;
+      chars += text.length;
       context.push({
         from: x.from === "owner" ? "owner" : x.from === "agent" ? "agent" : "friend",
-        text: x.text.slice(0, AUTO_POLISH_CONTEXT_CHARS),
+        text,
       });
     }
     // Oldest first, as spoken.
@@ -3217,7 +3762,10 @@ export class DebugHub {
     if (flag === "busy") return skip("flag-busy");
     const conf = await this.autoPolishConf();
     const { kept } = await this.editable();
-    const { run, context } = this.autoPolishPick(kept, conf.minChars);
+    const { run, context } = this.autoPolishPick(kept, conf.minChars, {
+      lines: conf.contextLines,
+      chars: conf.contextChars,
+    });
     if (!run.length) return;
     if (!page.user) return skip("no-user", { lines: run.length });
     const newest = run.at(-1)![0];
@@ -3230,7 +3778,14 @@ export class DebugHub {
     }));
     const requestId = `auto:${newest.replace(/[^\w.-]/g, "-")}:${run.length}`.slice(0, 120);
     const t0 = this.now();
-    let res: { ok?: boolean; error?: string; verdict?: unknown } | undefined;
+    let res:
+      | {
+          ok?: boolean;
+          error?: string;
+          verdict?: unknown;
+          usage?: { tokensIn?: unknown; cachedIn?: unknown };
+        }
+      | undefined;
     try {
       res = (await rpc.polishLines({
         userId: page.user,
@@ -3274,6 +3829,9 @@ export class DebugHub {
         merged,
         polished,
         ms: this.now() - t0,
+        // Prefix-cache hit rate (Workers AI usage): counts only, never text.
+        ...(typeof res.usage?.tokensIn === "number" ? { tokensIn: res.usage.tokensIn } : {}),
+        ...(typeof res.usage?.cachedIn === "number" ? { cachedIn: res.usage.cachedIn } : {}),
       }),
     );
   }
@@ -3483,7 +4041,15 @@ export class DebugHub {
    * history and its audience's state. A blocked friend is told and closed.
    * Called without an identity (the unit tests' shorthand) it is an owner page.
    */
-  async connectPage(ws: Socket, url: URL, who?: Identity, ticketSocket = false, box?: string) {
+  async connectPage(
+    ws: Socket,
+    url: URL,
+    who?: Identity,
+    ticketSocket = false,
+    box?: string,
+    site?: { hash: string; origin: string },
+    chatOnly = false,
+  ) {
     // A page that says another site frames it (lib/frame-context.ts) is chat-only
     // like a ticket socket: no pairing, no Allow, no eval, no clips (defence in
     // depth: the page itself never connects from such a frame).
@@ -3506,7 +4072,39 @@ export class DebugHub {
         })
       : undefined;
     const me = sender && Object.keys(sender).length ? { sender } : {};
-    if (who && !who.owner) {
+    // A site's own thread (lib/li-thread.ts, flag ext.pill-chat-per-origin): from a
+    // site-bound pill ticket, or his lianki.com page opening one of his own sites'
+    // threads (/chat/sites, `?sub=`). Never another account's: the base is who.
+    // (Asked only when one is named: an owner page's state goes out with no wait, as before.)
+    const sub = (ticketSocket ? site : url.searchParams.has("sub"))
+      ? await this.subThreadFor(url, who, ticketSocket, site)
+      : undefined;
+    if (sub === null) return close(ws, 4404, "no such thread");
+    if (sub) {
+      if (sub.base !== OWNER_THREAD) {
+        const rec = await this.ctx.storage.get<FriendRecord>(friendKey(sub.base));
+        if (rec?.blocked) {
+          send(ws, { type: "friend-status", status: "blocked" });
+          return close(ws, 4403, "blocked");
+        }
+      }
+      ws.serializeAttachment({
+        role: "page",
+        label,
+        thread: sub.thread,
+        ...(sub.base !== OWNER_THREAD && who ? { email: cleanLabel(who.email, 320) } : {}),
+        ...me,
+        id,
+        at: this.now(),
+        // Chat only, always: no eval, no pairing, minimal state, wherever it is opened.
+        embed: true as const,
+        ...(chatOnly ? { chatOnly: true as const } : {}),
+        // The account Li's replies here are metered to (the owner's ticket names none).
+        ...(isUserId(who?.userId) ? { user: who.userId } : {}),
+      } satisfies PageAtt);
+      const ai = await this.aiOn();
+      send(ws, { type: "friend-status", status: "open", ...(ai ? { ai: true } : {}) });
+    } else if (who && !who.owner) {
       if (!isUserId(who.userId)) return close(ws, 4403, "no identity");
       const rec = await this.ctx.storage.get<FriendRecord>(friendKey(who.userId));
       if (rec?.blocked) {
@@ -4398,7 +4996,7 @@ export class DebugHub {
       );
       // A friend's line is always their own thread's: no node addressing there.
       // Its attachment (the page selection) stays on the sender's own thread.
-      // Files are the owner's only (the upload is owner-only): a friend's refs are dropped.
+      // A friend's files are kept only once checked as their account's own (friendChat).
       return this.deliverChat(ws, page.thread, m.id, async (accepted) => {
         // The repetition guard (stt-repeat.ts), for any client: a voice line that is a
         // decoding loop is cut back to its head, or accepted and never posted.
@@ -4435,6 +5033,8 @@ export class DebugHub {
             m.scene,
             m.source === "stt",
             accepted,
+            m.attachments,
+            m.source === "stt" && !!m.speakerProof?.length,
           );
         const line = async (speaker: SpeakerTag | undefined) => {
           // An echo (his other phone, or Li read aloud and heard back): kept aside, not posted.
@@ -4527,9 +5127,18 @@ export class DebugHub {
           // An echo is never polished (nor read back): it was not posted.
           const posted = await line(speaker);
           await accepted(typeof posted === "number" ? posted : undefined);
-          if (posted !== false && m.source === "stt") this.autoPolishSoon(page);
+          const standard =
+            typeof posted === "number" &&
+            (await this.standardReply(
+              page,
+              { id: m.id, at: t, spoken: m.source === "stt" },
+              m.context,
+              m.scene,
+              m.source === "stt" && !!m.speakerProof?.length && !speaker,
+            ));
+          if (!standard && posted !== false && m.source === "stt") this.autoPolishSoon(page);
           // A new line of his: Li may answer it if no lane does (owner-ai.ts).
-          if (typeof posted === "number")
+          if (!standard && typeof posted === "number")
             await this.ownerAi.line(
               {
                 id: m.id,
@@ -4612,9 +5221,26 @@ export class DebugHub {
     scene?: SttScene,
     spoken = false,
     accepted?: (seq?: number) => Promise<void>,
+    attachments?: AttachmentRef[],
+    unverifiedProof = false,
   ) {
     const t = this.now();
-    const userId = page.thread;
+    // A site's thread (lib/li-thread.ts) is its account's: blocks, the rate and the
+    // friend record go by the account; the line stays in the site's thread.
+    const thread = page.thread;
+    const userId = parseSubThread(thread)?.base ?? thread;
+    if (userId === OWNER_THREAD)
+      return this.ownerSiteChat(
+        page,
+        id,
+        text,
+        t,
+        context,
+        scene,
+        spoken,
+        accepted,
+        unverifiedProof,
+      );
     const rec = await this.ctx.storage.get<FriendRecord>(friendKey(userId));
     if (rec?.blocked) {
       await this.rejectChat(ws, page.thread, id, "blocked");
@@ -4647,25 +5273,174 @@ export class DebugHub {
       console.log(JSON.stringify({ msg: "debug.friend-new", userId, email }));
       for (const l of this.listeners()) send(l.ws, { type: "friend-new", userId, email, at: t });
     }
+    // Files: only those the main Worker says are this account's own (no cross-account ids).
+    const files = attachments?.length ? await this.ownFiles(userId, attachments) : [];
     const seq = await this.post({
       id,
       from: "friend",
       label: page.label,
       text,
       at: t,
-      thread: userId,
+      thread,
       email,
       ...(page.sender ? { sender: page.sender } : {}),
       ...(context ? { context } : {}),
+      ...(files.length ? { attachments: files } : {}),
       ...(spoken ? { source: "stt", ...(scene ? { scene } : {}) } : {}),
     });
     await accepted?.(seq);
+    if (await this.standardReply(page, { id, at: t, spoken }, context, scene, unverifiedProof))
+      return;
     // The owner's thread never gets here (OWNER_THREAD lines go to the owner's lanes).
     const ai = await this.aiState();
     if (ai === "on") await this.aiReply(page, email, t, context, scene, id);
     // The AI could not even be asked: the page says so, rather than leave the line unanswered.
     else if (ai === "unsure")
       for (const { ws } of this.pages(page.thread)) send(ws, { type: "ai-failed" });
+  }
+
+  /**
+   * Of the refs a user's page sent, those the main Worker vouches are that
+   * account's own stored files (DebugSessions.threadFiles), as stored. No
+   * binding, an older main Worker, an error or a refusal: none (fail closed;
+   * the line itself still goes). Ids counted in the log, never names.
+   */
+  private async ownFiles(userId: string, sent: AttachmentRef[]): Promise<AttachmentRef[]> {
+    const rpc = this.sessions?.threadFiles;
+    if (!rpc) return [];
+    try {
+      const kept = verifiedRefs(sent, await rpc({ userId, ids: sent.map((a) => a.id) }));
+      if (kept.length !== sent.length)
+        console.log(
+          JSON.stringify({ msg: "debug.files-dropped", sent: sent.length, kept: kept.length }),
+        );
+      return kept;
+    } catch (e) {
+      rpcFailed("threadFiles", e, "check");
+      return [];
+    }
+  }
+
+  /**
+   * His line in one of his sites' threads (lib/li-thread.ts): kept there, never
+   * in his own thread, and answered by Li with that thread's lines alone. No
+   * friend record and no rate, as in his own thread; no lane hears it (post).
+   */
+  private async ownerSiteChat(
+    page: PageAtt,
+    id: string,
+    text: string,
+    t: number,
+    context?: ChatContext,
+    scene?: SttScene,
+    spoken = false,
+    accepted?: (seq?: number) => Promise<void>,
+    unverifiedProof = false,
+  ) {
+    const seq = await this.post({
+      id,
+      from: "owner",
+      label: page.label,
+      text,
+      at: t,
+      thread: page.thread,
+      ...(page.sender ? { sender: page.sender } : {}),
+      ...(context ? { context } : {}),
+      ...(spoken ? { source: "stt", ...(scene ? { scene } : {}) } : {}),
+    });
+    await accepted?.(seq);
+    if (await this.standardReply(page, { id, at: t, spoken }, context, scene, unverifiedProof))
+      return;
+    const ai = await this.aiState();
+    if (ai === "on") await this.aiReply(page, "", t, context, scene, id);
+    else if (ai === "unsure")
+      for (const { ws } of this.pages(page.thread)) send(ws, { type: "ai-failed" });
+  }
+
+  /**
+   * Which site thread a page joins (lib/li-thread.ts): undefined = not one (its
+   * account's own thread, as before), null = refuse. A ticket socket's comes from
+   * its site-bound ticket (index.ts verified it, and that the frame named the
+   * same origin); its record (`subt:`) is kept with the origin, for his list. A
+   * lianki.com page asks with `?sub=<hash>`: only while the flag is on, and only
+   * for a thread the hub already holds under that page's own account.
+   */
+  private async subThreadFor(
+    url: URL,
+    who: Identity | undefined,
+    ticketSocket: boolean,
+    site?: { hash: string; origin: string },
+  ): Promise<{ thread: string; base: string } | null | undefined> {
+    // No identity is the unit tests' owner page, as elsewhere.
+    const base = who && !who.owner ? who.userId : OWNER_THREAD;
+    if (base !== OWNER_THREAD && !isUserId(base)) return null;
+    if (ticketSocket) {
+      if (!site) return undefined;
+      const thread = subThread(base, site.hash);
+      const key = subRecordKey(thread);
+      const rec = await this.ctx.storage.get<SubThreadRecord>(key);
+      // One hash, one origin: anything else is refused, never merged.
+      if (rec && rec.origin !== site.origin) return null;
+      const t = this.now();
+      await this.ctx.storage.put(key, {
+        origin: site.origin,
+        firstAt: rec?.firstAt ?? t,
+        at: t,
+      } satisfies SubThreadRecord);
+      return { thread, base };
+    }
+    const want = url.searchParams.get("sub");
+    if (want === null) return undefined;
+    if (!isSubHash(want)) return null;
+    let on: unknown = false;
+    try {
+      on = await this.flagValue(PER_ORIGIN_FLAG);
+    } catch {}
+    if (on !== true) return null;
+    const thread = subThread(base, want);
+    return (await this.ctx.storage.get<SubThreadRecord>(subRecordKey(thread)))
+      ? { thread, base }
+      : null;
+  }
+
+  /** An account's site threads, newest first, each with its last line (at most 100). */
+  async subThreads(base: string): Promise<SiteThread[]> {
+    if (base !== OWNER_THREAD && !isUserId(base)) return [];
+    const recs = await this.ctx.storage.list<SubThreadRecord>({
+      prefix: subRecordKey(`${base}~`),
+    });
+    const out: SiteThread[] = [];
+    for (const [key, rec] of recs) {
+      const thread = key.slice(subRecordKey("").length);
+      const sub = parseSubThread(thread);
+      if (!sub || sub.base !== base || !hostOrigin(rec?.origin)) continue;
+      const [last] = (
+        await this.ctx.storage.list<ChatMessage>({
+          prefix: threadKeys(thread).prefix,
+          reverse: true,
+          limit: 1,
+        })
+      ).values();
+      out.push({
+        id: sub.hash,
+        origin: rec.origin,
+        firstAt: rec.firstAt,
+        at: Math.max(rec.at, last?.at ?? 0),
+        ...(last ? { last: { text: last.text.slice(0, 200), from: last.from, at: last.at } } : {}),
+      });
+    }
+    return out.sort((a, b) => b.at - a.at).slice(0, 100);
+  }
+
+  /** GET /internal/sub-threads?base=: the main Worker's /api/chat/sites (it checked the session). */
+  private async subThreadsApi(url: URL): Promise<Response> {
+    const base = url.searchParams.get("base") ?? "";
+    if (base !== OWNER_THREAD && !isUserId(base))
+      return Response.json({ error: "bad base" }, { status: 400 });
+    return Response.json(
+      { threads: await this.subThreads(base) },
+      { headers: { "cache-control": "no-store" } },
+    );
   }
 
   /**
@@ -4738,6 +5513,69 @@ export class DebugHub {
    * The reply is dropped when an agent (a lane) posted in this thread after
    * the line, or a newer line started its own turn: a human reply wins.
    */
+  private async standardOn() {
+    // An older main Worker has no model RPC: do not ask it for flags either.
+    if (!this.sessions?.partnerReply) return false;
+    return (
+      (await this.flagValue(PARTNER_STANDARD_FLAG).catch(() => false)) === true &&
+      (await this.aiOn())
+    );
+  }
+
+  private async standardReply(
+    page: PageAtt,
+    line: TurnLine,
+    context?: ChatContext,
+    scene?: SttScene,
+    unverifiedProof = false,
+  ) {
+    if (!(await this.standardOn())) return false;
+    this.ownerAi.cancel();
+    if (line.spoken) {
+      const source = (await this.history(page.thread)).find((m) => m.id === line.id);
+      // Already handled by the shared flow, even when it stays silent: never
+      // fall through to a legacy reply or start a turn from unconfirmed audio.
+      if (!source) return true;
+      const [needsName, names] = await Promise.all([
+        this.sessions?.config?.(OWNER_SPOKEN_NEEDS_NAME_KEY).catch(() => undefined),
+        this.sessions?.config?.(OWNER_LI_NAMES_KEY).catch(() => undefined),
+      ]);
+      const reason = standardVoiceSkip(
+        { ...source, text: source.raw ?? source.text },
+        {
+          needsName: typeof needsName === "boolean" ? needsName : OWNER_SPOKEN_NEEDS_NAME,
+          liNames:
+            Array.isArray(names) && names.every((n) => typeof n === "string")
+              ? names
+              : OWNER_LI_NAMES,
+          continuation: this.standardTurns.pendingSpeech(page.thread),
+          // Friend/site paths do not establish the Mac key as an account's
+          // identity. A supplied but unsupported or invalid proof is not the
+          // same as a device that supplied no proof at all.
+          unverifiedProof,
+        },
+      );
+      if (reason) {
+        console.log(JSON.stringify({ msg: "partner.standard-skip", reason }));
+        return true;
+      }
+    }
+    const [value, wait] = await Promise.all([
+      this.sessions?.config?.(PARTNER_TURN_DELAY_KEY).catch(() => undefined),
+      this.sessions?.config?.(PARTNER_TURN_WAIT_KEY).catch(() => undefined),
+    ]);
+    const delay =
+      typeof value === "number" && Number.isFinite(value) && value >= 0
+        ? Math.min(value, PARTNER_TURN_DELAY_MAX)
+        : PARTNER_TURN_DELAY_MS;
+    const maxWait =
+      typeof wait === "number" && Number.isFinite(wait) && wait >= 0
+        ? Math.min(wait, PARTNER_TURN_WAIT_MAX)
+        : PARTNER_TURN_WAIT_MS;
+    await this.standardTurns.add(page.thread, line, { page, context, scene }, delay, maxWait);
+    return true;
+  }
+
   private async aiReply(
     page: PageAtt,
     email: string,
@@ -4745,15 +5583,23 @@ export class DebugHub {
     context?: ChatContext,
     scene?: SttScene,
     msgId?: string,
+    standard?: { lines: readonly TurnLine[]; current(): boolean },
   ) {
+    if (standard && (!standard.current() || !(await this.standardOn()))) return;
     const thread = page.thread;
     const rpc = this.sessions;
     // The owner's thread (owner-ai.ts schedules it): his account is the user, metered like any.
     const owner = thread === OWNER_THREAD;
+    // One of a site's threads (lib/li-thread.ts): its account's, with its own lines alone.
+    const base = parseSubThread(thread)?.base ?? thread;
+    // His account, in his thread or one of his sites': Li answers as for him.
+    const ownerAccount = base === OWNER_THREAD;
     // A chat-only page of his (embed, box) carries no session: his other page's id.
-    const userId = owner
-      ? (page.user ?? this.pages(OWNER_THREAD).find((p) => p.a.user)?.a.user)
-      : thread;
+    const userId = ownerAccount
+      ? (page.user ??
+        this.pages(thread).find((p) => p.a.user)?.a.user ??
+        this.pages(OWNER_THREAD).find((p) => p.a.user)?.a.user)
+      : base;
     if (!isUserId(userId) || !rpc?.partnerReply) return;
     const t = this.now();
     const hour = hourOf(t);
@@ -4766,18 +5612,55 @@ export class DebugHub {
     const userMap = await this.ctx.storage.get<HourBuckets>(userKey);
     const used = windowSum(userMap, hour, win);
     const site = windowSum(siteMap, hour, win);
-    const lines = (await this.history(thread))
-      .filter((m) => m.from === (owner ? "owner" : "friend") || m.from === "agent")
-      .slice(-HISTORY_LINES)
-      // Li's own lines as its own; every other agent's attributed, never as Li's (partner-lines.ts).
-      .map(partnerHistoryLine);
-    // The newest lines within HISTORY_MAX_CHARS (the latest one always).
-    const history: typeof lines = [];
+    const recent = (await this.history(thread))
+      .filter((m) => m.from === (ownerAccount ? "owner" : "friend") || m.from === "agent")
+      .slice(-HISTORY_LINES);
+    const sourceIds = new Set(standard?.lines.map((x) => x.id));
+    const sourceLines = recent.filter((m) => sourceIds.has(m.id) && m.from !== "agent");
+    const sources = sourceLines.map((m) => ({
+      id: m.id,
+      text: (m.raw ?? m.text).slice(0, PARTNER_POLISH_LINE_CHARS),
+    }));
+    // Li's own lines as its own; every other agent's attributed, never as Li's (partner-lines.ts).
+    const lines = recent.map(partnerHistoryLine);
+    // Cache order (flag partner.stable-prompt, default on): the frozen window; unsure = the old order.
+    const stable = (await this.flagValue(PARTNER_STABLE_FLAG)) === true;
+    let history: typeof lines = [];
     let chars = 0;
-    for (const h of lines.toReversed()) {
-      if (history.length && chars + h.text.length > HISTORY_MAX_CHARS) break;
-      history.unshift(h);
-      chars += h.text.length;
+    if (stable) {
+      const keep = await this.sessions?.config?.(CHECKPOINT_KEEP_KEY).catch(() => undefined);
+      const keepPct =
+        typeof keep === "number" && keep >= 10 && keep <= 90 ? keep : CHECKPOINT_KEEP_PCT;
+      const winKey = `ai:win:${thread}`;
+      const win = advanceWindow(
+        parseWindow(await this.ctx.storage.get(winKey)),
+        recent.map((m, i) => ({ id: m.id, ...lines[i]! })),
+        { maxLines: HISTORY_LINES, maxChars: HISTORY_MAX_CHARS, keepPct },
+      );
+      await this.ctx.storage.put(winKey, win);
+      history = win.items;
+      chars = history.reduce((n, h) => n + h.text.length, 0);
+    } else {
+      // The newest lines within HISTORY_MAX_CHARS (the latest one always).
+      for (const h of lines.toReversed()) {
+        if (history.length && chars + h.text.length > HISTORY_MAX_CHARS) break;
+        history.unshift(h);
+        chars += h.text.length;
+      }
+    }
+    // His spoken lines no polish has touched yet go along for the reply's polish section:
+    // the same run the hub's own polish would take (it usually got there first, 1.5 s after he paused).
+    let polish: { id: string; text: string }[] = [];
+    if (stable && owner && (await this.flagValue(AUTO_POLISH_FLAG)) === true) {
+      const conf = await this.autoPolishConf();
+      const { run } = this.autoPolishPick((await this.editable()).kept, conf.minChars, {
+        lines: 0,
+        chars: 0,
+      });
+      polish = run
+        .slice(-PARTNER_POLISH_LINES)
+        .map(([, x]) => ({ id: x.id, text: x.text.slice(0, PARTNER_POLISH_LINE_CHARS) }));
+      chars += polish.reduce((n, l) => n + l.text.length + l.id.length, 0);
     }
     const path = page.label.split(" ")[0]?.slice(0, 300);
     const pageInfo: NonNullable<PartnerRequest["page"]> = {
@@ -4793,7 +5676,12 @@ export class DebugHub {
     const pageChars = Object.values(pageInfo).reduce((n, v) => n + (v?.length ?? 0), 0);
     // The most this call can cost: a ceiling on input tokens for everything the
     // prompt can hold (lib/partner-ai-config.ts), and every output token used.
-    const reserveIn = reserveInTokens(chars + pageChars);
+    const reserveIn = reserveInTokens(
+      chars +
+        pageChars +
+        sources.reduce((n, m) => n + m.id.length + m.text.length, 0) +
+        (standard && ownerAccount && !page.chatOnly ? 1600 : 0),
+    );
     const reserveTokens = reserveIn + MAX_OUTPUT_TOKENS;
     const reserveMicro = Math.ceil(costUsd(reserveIn, MAX_OUTPUT_TOKENS) * 1e6);
     const overUser = used + reserveTokens > caps.userTokens;
@@ -4826,9 +5714,14 @@ export class DebugHub {
     const roster = owner ? await this.rosterNow(thread).catch(() => []) : [];
     const req: PartnerRequest = {
       userId,
+      ...(page.chatOnly ? { chatOnly: true as const } : {}),
+      ...(standard ? { standard: true as const } : {}),
+      ...(standard ? { turn: sources } : {}),
       ...(msgId ? { msgId } : {}),
-      ...(owner ? { owner: true as const } : {}),
+      ...(ownerAccount ? { owner: true as const } : {}),
       ...(roster.length ? { roster } : {}),
+      ...(stable ? { stable: true as const } : {}),
+      ...(polish.length ? { polish } : {}),
       history,
       page: pageInfo,
     };
@@ -4861,7 +5754,9 @@ export class DebugHub {
       Math.ceil(costUsd(tokensIn, tokensOut) * 1e6) - reserveMicro,
       win,
     );
-    const stale = this.aiTurn.get(thread) !== turn || (this.agentAt.get(thread) ?? 0) >= lineAt;
+    const stale =
+      this.aiTurn.get(thread) !== turn ||
+      (standard ? !standard.current() : (this.agentAt.get(thread) ?? 0) >= lineAt);
     // Token counts and latency only: never the text, the user or the page.
     console.log(
       JSON.stringify({
@@ -4873,6 +5768,10 @@ export class DebugHub {
               tokensOut,
               model: res.model,
               ...(res.charged !== undefined ? { charged: res.charged } : {}),
+              // Prefix-cache hits (Workers AI usage) and the reply's polish: counts only.
+              ...(stable ? { stable: true } : {}),
+              ...(res.cachedIn !== undefined ? { cachedIn: res.cachedIn } : {}),
+              ...(res.polish?.length ? { polishLines: res.polish.length } : {}),
             }
           : { error: res.error }),
         ...(res.ms !== undefined ? { ms: res.ms } : {}),
@@ -4893,18 +5792,69 @@ export class DebugHub {
         for (const { ws } of this.pages(thread)) send(ws, { type: "ai-failed" });
       return;
     }
-    if (stale) return;
+    // Settle an already-started call above, but never apply its optional
+    // standard-flow polish after the switch went off or its turn was replaced.
+    if (standard && (!standard.current() || !(await this.standardOn()))) return;
+    // Legacy polish still stands on its own when a lane's reply made Li stale.
+    if (owner && res.polish?.length) await this.liPolish(polish, res.polish);
+    if (stale || (standard && (!standard.current() || !(await this.standardOn())))) return;
+    const targets = [
+      ...new Set(
+        sources.flatMap((m) => {
+          const route = routeLine(m.text);
+          return route.addressed ? route.lanes : [];
+        }),
+      ),
+    ];
+    const seqs = sourceLines.map((m) => m.seq).filter((n): n is number => typeof n === "number");
     await this.post({
       id: crypto.randomUUID().slice(0, 8),
       from: "agent",
       label: PARTNER_AI_LABEL,
       text: res.text,
+      ...(standard && sources.length
+        ? {
+            coordination: {
+              v: 1 as const,
+              state: "answered" as const,
+              from: ownerAccount ? ("owner" as const) : ("friend" as const),
+              sources,
+              targets,
+              summary: res.handoff || sources.map((m) => m.text).join("\n"),
+              ...(seqs.length ? { fromSeq: Math.min(...seqs), throughSeq: Math.max(...seqs) } : {}),
+            },
+          }
+        : {}),
       at: this.now(),
       thread,
       email,
       // In his thread: the main lane's (Li's) avatar and voice.
       ...(owner ? { lane: "main" as const } : {}),
     });
+  }
+
+  /**
+   * Li's polish section, through the same edit path as the hub's own polish
+   * (`polishLine`, stamped `by: "auto"`: raw kept for undo, the read-back
+   * fired). Only the ids sent, and only a line that still reads as sent and
+   * that no polish touched meanwhile (the hub's own, an agent's): never twice.
+   */
+  private async liPolish(
+    sent: readonly { id: string; text: string }[],
+    edits: readonly { id: string; text: string }[],
+  ) {
+    const now = new Map((await this.editable()).kept.map(([, x]) => [x.id, x]));
+    let polished = 0;
+    for (const e of edits) {
+      const was = sent.find((l) => l.id === e.id);
+      const x = now.get(e.id);
+      if (!was || !x || x.text !== was.text || polishStands(x) || x.collapsedInto || x.passage)
+        continue;
+      if (!(await this.polishLine({ id: e.id, text: e.text }, AUTO_POLISH_BY))) polished++;
+    }
+    console.log(
+      JSON.stringify({ msg: "partner.polish", sent: sent.length, edits: edits.length, polished }),
+    );
   }
 
   /**

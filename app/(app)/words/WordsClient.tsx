@@ -76,6 +76,7 @@ import { usePreferredLangs } from "@/lib/use-preferred-langs";
 import { planArrange } from "@/lib/words/arrange";
 import {
   buildAddTree,
+  ancestorKeys,
   loadAddOpen,
   saveAddOpen,
   toggleOpenKey,
@@ -1988,7 +1989,9 @@ function useListParam(base: string): [string | null, (id: string | null) => void
     const kept = ui.getState().listId;
     // The Word lists card on /home comes for the "Add a list" tree, not this
     // tab's list.
-    const forAdding = location.hash === `#${WORDS_ADD_HASH}`;
+    // So does a link to one deck (?deck=<catalogue id>, from /roadmap).
+    const forAdding =
+      location.hash === `#${WORDS_ADD_HASH}` || new URLSearchParams(location.search).has("deck");
     if (first === null && kept && !forAdding) {
       const url = new URL(location.href);
       url.searchParams.set("list", kept);
@@ -2884,6 +2887,27 @@ function ListPicker({
       saveAddOpen(config.base, n);
       return n;
     });
+  // A link to one catalogue deck (/words?deck=<id>, e.g. from /roadmap): a
+  // deck he has opens; one he has not is ticked, its branch unfolded and the
+  // tree scrolled to, so one tap on "Add selected" adds it. Once per link.
+  useEffect(() => {
+    const url = new URL(location.href);
+    const deck = url.searchParams.get("deck");
+    if (!deck) return;
+    url.searchParams.delete("deck");
+    history.replaceState(history.state, "", url);
+    const have = lists.find((l) => l.source === deck && !isGroup(l));
+    if (have) return onOpen(have.id);
+    const above = ancestorKeys(addTree, deck);
+    if (!above) return;
+    setTicked(new Set([deck]));
+    setOpenKeys((s) => new Set([...s, ...above]));
+    requestAnimationFrame(() =>
+      document.getElementById(WORDS_ADD_HASH)?.scrollIntoView({ block: "start" }),
+    );
+    // Once, on arrival: later changes to the lists must not reopen it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [addedNow, setAddedNow] = useState<AddedNow | null>(null);
   const fresh = useMemo(() => new Set(addedNow?.ids ?? []), [addedNow]);
   /** A built-in list's name in the toast: a phrase deck by its scenario. */
@@ -3961,6 +3985,7 @@ export function Study({
   const nativeText = useIntlayer("words-native-audio");
   useEffect(() => setNativeSource(null), [row]);
   const speech = useSpeech(serverVoice, setNativeSource, nativeAudio);
+  const nativeProgress = speech.nativeClient?.progress;
   const { locale } = useLocale();
   /** What a tap, a hold or the focus reads: word → example → meaning (the row's order). */
   const partsOf = useCallback(
@@ -4465,7 +4490,10 @@ export function Study({
       else if (e.code === "Escape") undo(true);
       else if (e.key === "?") setHelp((h) => !h);
       else if (e.code === "KeyV") speech.toggle();
-      else if (e.code === "KeyE") setShowAll((v) => !v);
+      else if (e.code === "KeyR") {
+        const it = queue[currentRow()];
+        if (it) speech.once(partsOf(it), true);
+      } else if (e.code === "KeyE") setShowAll((v) => !v);
       else if (e.code === "KeyG") {
         // Back, once the list is done (the way back has the focus by then).
         if (loading || loadError || !listDone(listNow())) return;
@@ -5468,17 +5496,6 @@ export function Study({
           </button>
           <span className="font-medium">{title}</span>
           {scope?.toolbar}
-          <NativeAudioProgress progress={speech.nativeClient?.progress} />
-          {nativeSource && (
-            <span
-              className="text-xs opacity-70"
-              role="status"
-              aria-live="polite"
-              data-native-audio-source={nativeSource}
-            >
-              {nativeSource === "original" ? nativeText.original : nativeText.synthetic}
-            </span>
-          )}
           <button
             ref={settingsBtn}
             // Tapped seven times fast for debug: iOS must not turn that into a
@@ -5531,6 +5548,28 @@ export function Study({
             )}
           </span>
         </div>
+        {(nativeSource || (nativeProgress && nativeProgress.phase !== "idle")) && (
+          // Audio feedback floats below the toolbar; downloads and source
+          // changes must not wrap its controls or move the study list.
+          <div
+            className="pointer-events-none absolute inset-x-3 top-full flex justify-end sm:inset-x-8"
+            data-native-audio-status
+          >
+            <div className="lk-glass flex min-w-0 max-w-full items-center gap-3 rounded-b-lg px-2 py-1">
+              <NativeAudioProgress progress={nativeProgress} />
+              {nativeSource && (
+                <span
+                  className="min-w-0 truncate text-xs opacity-70"
+                  role="status"
+                  aria-live="polite"
+                  data-native-audio-source={nativeSource}
+                >
+                  {nativeSource === "original" ? nativeText.original : nativeText.synthetic}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
         {syncError && (
           <div className="text-red-500 text-sm mt-1">
             {fill(text.couldntLoadMore.value, { error: reasonText(whyText, syncError) })}

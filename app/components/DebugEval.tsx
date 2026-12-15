@@ -39,6 +39,7 @@ import { PARTNER_SUBPROTOCOL } from "@/lib/stt-ticket";
 import { chatExtra } from "@lianki/debug-chat/chat-ui-locales";
 import { setRepeatLimits } from "@lianki/debug-chat/stt-repeat";
 import { setGuardLimits } from "@lianki/debug-chat/stt-guard";
+import { setShortAnswerLimits } from "@lianki/debug-chat/short-answer";
 import { setOwnerRoutes } from "@lianki/debug-chat/owner-routes";
 import { setVadThresholds } from "@lianki/debug-chat/adaptive";
 import { dispatchChatUi } from "@lianki/debug-chat/ui-cue";
@@ -61,7 +62,7 @@ import {
 import { markWithdrawn } from "@lianki/debug-chat/speak-rules";
 import { setLexicon } from "@lianki/debug-chat/lexicon";
 import { setLaneTable } from "@lianki/debug-chat/voices";
-import { setPhoneticMaxNear } from "@lianki/debug-chat/lane-phonetic";
+import { setPhoneticMaxNear, setPhoneticOwnSyllables } from "@lianki/debug-chat/lane-phonetic";
 import { setOtherAvatar, setOtherAvatarBelow } from "@lianki/debug-chat/avatar-rules";
 import { setSpeakerAvatars } from "@lianki/debug-chat/cluster-avatar";
 import { waitText } from "@/lib/wait-text";
@@ -78,7 +79,9 @@ import {
   createAudioSyncHub,
 } from "@lianki/debug-chat/audio-sync-hub";
 import { cloudOut, existingCtx } from "@lianki/debug-chat/voice-out";
+import { setLocalTtsFallbacks } from "@lianki/debug-chat/local-tts-fallback";
 import { voiceLatency } from "@lianki/debug-chat/latency";
+import { messageTelemetry } from "@lianki/debug-chat/message-telemetry";
 import { pageScene } from "@lianki/debug-chat/scene";
 import { liveTreeSource, progressSocketUrl } from "@/lib/progress-tree";
 import { TABS_CHANNEL, joinTabs } from "@lianki/debug-chat/debug-chat-tabs";
@@ -193,6 +196,8 @@ export type PartnerStrings = ChatStrings & {
   unavailable: string;
   /** The inbox's one-tap import of an Anki package (.apkg) as a deck (lib/inbox/client.ts). */
   importDeck: string;
+  /** An upload refused for a full file space, with {used} and {max} (lib/inbox/client.ts). */
+  storageFull?: string;
   /** The AI replies on a friend's thread (docs/partner-ai.md): empty-log hint, status, two warnings. */
   aiHint: string;
   aiStatus: string;
@@ -217,6 +222,7 @@ export function DebugEval({
   partnerOpen = false,
   dev = false,
   etaBar = false,
+  webgpuStt,
   fullScreen = false,
   liHub = false,
   echoReports = false,
@@ -232,6 +238,7 @@ export function DebugEval({
   mergeReopenSec,
   playAudio = false,
   lineReplay = false,
+  messageWidgets = false,
   box = null,
   account = null,
   cacheLines = 0,
@@ -255,7 +262,7 @@ export function DebugEval({
    * Flag `voice.polish-readback` + dev: a voice line an agent polished is read
    * back once in his cloned voice (polish-readback.ts); config voice.cloneTimeoutMs. None: off.
    */
-  polishReadback?: { on: boolean; timeoutMs?: number };
+  polishReadback?: { on: boolean; timeoutMs?: number; personVoices?: string[] };
   /**
    * The signed-in account's id, from the server's session (null: a guest). It
    * keys the device's copy of the chat (lib/chat-cache.ts) and gates the
@@ -288,6 +295,9 @@ export function DebugEval({
   dev?: boolean;
   /** Flag chat.eta-bar (lib/eta-ping.ts): the ETA bar on the owner's chat, and its pings. */
   etaBar?: boolean;
+  webgpuStt?:
+    | boolean
+    | { enabled: boolean; modelUrl?: string; cacheMb?: number; idleUnloadMs?: number };
   /** `partner.fullscreen` on: the chat's full screen for every chat user (off: the owner only). */
   fullScreen?: boolean;
   /** Flag `voice.li-hub`: on the owner's pages, Li's sound hub observes (docs/li-sound-hub.md). */
@@ -304,6 +314,8 @@ export function DebugEval({
    * a ▶ and may play by themselves (docs/li-sound-hub.md, "Playing audio from an agent").
    */
   playAudio?: boolean;
+  /** Flag `chat.message-widgets` (audience owner): a paired agent's widget blocks render. */
+  messageWidgets?: boolean;
   /**
    * Flags `chat.line-replay` + `voice.recordings` (audience owner): his own spoken
    * line's details offer "Play original audio" (docs/recordings.md, "Replay from the chat").
@@ -316,6 +328,8 @@ export function DebugEval({
   setLaneTable(publicCfg("chat.lanes"));
   // How near a lane name may sound and still be that name (lane-phonetic.ts): live, no deploy.
   setPhoneticMaxNear(publicCfg("lanes.phoneticMaxNear"));
+  // How long a heard spelling must be to need no mark after it (lane-phonetic.ts): live, no deploy.
+  setPhoneticOwnSyllables(publicCfg("lanes.phoneticOwnSyllables"));
   // Undecided voice lines well under his print get another voice's avatar (avatar-rules.ts).
   setOtherAvatarBelow(publicCfg("voice.otherAvatarBelow"));
   setOtherAvatar(publicCfg("voice.otherAvatar"), publicCfg("voice.otherAvatarName"));
@@ -341,15 +355,45 @@ export function DebugEval({
     },
   });
   setGuardLimits({ minSpeechMs: publicCfg("stt.guardMinSpeechMs") });
+  // Short spoken answers kept past the noise gates (short-answer.ts): live, no deploy.
+  setShortAnswerLimits({
+    maxChars: publicCfg("stt.shortAnswerMaxChars"),
+    maxWordChars: publicCfg("stt.shortAnswerMaxWordChars"),
+    minSpeechMs: publicCfg("stt.shortAnswerMinSpeechMs"),
+    words: publicCfg("stt.shortAnswerWords"),
+  });
   // The owner's default speech routes (owner-routes.ts, read by local-stt.ts): live, no deploy.
   setOwnerRoutes(publicCfg("stt.ownerRoutes"));
   setCloudVoices(cloudVoices);
+  // Existing local voices only for developer diagnostics; other accounts never
+  // start probing a private network because a cloud model was retired.
+  setLocalTtsFallbacks(dev ? publicCfg("voice.localFallbacks") : {});
   setTalkOver(talkOver);
   // What this page reads aloud goes to the hub for the cross-device echo match (play-report.ts).
   setEchoReports(echoReports);
   // Read with the cloud voice while the mic is open (aec.ts): the echo canceller hears it.
   setCloudWhileMic(publicCfg("voice.cloudWhileMic"));
   setPolishReadback(readback);
+  const telemetrySamplePct = publicCfg("chat.telemetrySamplePct");
+  const telemetryFlushMs = publicCfg("chat.telemetryFlushMs");
+  const telemetryBatchSize = publicCfg("chat.telemetryBatchSize");
+  // Developer diagnostics only; account changes discard the previous account's samples.
+  useEffect(() => {
+    const metrics = messageTelemetry();
+    metrics.configure({
+      sampleRate: telemetrySamplePct / 100,
+      flushMs: telemetryFlushMs,
+      batchSize: telemetryBatchSize,
+      log: dev && account && !box ? devLog : null,
+    });
+    const flush = () => metrics.flush();
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      // Discard on account changes; never upload one account's samples using another session.
+      metrics.configure({ log: null });
+    };
+  }, [dev, account, box, telemetrySamplePct, telemetryFlushMs, telemetryBatchSize]);
   const openRef = useRef(partnerOpen);
   openRef.current = partnerOpen;
   const devRef = useRef(dev);
@@ -1033,6 +1077,14 @@ export function DebugEval({
           if (mode === "active" || mode === "passive" || mode === "ignored") mic?.wake?.(mode);
           return;
         }
+        if (msg.type === "prefs") {
+          // The account's settings changed from outside this page (an agent's
+          // lianki_settings_set): pull them now (lib/prefs/client.ts, docs/prefs-sync.md).
+          const sync = (globalThis as { __lkPrefSync?: { pull?: () => Promise<unknown> } })
+            .__lkPrefSync;
+          void sync?.pull?.();
+          return;
+        }
         if (msg.type === "ui") {
           // The agent changes the chat's view, shown as it happens (ui-cue.ts).
           dispatchChatUi(window, msg);
@@ -1183,6 +1235,12 @@ export function DebugEval({
         if (msg.type === "chat" && msg.message && typeof msg.message === "object") {
           const m = withLane(msg.message as ChatMessage);
           if (typeof m.text !== "string" || typeof m.id !== "string") return;
+          messageTelemetry().received({
+            id: m.id,
+            from: m.from,
+            source: m.source === "stt" ? "stt" : "typed",
+            lane: m.tokenLane ?? m.agentId ?? (m.from === "agent" ? m.label : undefined),
+          });
           outbox.acknowledge(acknowledgedChatIds([m]));
           recovered.observe(m.seq);
           setMessages((list) => trimHistory(recovered.merge(list, [m])));
@@ -1496,9 +1554,11 @@ export function DebugEval({
       const wakeReason = wake ? mic?.wakeReason : undefined;
       // The page selection attached with the + menu (bounded as the hub bounds it).
       const context = cleanContext(opts?.context);
-      // Files from the owner's inbox (lib/inbox/client.ts): refs only, the bytes are in R2.
+      // Files from the signed-in account's own file space (lib/inbox/client.ts): refs
+      // only, the bytes are in R2. Every account (owner 2026-11-26); the hub keeps a
+      // non-owner's refs only after checking each id is that thread's account's own.
       const attachments =
-        owner && friend === null ? cleanAttachments(opts?.attachments) : undefined;
+        account || (owner && friend === null) ? cleanAttachments(opts?.attachments) : undefined;
       // Where a voice line was spoken (path, title, screen text): its polish draws on it.
       const scene = opts?.source === "stt" ? pageScene() : undefined;
       // When it was spoken on the hub's clock: the hub lines it up with what his devices read aloud.
@@ -1521,6 +1581,7 @@ export function DebugEval({
       });
       if (!accepted) return false;
       const id = outbox.items().at(-1)!.id;
+      messageTelemetry().sent({ id, source: opts?.source === "stt" ? "stt" : "typed" });
       if (attachments)
         linkInboxLine(
           attachments.map((a) => a.id),
@@ -1602,10 +1663,16 @@ export function DebugEval({
   }, [treeOn]);
   // The chat inbox's host side (lib/inbox/client.ts): an Anki package imports in one tap.
   const importDeck = strings?.importDeck ?? "Import as a deck";
+  const storageFull = strings?.storageFull;
   const accountFiles = useMemo(
     () =>
-      inboxFiles({ importDeck, go: (path) => router.push(path), account: account ?? undefined }),
-    [importDeck, router, account],
+      inboxFiles({
+        importDeck,
+        go: (path) => router.push(path),
+        account: account ?? undefined,
+        ...(storageFull ? { storageFull } : {}),
+      }),
+    [importDeck, router, account, storageFull],
   );
   if (!live && !toast && !chat) return null;
   return (
@@ -1737,6 +1804,7 @@ export function DebugEval({
             strings={friendStrings}
             treeSource={treeOn ? ownerTree : undefined}
             etaBar={etaOn && treeOn && !!ownerTree}
+            webgpuStt={owner && !isFriend ? webgpuStt : false}
             // This page's ETA timer went off: the hub pings the agent at most once per estimate.
             onEtaDue={(id) => ownerTree?.send({ type: "eta", id })}
             treeRepo="snolab/lianki"
@@ -1764,6 +1832,8 @@ export function DebugEval({
             pttMaxCaptureMs={pttMaxCaptureMs}
             mergeReopenSec={mergeReopenSec}
             playAudio={playOn}
+            messageWidgets={messageWidgets}
+            widgetHtmlMaxPx={publicCfg("chat.widgetHtmlMaxPx")}
             // His own recordings, behind the same gate as /my/recordings (the route checks it again).
             lineReplay={lineReplay && dev && owner && friend === null}
             // Back leaves full screen, as it closes any overlay (docs/ui-state.md).

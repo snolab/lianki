@@ -34,7 +34,7 @@
     "test:unit": "bun test",
     "test:ext": "(cd packages/ext && bun run build) && bunx playwright test tests/extension.spec.ts",
     "test:sync": "playwright test tests/db-sync-matrix.spec.ts",
-    "build:userscript": "bunx --bun userbuild src/lianki.user.ts --outdir=public --format=iife",
+    "build:userscript": "bun scripts/build-userscript.ts",
     "ship": "bun scripts/ship.ts",
     "scan:secrets": "gitleaks git . --no-banner --redact",
     "dev:userscript": "bunx --bun vite --config vite.config.userscript.ts",
@@ -72,7 +72,7 @@
     "kysely-d1": "^0.4.0",
     "marked": "^17.0.4",
     "mongodb": "^7.1.0",
-    "next": "16.4.1",
+    "next": "16.4.6",
     "next-intlayer": "^8.2.3",
     "octokit": "^5.0.5",
     "onnxruntime-web": "1.27.0",
@@ -132,6 +132,7 @@
     "kysely": "0.28.17"
   },
   "patchedDependencies": {
-    "miniflare@5.20261012.0-beta": "patches/miniflare@5.20261012.0-beta.patch"
+    "miniflare@5.20261012.0-beta": "patches/miniflare@5.20261012.0-beta.patch",
+    "mongodb-memory-server-core@11.1.0": "patches/mongodb-memory-server-core@11.1.0.patch"
   }
 }

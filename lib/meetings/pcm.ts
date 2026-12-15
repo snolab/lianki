@@ -66,7 +66,12 @@ export function toMono(channels: readonly Float32Array[]): Float32Array {
 
 /** A small fan-out for PCM listeners; a throwing listener never stops the others. */
 export class PcmHub {
-  private readonly fs = new Set<(f: PcmFrame) => void>();
+  private readonly fs: Set<(f: PcmFrame) => void>;
+  // Set here, not as a field initializer: bun's coverage counts an initializer
+  // as a function it never marks run, failing the 90% gate.
+  constructor() {
+    this.fs = new Set();
+  }
   on(f: (f: PcmFrame) => void): () => void {
     this.fs.add(f);
     return () => void this.fs.delete(f);

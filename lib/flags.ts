@@ -101,11 +101,48 @@ export interface FlagDef {
   /**
    * Who it reaches once ON, when that is not every user. /dev/flags only counts
    * a flag as shipped (on for everyone) without this. Default: every user.
+   * - "owner": `dev` holders; each call site checks `isDev` itself.
+   * - "allowlist": the flag's own list (a /dev page); the call site checks it.
+   * - "insider": `isInsider` (the `insider` grant, or `admin`). Read it with
+   *   flagOnFor (lib/flag-audience.ts), which applies the audience for you.
+   *   Insiders first: ship with `audience: "insider"`, then delete the line to
+   *   reach everyone (docs/feature-flags.md, "Insiders first").
    */
-  audience?: "owner" | "allowlist";
+  audience?: FlagAudience;
 }
 
+export type FlagAudience = "owner" | "allowlist" | "insider";
+
+/**
+ * The audience badge on each /dev/flags row (owner-only and Chinese only, like
+ * the rest of that page), with a context line so it is never translated or
+ * reworded on its own (docs/i18n.md). A flag without `audience` has no badge.
+ */
+export const AUDIENCE_LABELS = {
+  owner: {
+    zh: "仅开发者",
+    context:
+      "Small badge beside a switch's name on the owner's /dev/flags page: once on, the switch reaches only accounts holding the dev permission, not every user.",
+  },
+  allowlist: {
+    zh: "仅名单内",
+    context:
+      "Small badge beside a switch's name on the owner's /dev/flags page: once on, the switch reaches only the accounts on that switch's own allow list.",
+  },
+  insider: {
+    zh: "仅内测用户",
+    context:
+      "Small badge beside a switch's name on the owner's /dev/flags page: once on, the switch reaches only insiders (accounts given the insider permission at /dev/permissions, plus admins) — a feature shipped to insiders first.",
+  },
+} as const satisfies Record<FlagAudience, { zh: string; context: string }>;
+
 export const FLAGS = {
+  "partner.standard-flow": {
+    description:
+      "统一学习伙伴流程：所有账号（包括有开发权限的账号）由同一套学习伙伴流程回答、整理和补充交接信息。连续语音停顿后合成一轮，保留原话编号；助手仍可直接监听、主动回答或不答，无需等待学习伙伴。额度、积分和已有权限不变。关闭 = 保留原来的回复规则。",
+    default: false,
+    group: "ai",
+  },
   "payments.stripe.live": {
     description:
       "Stripe 正式收款：需要 sk_live_ 密钥并打开此开关。关闭 = 紧急停止：30 秒内不再开始新的付款；已经在付款中的会照常入账。",
@@ -165,7 +202,7 @@ export const FLAGS = {
   },
   "voice.recordings": {
     description:
-      "麦克风录音存到你的账号（/my/recordings，docs/recordings.md）：在 Lianki 里开着麦克风时，每一句话（主动和被动模式都算，发不发到聊天都算）的录音和它已有的文字（Mac 本机识别的；Mac 不在时是聊天用的云端结果）加密存进你的账号，第二天也能回听、按天下载到 Mac 上重新识别。会议里别人的声音也会被录下；只有你的账号能读。服务器从不替录音做识别。默认保留 90 天（/dev/config 的 recordings.retentionDays），可以在页面上按句删除。只对有 dev 权限的账号开放。关闭 = 不再上传新的录音，/api/my/recordings 和 /my/recordings 都不存在（404）；已存的录音留着但读不到，到期照样清理。",
+      "麦克风录音存到你的账号（/my/recordings，docs/recordings.md）：在 Lianki 里开着麦克风时，每一句话（主动和被动模式都算，发不发到聊天都算）的录音和它已有的文字（Mac 本机识别的；Mac 不在时是聊天用的云端结果）加密存进你的账号，第二天也能回听、按天下载到 Mac 上重新识别。会议里别人的声音也会被录下；只有你的账号能读。服务器从不替录音做识别。默认永久保留，不自动删除（/dev/config 的 recordings.retentionDays，0 = 永久），可以在页面上按句删除。只对有 dev 权限的账号开放。关闭 = 不再上传新的录音，/api/my/recordings 和 /my/recordings 都不存在（404）；已存的录音留着但读不到（设了保留天数时到期照样清理）。",
     default: true,
     audience: "owner",
     group: "stt",
@@ -220,6 +257,14 @@ export const FLAGS = {
     group: "stt",
     audience: "owner",
   },
+  // docs/echo-suppression.md, "The play window" (2026-11-26 00:30–00:55 JST incident).
+  "voice.echo-window": {
+    description:
+      "朗读时间窗：打开（默认，只对你）后，你的任何一台设备正在朗读（Li 读消息、/words 读单词和例句、阅读器）或刚读完的几秒内，麦克风识别出来的话只要和刚读出来的句子对得上一部分（门槛 voice.echoWindowMatchMin，比平时的 voice.echoPlaySimilarity 低，识别走样的回声也能认出来），就当朗读回声：不转给助手、Li 不回、不润色、不进聊天记录，只折叠成一行「朗读声被录回」，点「这是我说的」照常发出。只看时间从不折叠：朗读时你或别人说的别的话照常发出；没有文字的声音（播放的语音文件）什么也折叠不了。另外，识别噪声短语（voice.echoHallucinations，如「明镜需要您的支持」）在最近读过东西时也折叠。Mac 声纹明确签名说「是你」的那句照常发出。收尾时长和比例在 /dev/config 的 voice.echoWindowTailMs、voice.echoWindowShare。关闭 = 只按平时的内容门槛比对，识别噪声短语也不再折叠。",
+    default: true,
+    group: "stt",
+    audience: "owner",
+  },
   // docs/echo-suppression.md, layer (c), M4 (owner approved 2026-11-21).
   "stt.self-voice": {
     description:
@@ -269,6 +314,15 @@ export const FLAGS = {
     description:
       "学习伙伴聊天里的任务进度条：助手给每个任务报的预计时间（progress.ts --eta）在聊天输入框上方汇总成一条进度条（总进度按预计时长加权、总剩余时间、下一个到期），点一下打开状态树，每个任务有自己的进度条和剩余时间。预计时间一到，自动在你的线程里发一条「ETA reached for …: report to the owner」给助手（静音，不朗读；不是你说的话，永远不算批准）。没有页面开着也会发（服务器定时）。只给你本人。关闭（默认）= 不显示进度条，也不发到期消息。",
     default: false,
+    audience: "owner",
+  },
+  // Owner, 2026-11-14 23:2x JST: "消息里能带计算器/按钮等组件" — data only, no script.
+  "chat.message-widgets": {
+    description:
+      "消息里的小组件（packages/debug-chat/src/message-widget.ts）：你的助手（配对的或你自己的通道令牌）在你自己的线程里发 ```lianki-widget 代码块（JSON），聊天里就显示成按钮、计算器、滑块或表格。全是页面自己的组件，消息里的任何代码都不会运行；点一下只是把内容填进你的回复框，发不发由你。朋友和家人的线程、你自己打的字不显示组件。关闭 = 这些代码块照原样显示为代码。",
+    default: true,
+    // With the other agent switches (the groups stay few, flag-view.ts).
+    group: "ai",
     audience: "owner",
   },
   "chat.play-audio": {
@@ -376,6 +430,34 @@ export const FLAGS = {
     default: false,
     audience: "allowlist",
   },
+  "mcp.oauth": {
+    description:
+      "MCP 用 OAuth 登录（docs/mcp-oauth.md）：ChatGPT、Claude.ai 等应用连接 https://lianki.com/mcp 时自行注册，用户在 lianki.com 登录并在同意页上看到应用名和权限后批准；应用拿到的是短期 lk_ 令牌（可续期），和用户自己建的 API 令牌走同一个检查。用户可在 偏好设置 → API 令牌 → 已连接的应用 里断开。打开后：所有账号都能连接。关闭（默认）：元数据、注册、授权、换令牌一律 404，已发出的 OAuth 令牌全部失效（行还在，重新打开即恢复）。",
+    default: false,
+    group: "mcp",
+  },
+  // Auth: one of the exceptions to "new flags ship on" (docs/secrets-and-auth.md, "Child tokens").
+  "tokens.child": {
+    description:
+      "子令牌（docs/secrets-and-auth.md「Child tokens」）：你在 偏好设置 → API 令牌 里给某个车道的令牌打开「可建子令牌」后，这个车道就能自己给它的子 agent 建短期令牌（lianki token child create），子 agent 在聊天里用自己的名字发言，显示为「小克·子1」。子令牌的权限只能是父令牌的一部分，不能再建子令牌，到期不晚于父令牌，每个父令牌同时最多几个（/dev/config 的 tokens.child*）；撤销或到期父令牌，子令牌立刻一起失效。建和撤销都记在安全日志里，密钥从不记录。只有 dev 账号的令牌能用。关闭（默认）：/api/token/child 不存在（404），已建的子令牌全部失效（行还在，重新打开即恢复），「可建子令牌」开关不显示。",
+    default: false,
+    audience: "owner",
+    group: "tokens",
+  },
+  "mcp.events": {
+    description:
+      "MCP 事件（docs/chat-wake.md）：连上 https://lianki.com/mcp 的 ChatGPT 会话可以订阅「被 @ 名字」事件——你在这个令牌所在的聊天里写一行带 @令牌名（不分大小写）的话，Lianki 就向 ChatGPT 的回呼地址发一条签名通知，只带这一行的 id、文字和作者，不带历史。代理自己的行永远不会触发。打开后：内测组账号的令牌能订阅。关闭（默认）：不再宣告事件能力，订阅被拒绝，任何通知都不发（已有订阅留着，重新打开即恢复；令牌被撤销时订阅自动删除）。",
+    default: false,
+    group: "mcp",
+    audience: "insider",
+  },
+  "chat.wake.pull": {
+    description:
+      "拉取式唤醒（docs/chat-wake.md）：任何代理（Gemini 定时任务、本机 Claude Code / Codex、以后的客户端）用自己的令牌查「谁 @ 了我」——MCP 工具 lianki_chat_mentions_since 和 events/poll，只返回这个令牌自己线程里 @ 它名字的那几行（id、文字、作者），不带历史，需要 chat:read。要先打开 mcp.events（被 @ 的记录由它记下）。只对内测组账号开放。关闭 = 工具和 events/poll 都答「未开启」，events/list 不再列出 poll；记录照记，过期后在有人写聊天或代理来查时顺带分批删（网站完全没人用时不删）。",
+    default: true,
+    group: "mcp",
+    audience: "insider",
+  },
   levels: {
     description:
       "学习等级（种子→莲 / 炼气→炼虚）：所有用户都能看到自己的等级（未注册 / 免费 / 付费，付费后按累计有效学习天数升：100、365、1000 天）——登录后导航栏头像旁有一个小徽章，/my/profile 上有等级卡片（徽章、等级名、学习天数、离下一级还差几天；未注册的访客在 /my/profile 也能看到自己的等级和注册提示）。学习天数不论开关都在记录。关闭（默认）= 只有你本人能看到。",
@@ -442,6 +524,12 @@ export const FLAGS = {
     default: false,
     group: "ai",
   },
+  "ext.pill-chat-per-origin": {
+    description:
+      "药丸 Li 聊天按网站分线程（docs/userscript-li-chat.md，「Per-site threads」）：打开后，在每个网站（按来源 origin：协议 + 域名 + 端口，不含路径和参数）点药丸的 Li，都进入这个账号下这个网站自己的线程，网站之间的聊天互不相混，Li 回答时也只看这个网站线程里的话。线程编号是加密的散列，看不出是哪个网站。lianki.com 的「聊天 → 各网站」（/chat/sites）列出你的网站线程（网站名、最后一句、时间），点开就能接着聊；网站页面上从来不显示这个列表。票据只能进入签发时绑定的那个网站的线程：换一个网站、换一个账号都会被拒绝。用户脚本要 2.24.39 以上。关闭（默认）= 照旧：所有网站都进同一个线程。",
+    default: false,
+    group: "ai",
+  },
   "byok.sync": {
     description:
       "「自己的 AI」里的「同步 API key 到账号」（托管模式）草稿：所有登录用户都能看到这一行（显示「即将推出」和提醒：打开后 Lianki 服务器会保存你的 key（加密）；关闭会删除服务器上的副本）。现在只是界面，点不了，服务器上没有任何保存 key 的代码。提供方 / 地址 / 模型的同步不受这个开关影响，已经可以用。关闭（默认）= 只有你本人能看到这一行。",
@@ -497,6 +585,13 @@ export const FLAGS = {
   },
   // Owner, 2026-11-15 13:4x JST: Li speaks in his own thread too. Only his
   // thread: on, it changes nothing for anyone else (/dev/flags groups it under ai).
+  // Owner, 2026-11-25: "can u ensure the history stable? because if it changes any byte, we cost again on cache miss".
+  "partner.stable-prompt": {
+    description:
+      "Li 的提示词按缓存友好的顺序排：固定的规则在最前，之前的聊天按第一次发出时的样子只往后追加（润色后的改动作为一条更正追加在后面，不回头改），这次才有的内容（在场的人、学习数据、当前页面、要润色的句子）放在最后。这样每次调用前面的字节都一样，模型缓存能命中，花费更少；你自己的线程里 Li 回复时也顺便润色你刚说的、还没润色过的话（和回复同一次调用，不重复扣费）。关闭 = 旧的顺序，每次都重新拼。",
+    default: true,
+    group: "ai",
+  },
   "partner.owner-thread": {
     description:
       "Li 也在你自己的线程里说话：「学习伙伴由 AI 回复」也打开时，你没有点名任何一条线（codex、agy…）的消息，如果几秒内（/dev/config 的 partner.ownerReplyDelayMs，默认 8 秒）没有开发通道回复，就由 Li（DeepSeek 模型）回复并朗读；通道先回复则 Li 不说话。声纹判断为别人的声音的消息不回复。和别人一样扣你自己的积分，没有免费。关闭 = 照旧：你的线程只由开发通道回复。",
@@ -510,6 +605,21 @@ export const FLAGS = {
     description:
       "AI 花费提醒：全站和你自己账号的 AI（学习伙伴、朗读、语音识别）花费（按服务商成本算，cost ledger 和已结算的付费调用）每多一个整数步长（/dev/config 的 partner.spendAlertStepUsd，默认 1 美元），就在你的线程里发一条消息并朗读，比如「AI 全站花费已达 $3（今日 $0.42，本月 $3.00）」「我的 AI 花费已达 $1（…）」；文字在 /dev/config 的 partner.spendAlertSiteText / partner.spendAlertMineText。同一个金额只提醒一次。累计从上线这一刻算起。关闭 = 不发；关闭期间经过的金额不补发。",
     default: true,
+    group: "ai",
+    audience: "owner",
+  },
+  "stt.webgpu": {
+    description:
+      "Windows / 桌面端 WebGPU 本地语音识别：仅在 webgpu:local 路由上音频不离开设备；按需在后台下载并缓存客户端模型，与服务器路由竞速（未就绪、拒绝下载或不支持时自动静默回退到服务器/云端路由，此时音频会按常规方式发送）。",
+    default: false,
+    group: "stt",
+    audience: "owner",
+  },
+  // Owner, 2026-11-27 05:25 JST (/chat/agent-identities, docs/agent-identities.md).
+  "chat.agent-identities": {
+    description:
+      "我的 AI 身份（/chat/agent-identities，docs/agent-identities.md）：在设置页主入口显示「Add My Agent」按钮，一键生成未命名身份并给出令牌链接与现成提示词，要求助手先自命名（identity:self）再按需申请权限。关闭 = 保持现有 API 令牌表单。",
+    default: false,
     group: "ai",
     audience: "owner",
   },

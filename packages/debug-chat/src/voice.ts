@@ -59,6 +59,7 @@
  * events and one-shot timers, never polling.
  */
 import { speechRate } from "./speech-rate";
+import { messageTelemetry } from "./message-telemetry";
 import { type EchoScore, echoContained, echoGuard, normalizeEcho } from "./echo";
 import { reportPlayed, reportPlaying } from "./play-report";
 import { cloudOut, cloudSkip, existingCtx, outMode } from "./voice-out";
@@ -91,6 +92,17 @@ import {
  * other voice: a clip that fails is skipped.
  */
 export type ClonePick = { kind: "clone" };
+/**
+ * Another person's polished line read back (polish-readback.ts, person-voice.ts):
+ * a synthetic voice from the person pool, picked by the page, never a clone and
+ * never a lane's voice. `who` names the person ("person:A"), for superseding. Like
+ * the clone it is never read in another voice: a clip that fails is skipped.
+ */
+export type PersonPick = {
+  kind: "person";
+  voice: Extract<LineVoice, { kind: "local" | "google" | "azure" }>;
+  who: string;
+};
 /** A line's own voice beyond the table (voices.ts parseLineVoice): device, melo, aura, eleven; or the clone. */
 export type LinePick = Exclude<LineVoice, { kind: "table" }> | ClonePick;
 
@@ -151,7 +163,7 @@ export function speakerOf(meta: SpeakMeta | undefined, said: string): string {
  * time (ms, `now()`) its first sentence starts no earlier than, so his devices
  * read it together (sync-speak.ts); already past, or absent: at once.
  */
-export type ReplyHow = { live?: boolean; pick?: ClonePick; startAt?: number };
+export type ReplyHow = { live?: boolean; pick?: ClonePick | PersonPick; startAt?: number };
 /** Who a read-back in the owner's clone is from, for superseding: no lane cuts it. */
 export const CLONE_SPEAKER = "clone:owner";
 
@@ -489,6 +501,8 @@ type Sentence = {
   jump?: true;
   /** Its line's first sentence: not started before this local time (ReplyHow.startAt). */
   startAt?: number;
+  /** Only in its own voice (a person's read-back, ReplyHow PersonPick): skipped if that fails. */
+  strict?: true;
 };
 /** What the agent said, and when (for the echo guard). */
 type Said = { text: string; start: number; end?: number; ref?: string | null };
@@ -542,6 +556,8 @@ export function createVoice(d: {
   /** A silence the owner should hear about (a page-error, page-errors.ts). */
   report?: (message: string) => void;
   now?: () => number;
+  /** Playback milestones; the default records sampled message telemetry. */
+  speechMetric?: (id: string, status: "start" | "end" | "error" | "cancel") => void;
   log?: (ev: Record<string, unknown>) => void;
   setTimer?: (f: () => void, ms: number) => unknown;
   clearTimer?: (t: unknown) => void;
@@ -561,6 +577,15 @@ export function createVoice(d: {
   const setTimer = d.setTimer ?? ((f, ms) => setTimeout(f, ms));
   const clearTimer = d.clearTimer ?? ((t) => clearTimeout(t as ReturnType<typeof setTimeout>));
   const now = d.now ?? (() => Date.now());
+  const speechMetric = d.speechMetric ?? ((id, status) => messageTelemetry().speech(id, status));
+  // A skipped chunk must not turn a later successful chunk into a completed message.
+  const failedLines = new Set<string>();
+  const cancelLines = (ids: Iterable<string>) => {
+    for (const id of new Set(ids)) {
+      speechMetric(id, "cancel");
+      failedLines.delete(id);
+    }
+  };
   const cloud = () => d.cloud?.() ?? null;
   const mode = (): OutMode => (d.mode?.() === "cloud" && cloud() ? "cloud" : "speech");
   const aec = () => d.aec?.() ?? true;
@@ -797,11 +822,19 @@ export function createVoice(d: {
       return;
     }
     const e = epoch;
-    const done = () => {
+    const done = (status: "end" | "error" = "end") => {
       if (e !== epoch) return;
+      if (head.id && status === "error") {
+        failedLines.add(head.id);
+        speechMetric(head.id, "error");
+      }
       ended();
       current = null;
       queue.shift();
+      if (head.id && !queue.some((s) => s.id === head.id)) {
+        if (!failedLines.has(head.id)) speechMetric(head.id, "end");
+        failedLines.delete(head.id);
+      }
       next();
       if (!current) {
         // Queue dry: capture resumes after the tail.
@@ -819,14 +852,15 @@ export function createVoice(d: {
     const ev: PlayEvents = {
       onstart: () => {
         if (e !== epoch) return;
+        if (head.id) speechMetric(head.id, "start");
         for (const f of starts) f();
       },
       ontiming: (t) => {
         if (e !== epoch) return;
         for (const f of timings) f(t);
       },
-      onend: done,
-      onerror: done,
+      onend: () => done(),
+      onerror: () => done("error"),
       onvoice: (v) => {
         if (e === epoch) noteHeard(head.id, head.text, v);
       },
@@ -857,7 +891,13 @@ export function createVoice(d: {
         if (head.pick?.kind === "clone" && !refused) {
           // The clone server failed or timed out: skipped, never read in another voice.
           log({ ev: "voice-out", out: "clone", route: "none", fallback: reason, ...info });
-          return done();
+          return done("error");
+        }
+        if (head.strict) {
+          // A person's voice failed: skipped (never a lane's voice); refused: wait for a tap.
+          if (refused) return block(reason);
+          log({ ev: "voice-out", out: "person", route: "none", fallback: reason, ...info });
+          return done("error");
         }
         // Refused by the browser with nothing else that could read it (or the
         // speech fallback refused too): keep the sentence and wait for a tap.
@@ -866,11 +906,11 @@ export function createVoice(d: {
           // The fallback would be silent (no voice here) and might never end: skip it, and say so.
           log({ ev: "voice-out", out: "cloud", route: "none", fallback: reason, ...info });
           d.report?.(`voice-out: cloud could not read a sentence (${reason}); no speech voice, skipped`);
-          return done();
+          return done("error");
         }
         log({ ev: "voice-out", out: "cloud", route: "speech", fallback: reason, ...info });
         const p = speech(head, ev, e);
-        if (!p) return done();
+        if (!p) return done("error");
         current.p = p;
       },
     };
@@ -997,6 +1037,7 @@ export function createVoice(d: {
     log({ ev: "voice-supersede", sentences: n });
     // Before any emit: the mirror drops these lines, so a fall of more than one is not "Stop reading".
     const list = [...ids];
+    cancelLines(list);
     if (list.length) for (const f of drops) f(list);
     return n;
   };
@@ -1110,7 +1151,8 @@ export function createVoice(d: {
      */
     reply(said: string, meta?: SpeakMeta, how?: ReplyHow): boolean {
       const clone = how?.pick?.kind === "clone" ? how.pick : undefined;
-      const who = clone ? CLONE_SPEAKER : speakerOf(meta, said);
+      const person = how?.pick?.kind === "person" ? how.pick : undefined;
+      const who = clone ? CLONE_SPEAKER : person ? person.who : speakerOf(meta, said);
       const mode = cutOf(meta, how);
       const cutN = mode === "supersede" ? cut(who) : 0;
       /** Nothing queued for this line: still move on from what was cut. */
@@ -1124,6 +1166,8 @@ export function createVoice(d: {
       if (!canSpeak() || !api.shouldSpeak()) return none();
       // The clone plays only on the audio route: no cloud output here, nothing to read it.
       if (clone && !cloud()) return none();
+      // A person's voice likewise; a provider one only where provider voices are on.
+      if (person && (!cloud() || (isProviderVoice(person.voice) && !cloudVoicesOn()))) return none();
       // Its lane's voice; a `【lane】` prefix is not read out (voices.ts).
       const text = laneOf({ lane: meta?.lane, text: said }).text;
       const v = voiceIdOf({ voice: meta?.voice, lane: meta?.lane, text: said });
@@ -1134,7 +1178,7 @@ export function createVoice(d: {
       const named = isProviderVoice(own) && !cloudVoicesOn() ? undefined : own;
       const t = now();
       // The same words in another voice are another line (a voice demo), not a re-delivery.
-      const key = `${clone ? CLONE_SPEAKER : typeof meta?.voice === "string" ? meta.voice : v}\n${text}`;
+      const key = `${clone ? CLONE_SPEAKER : person ? `${person.who}@${"id" in person.voice ? person.voice.id : person.voice.name}` : typeof meta?.voice === "string" ? meta.voice : v}\n${text}`;
       if (recent.some((r) => r.text === key && t - r.at < REPLY_DEDUPE_MS)) {
         log({ ev: "voice-reply-dup", chars: text.length });
         return none();
@@ -1144,9 +1188,13 @@ export function createVoice(d: {
       const lang = pickLang(text);
       // No voice of its own: the language → voice map's provider voice, if any (config voice.langVoices).
       const pick: LinePick | undefined =
-        clone ?? named ?? (meta?.voice === undefined ? langVoice(lang) : undefined);
+        clone ?? person?.voice ?? named ?? (meta?.voice === undefined ? langVoice(lang) : undefined);
       // An ElevenLabs preview stands for the whole line: one item, its text kept for a fallback.
-      const idOf = { ...(typeof meta?.id === "string" ? { id: meta.id } : {}), who };
+      const idOf = {
+        ...(typeof meta?.id === "string" ? { id: meta.id } : {}),
+        who,
+        ...(person ? { strict: true as const } : {}),
+      };
       const add = (
         pick?.kind === "eleven" && cloud() && text.trim()
           ? [{ text, lang, from: 0, at: 0, ...(voice ? { voice } : {}), pick }]
@@ -1191,6 +1239,7 @@ export function createVoice(d: {
         }
         // Before next/emit: keep the highlight mirror aligned with the trimmed queue.
         const dropped = skip.filter((id) => removed.has(id));
+        cancelLines(dropped);
         if (dropped.length) for (const f of drops) f(dropped);
         log({ ev: "voice-skip-backlog", lines: dropped.length, sentences: before - queue.length });
       }
@@ -1348,6 +1397,7 @@ export function createVoice(d: {
       if (current && queue[0]?.id === id) halt(false);
       for (let i = queue.length - 1; i >= 0; i--) if (queue[i]!.id === id) queue.splice(i, 1);
       if (queue.length === before) return false;
+      cancelLines([id]);
       log({ ev: "voice-drop", sentences: before - queue.length });
       next();
       emit();
@@ -1355,6 +1405,7 @@ export function createVoice(d: {
     },
     /** Clear the queue and stop reading ("Stop reading", the focus rule). */
     stop() {
+      cancelLines(queue.flatMap((s) => (s.id ? [s.id] : [])));
       halt(false);
       unduck(0);
       clearTimer(idle);

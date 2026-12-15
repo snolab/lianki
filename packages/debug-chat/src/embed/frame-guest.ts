@@ -24,6 +24,8 @@ export type Guest = {
   /** A fresh ticket from the shell, or null (none, or no answer in `waitMs`). */
   ticket(): Promise<string | null>;
   label: string;
+  /** The parent page's origin, as the browser stamped the hello (helloFrom): never the page's say. */
+  origin: string;
   /** Tell the shell how big the chat is (it sizes the iframe; the page keeps its clicks elsewhere). */
   size(w: number, h: number): void;
   /**
@@ -37,6 +39,8 @@ export function startFrameGuest(
   win: WinLike,
   onGuest: (g: Guest) => void,
   waitMs = 8000,
+  /** Said in "ready" (frame-protocol.ts PORTABLE_CAP): what this frame can do. */
+  caps: string[] = [],
 ): () => void {
   let taken = false;
   let port: PortLike | null = null;
@@ -57,9 +61,10 @@ export function startFrameGuest(
       }
     };
     port.start?.();
-    port.postMessage({ type: "ready" });
+    port.postMessage(caps.length ? { type: "ready", caps } : { type: "ready" });
     onGuest({
       label: h.label,
+      origin: h.origin,
       size: (w, hh) => port?.postMessage({ type: "size", w, h: hh }),
       share: (what) =>
         new Promise<SharedPage | null>((resolve) => {

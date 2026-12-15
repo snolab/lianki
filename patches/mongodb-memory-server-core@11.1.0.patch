@@ -1,0 +1,23 @@
+diff --git a/lib/util/getport/index.js b/lib/util/getport/index.js
+index 1691360194c16724fc91cf4227f5a30a109c7765..44347f10265a5a0346405a6f4df27e04aae5d581 100644
+--- a/lib/util/getport/index.js
++++ b/lib/util/getport/index.js
+@@ -105,11 +105,15 @@ function tryPort(port) {
+             }
+             res(-1);
+         });
+-        server.listen(port, () => {
++        // Match MongoMemoryServer's default IPv4 bind. A default Bun listener
++        // can be IPv6-only and miss a port already occupied on IPv4.
++        server.listen(port, '127.0.0.1', () => {
+             const address = server.address();
+             const port = address.port;
+-            server.close();
+-            res(port);
++            server.close((err) => {
++                if (err) return rej(err);
++                res(port);
++            });
+         });
+     });
+ }

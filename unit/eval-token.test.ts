@@ -138,10 +138,16 @@ describe("making an eval token", () => {
   it("is refused for anyone else, as if it did not exist; and past 30 days", async () => {
     const body = { name: "x", scopes: ["eval"], expiry: { days: 30 } };
     expect((await tokenApi(call("POST", body), apiDeps(ALICE, false))).status).toBe(400);
-    expect(
-      (await tokenApi(call("POST", { ...body, expiry: { days: 90 } }), apiDeps(OWNER, true)))
-        .status,
-    ).toBe(400);
+    for (const scope of ["eval", "recordings:read"]) {
+      for (const days of [90, 365]) {
+        const denied = await tokenApi(
+          call("POST", { ...body, scopes: [scope], expiry: { days } }),
+          apiDeps(OWNER, true),
+        );
+        expect(denied.status).toBe(400);
+        expect(await denied.json()).toMatchObject({ code: "expiry-too-long" });
+      }
+    }
     const r = await tokenApi(call("POST", body), apiDeps(OWNER, true));
     expect(r.status).toBe(200);
     const made = (await r.json()) as { scopes: string[]; token: string };

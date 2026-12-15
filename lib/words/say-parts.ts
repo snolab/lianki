@@ -1,6 +1,8 @@
 import { BACK_ORDER, type BackPart } from "@/lib/words/row-layout";
 import { langRuns, textLang } from "@/lib/words/part-lang";
 import { spokenText, type SpokenCard } from "@/lib/words/spoken";
+import { publicCfg } from "@/lib/config-client";
+import { dropForeignParens } from "@/lib/words/foreign-parens";
 
 /**
  * What a tap reads aloud: the word, then its example sentence, then its
@@ -54,17 +56,22 @@ export function meaningLang(text: string, uiLocale: string): string {
  * empty parts and repeats left out. A back part that mixes languages (an
  * example with its translation on the same line) is one part per
  * same-language run, each with its own language (lib/words/part-lang.ts):
- * one voice never reads another language's text.
+ * one voice never reads another language's text. With
+ * `words.speak.skipForeignParens` on, a bracketed translation in another script
+ * ("I like apples. (我喜欢苹果。)") is not read (lib/words/foreign-parens.ts);
+ * the screen still shows it.
  */
 export function sayParts(
   it: SpokenCard & { ex?: string },
   lang: string,
   readingOnBack: boolean,
   uiLocale: string,
+  skipForeignParens: boolean = publicCfg("words.speak.skipForeignParens"),
 ): SayPart[] {
-  const word = spokenText(it, lang, readingOnBack);
+  const speakable = (t: string) => (skipForeignParens ? dropForeignParens(t, lang).text : t).trim();
+  const word = speakable(spokenText(it, lang, readingOnBack));
   const meaning = meaningText(it.back);
-  const ex = it.ex?.trim() ?? "";
+  const ex = speakable(it.ex?.trim() ?? "");
   const runs = (kind: PartKind, text: string, base: string): SayPart[] =>
     langRuns(text, base, { uiLocale }).map((r) => ({ kind, text: r.text, lang: r.lang }));
   const back: Record<BackPart, SayPart[]> = {

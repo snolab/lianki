@@ -52,7 +52,20 @@ describe("frame protocol checks", () => {
     ).toEqual({
       port,
       label: "x".repeat(300),
+      origin: "",
     });
+    // The parent's origin is the browser's event.origin, never a field the page put in the hello.
+    expect(
+      helloFrom(
+        {
+          source: parent,
+          origin: "https://site-a.example",
+          data: { lk: HELLO, origin: "https://site-b.example" },
+          ports: [port],
+        },
+        parent,
+      )?.origin,
+    ).toBe("https://site-a.example");
     expect(helloFrom({ source: parent, data: { lk: HELLO }, ports: [port] }, parent)?.label).toBe(
       "",
     );
@@ -356,6 +369,26 @@ describe("frame shell (userscript side)", () => {
     expect(iframe.props.get("display")).toBe("none");
     grip.fire("dblclick");
     expect(iframe.props.get("display")).toBe("block");
+    shell.destroy();
+  });
+
+  it("a wobble under the threshold is no drag; pointercancel puts it back, unsaved (docs/chat-drag-ux.md)", () => {
+    const { grip, host, saved, shell } = shellSetup();
+    const right = host.props.get("right");
+    const bottom = host.props.get("bottom");
+    grip.fire("pointerdown", { clientX: 100, clientY: 100, pointerId: 1 });
+    grip.fire("pointermove", { clientX: 102, clientY: 101 });
+    expect(host.props.get("right")).toBe(right);
+    grip.fire("pointerup");
+    expect(saved).toEqual([]);
+    grip.fire("pointerdown", { clientX: 100, clientY: 100, pointerId: 1 });
+    grip.fire("pointermove", { clientX: 60, clientY: 70 });
+    expect(host.props.get("right")).not.toBe(right);
+    grip.fire("pointercancel");
+    expect(host.props.get("right")).toBe(right);
+    expect(host.props.get("bottom")).toBe(bottom);
+    grip.fire("pointerup");
+    expect(saved).toEqual([]);
     shell.destroy();
   });
 });
