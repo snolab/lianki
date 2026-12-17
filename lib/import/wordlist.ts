@@ -17,6 +17,7 @@
  *   the same normalization (NFC, folded spaces, lower case) serves every
  *   language. No branch looks at which language a list is in.
  */
+import { FIXED_SLOTS, fixedCell, fixedColumns, type FixedMode } from "./fixed-csv";
 import { MAX_ENTRIES, MAX_LEN, type ImportEntry, type Role } from "@/lib/words/anki";
 import {
   cleanMapping,
@@ -502,6 +503,7 @@ export function tableShape(input: string, fileName = "") {
 export type TableShape = ReturnType<typeof tableShape>;
 
 export type ParseOptions = {
+  mode?: FixedMode;
   /** The fields each column fills; without one, the detection decides. */
   mapping?: ColumnMapping;
   /** Whether the first row is a header; without it, the detection decides. */
@@ -519,10 +521,13 @@ export function parseWordList(
 ): ParsedWordList {
   const t = readTable(input, fileName);
   const { format, rowsIn } = t;
-  const header = opts.header ?? t.head;
+  const fixed = opts.mode ? fixedColumns(rowsIn[0]?.cells ?? [], opts.mode) : undefined;
+  const header = fixed ? true : (opts.header ?? t.head);
   if (header && rowsIn.length) rowsIn.shift();
   const mapping =
-    (opts.mapping && cleanMapping(opts.mapping, t.width)) ?? fromColumns(t.columns, t.width);
+    fixed ??
+    (opts.mapping && cleanMapping(opts.mapping, t.width)) ??
+    fromColumns(t.columns, t.width);
   const columns = { ...NO_COLUMNS };
   for (const s of SLOTS) columns[s] = mapping[s][0] ?? -1;
 
@@ -547,10 +552,38 @@ export function parseWordList(
     if (out.skipped.length < MAX_SKIP_LIST) out.skipped.push({ line, reason });
   };
   const seen = new Set<string>();
-  const cell = (cells: string[], role: Role) => slotText(cells, mapping[role]);
 
   for (const r of rowsIn) {
-    const term = cell(r.cells, "term").normalize("NFC");
+    if (fixed) {
+      // Validate every required fixed column on this row before deduplication so
+      // an invalid duplicate fails instead of slipping past as skipped.
+      const term = fixedCell(r.cells, "term", mapping.term, r.line).normalize("NFC");
+      const vals: Partial<Record<Role, string>> = {};
+      for (const role of FIXED_SLOTS[opts.mode!]) {
+        if (role === "term") continue;
+        vals[role] = clip(fixedCell(r.cells, role, mapping[role], r.line), role);
+      }
+      const key = normTerm(term);
+      if (seen.has(key)) {
+        skip(r.line, "duplicate");
+        continue;
+      }
+      if (out.rows.length >= MAX_WORDS) {
+        skip(r.line, "over-limit");
+        continue;
+      }
+      seen.add(key);
+      out.rows.push({
+        line: r.line,
+        term,
+        back: vals.back ?? "",
+        ...(vals.ex ? { ex: vals.ex } : {}),
+        ...(vals.exTr ? { exTr: vals.exTr } : {}),
+      });
+      continue;
+    }
+    const cell = (role: Role) => slotText(r.cells, mapping[role]);
+    const term = cell("term").normalize("NFC");
     if (!term) {
       skip(r.line, "no-term");
       continue;
@@ -569,9 +602,9 @@ export function parseWordList(
       continue;
     }
     seen.add(key);
-    const row: WordRow = { line: r.line, term, back: clip(cell(r.cells, "back"), "back") };
+    const row: WordRow = { line: r.line, term, back: clip(cell("back"), "back") };
     for (const role of ["reading", "ex", "exTr"] as const) {
-      const v = cell(r.cells, role);
+      const v = cell(role);
       if (v) row[role] = clip(v, role);
     }
     out.rows.push(row);

@@ -396,7 +396,9 @@
 }
 
 @keyframes lk-seal-pending {
-  to { stroke-dashoffset: -12; }
+  to {
+    stroke-dashoffset: -12;
+  }
 }
 
 @keyframes lk-seal-stamp {
@@ -2122,4 +2124,18 @@ html[data-read-marks="unknown"] .lk-book [data-pf="n"] {
   outline: 2px solid var(--lk-primary);
   outline-offset: 3px;
   scroll-margin-block: 6rem;
+}
+
+.slip-example-content {
+  display: grid;
+  gap: 0.25em;
+  padding: 0.5em 1em;
+  width: 100%;
+  min-width: 0;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.slip-example-content .slip-back {
+  font-size: 0.875em;
 }
