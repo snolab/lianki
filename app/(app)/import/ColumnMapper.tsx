@@ -299,7 +299,15 @@ function ChipFace({
  * in the cards' own order (BACK_ORDER: example, then meaning), on the slip's
  * paper. Shown open, as after a tap.
  */
-export function CardPreview({ rows, lang }: { rows: WordRow[]; lang?: string }) {
+export function CardPreview({
+  rows,
+  lang,
+  bilingual,
+}: {
+  rows: WordRow[];
+  lang?: string;
+  bilingual?: boolean;
+}) {
   const t = useIntlayer("import-wordlist");
   const shown = useMemo(() => rows.slice(0, 4), [rows]);
   if (!shown.length) return null;
@@ -307,41 +315,59 @@ export function CardPreview({ rows, lang }: { rows: WordRow[]; lang?: string }) 
     <div className="mt-4" data-qa="wordlist-cards">
       <p className="text-sm font-medium">{t.cardsHeading}</p>
       <div role="list" className="lk-fs-cards mt-2 overflow-hidden rounded-xl">
-        {shown.map((r) => (
-          <div
-            key={r.line}
-            role="listitem"
-            data-qa="wordlist-card"
-            // The study list's binding line sits at its own column width; not here.
-            style={{ "--slip-node": "transparent" } as React.CSSProperties}
-            className="slip grid min-h-[66px] grid-cols-[minmax(4rem,8rem)_1fr] items-center gap-3 px-3 py-2"
-          >
-            <span className="min-w-0 break-words font-medium" lang={lang}>
-              {r.term}
-              {r.reading && r.reading !== r.term && (
-                <span className="ml-2 text-xs font-normal opacity-70">{r.reading}</span>
-              )}
-            </span>
-            <span className="flex min-w-0 flex-col gap-1">
-              {backParts(r).map((part, i) =>
-                part === "example" ? (
-                  <span key={part} data-qa="wordlist-card-example" className="text-sm opacity-85">
-                    <bdi lang={lang}>{r.ex}</bdi>
-                    {r.exTr && <span className="ml-2 text-xs opacity-80">{r.exTr}</span>}
-                  </span>
-                ) : (
-                  <span
-                    key={part}
-                    data-qa="wordlist-card-meaning"
-                    className={i === 0 ? "text-sm opacity-85" : "text-xs opacity-80"}
-                  >
-                    {r.back}
-                  </span>
-                ),
-              )}
-            </span>
-          </div>
-        ))}
+        {shown.map((r) =>
+          bilingual ? (
+            <div
+              role="listitem"
+              key={r.line}
+              data-qa="wordlist-card"
+              className="slip slip-example-content"
+            >
+              <strong lang={lang}>{r.term}</strong>
+              <div data-qa="wordlist-card-meaning">{r.back}</div>
+              <div lang={lang} data-qa="wordlist-card-example">
+                {r.ex}
+              </div>
+              <div lang="zh" data-qa="wordlist-card-translation">
+                {r.exTr}
+              </div>
+            </div>
+          ) : (
+            <div
+              key={r.line}
+              role="listitem"
+              data-qa="wordlist-card"
+              // The study list's binding line sits at its own column width; not here.
+              style={{ "--slip-node": "transparent" } as React.CSSProperties}
+              className="slip grid min-h-[66px] grid-cols-[minmax(4rem,8rem)_1fr] items-center gap-3 px-3 py-2"
+            >
+              <span className="min-w-0 break-words font-medium" lang={lang}>
+                {r.term}
+                {r.reading && r.reading !== r.term && (
+                  <span className="ml-2 text-xs font-normal opacity-70">{r.reading}</span>
+                )}
+              </span>
+              <span className="flex min-w-0 flex-col gap-1">
+                {backParts(r).map((part, i) =>
+                  part === "example" ? (
+                    <span key={part} data-qa="wordlist-card-example" className="text-sm opacity-85">
+                      <bdi lang={lang}>{r.ex}</bdi>
+                      {r.exTr && <span className="ml-2 text-xs opacity-80">{r.exTr}</span>}
+                    </span>
+                  ) : (
+                    <span
+                      key={part}
+                      data-qa="wordlist-card-meaning"
+                      className={i === 0 ? "text-sm opacity-85" : "text-xs opacity-80"}
+                    >
+                      {r.back}
+                    </span>
+                  ),
+                )}
+              </span>
+            </div>
+          ),
+        )}
       </div>
     </div>
   );

@@ -62,7 +62,7 @@ export function meaningLang(text: string, uiLocale: string): string {
  * is not read (lib/words/foreign-parens.ts); the screen still shows it.
  */
 export function sayParts(
-  it: SpokenCard & { ex?: string },
+  it: SpokenCard & { ex?: string; exTr?: string },
   lang: string,
   readingOnBack: boolean,
   uiLocale: string,
