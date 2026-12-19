@@ -16,6 +16,8 @@ export type PartKind = "word" | "meaning" | "example";
 export type SayPart = {
   /** Explicit playback from the private original recording; never substitute a synthetic voice. */
   originalOnly?: boolean;
+  /** English listening behavior of a fixed bilingual CSV, not other decks. */
+  bilingualEnglish?: boolean;
   kind: PartKind;
   text: string;
   lang: string;
