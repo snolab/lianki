@@ -76,7 +76,12 @@ export class WordEntriesD1Repo {
    * appended. Entries no longer in the deck are kept: the cursor counts
    * positions, and their reviews stay.
    */
-  async sync(listId: string, incoming: ImportEntry[], now = new Date()): Promise<SyncResult> {
+  async sync(
+    listId: string,
+    incoming: ImportEntry[],
+    now = new Date(),
+    claim?: { jobId: string; updatedAt: string },
+  ): Promise<SyncResult> {
     const { results: existing } = await this.db
       .prepare(
         `SELECT key, position, term, back, reading, ex, ex_tr FROM word_list_entries
@@ -126,6 +131,11 @@ export class WordEntriesD1Repo {
 
     const at = now.toISOString();
     const statements: D1StmtLike[] = [];
+    const claimBinds = claim ? [claim.jobId, claim.updatedAt] : [];
+    const numberedClaim = (emailArg: number, idArg: number, atArg: number) =>
+      claim
+        ? ` AND EXISTS (SELECT 1 FROM import_jobs WHERE id = ?${idArg} AND email = ?${emailArg} AND status = 'writing' AND updated_at = ?${atArg})`
+        : "";
     for (let i = 0; i < renames.length; i += CHUNK) {
       const pairs = JSON.stringify(renames.slice(i, i + CHUNK));
       // Reviews first: they move only with a card that can move. OR IGNORE
@@ -139,17 +149,17 @@ export class WordEntriesD1Repo {
                AND term IN (SELECT json_extract(value, '$[0]') FROM json_each(?1))
                AND NOT EXISTS (SELECT 1 FROM word_cards c WHERE c.email = ?2 AND c.list_id = ?3
                  AND c.term = (SELECT json_extract(value, '$[1]') FROM json_each(?1)
-                               WHERE json_extract(value, '$[0]') = word_reviews.term))`,
+                               WHERE json_extract(value, '$[0]') = word_reviews.term))${numberedClaim(2, 4, 5)}`,
           )
-          .bind(pairs, this.email, listId),
+          .bind(pairs, this.email, listId, ...claimBinds),
         this.db
           .prepare(
             `UPDATE OR IGNORE word_cards SET term = (
                SELECT json_extract(value, '$[1]') FROM json_each(?1) WHERE json_extract(value, '$[0]') = word_cards.term)
              WHERE email = ?2 AND list_id = ?3
-               AND term IN (SELECT json_extract(value, '$[0]') FROM json_each(?1))`,
+               AND term IN (SELECT json_extract(value, '$[0]') FROM json_each(?1))${numberedClaim(2, 4, 5)}`,
           )
-          .bind(pairs, this.email, listId),
+          .bind(pairs, this.email, listId, ...claimBinds),
       );
     }
     for (let i = 0; i < writes.length; i += CHUNK) {
@@ -171,12 +181,12 @@ export class WordEntriesD1Repo {
              SELECT ?1, ?2, json_extract(value, '$.k'), json_extract(value, '$.p'), json_extract(value, '$.t'),
                json_extract(value, '$.b'), json_extract(value, '$.r'), json_extract(value, '$.x'),
                json_extract(value, '$.y'), ?3
-             FROM json_each(?4) WHERE true
+             FROM json_each(?4) WHERE ${claim ? "EXISTS (SELECT 1 FROM import_jobs WHERE id = ?5 AND email = ?1 AND status = 'writing' AND updated_at = ?6)" : "true"}
              ON CONFLICT(email, list_id, key) DO UPDATE SET
                term = excluded.term, back = excluded.back, reading = excluded.reading,
                ex = excluded.ex, ex_tr = excluded.ex_tr, updated_at = excluded.updated_at`,
           )
-          .bind(this.email, listId, at, rows),
+          .bind(this.email, listId, at, rows, ...claimBinds),
         // A reviewed word carries its own copy of the back and reading.
         this.db
           .prepare(
@@ -184,15 +194,23 @@ export class WordEntriesD1Repo {
                back = (SELECT json_extract(value, '$.b') FROM json_each(?3) WHERE json_extract(value, '$.t') = word_cards.term),
                reading = (SELECT json_extract(value, '$.r') FROM json_each(?3) WHERE json_extract(value, '$.t') = word_cards.term)
              WHERE email = ?1 AND list_id = ?2
-               AND term IN (SELECT json_extract(value, '$.t') FROM json_each(?3))`,
+               AND term IN (SELECT json_extract(value, '$.t') FROM json_each(?3))${numberedClaim(1, 4, 5)}`,
           )
-          .bind(this.email, listId, rows),
+          .bind(this.email, listId, rows, ...claimBinds),
       );
     }
     statements.push(
-      this.db
-        .prepare("UPDATE word_lists SET updated_at = ? WHERE email = ? AND id = ?")
-        .bind(at, this.email, listId),
+      claim
+        ? this.db
+            .prepare(
+              `UPDATE word_lists SET updated_at = ?
+               WHERE email = ? AND id = ?
+                 AND EXISTS (SELECT 1 FROM import_jobs WHERE id = ? AND email = ? AND status = 'writing' AND updated_at = ?)`,
+            )
+            .bind(at, this.email, listId, claim.jobId, this.email, claim.updatedAt)
+        : this.db
+            .prepare("UPDATE word_lists SET updated_at = ? WHERE email = ? AND id = ?")
+            .bind(at, this.email, listId),
     );
     const batch = (this.db as { batch?: (s: D1StmtLike[]) => Promise<unknown> }).batch;
     if (batch) await batch.call(this.db, statements);
