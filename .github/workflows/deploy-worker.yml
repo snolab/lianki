@@ -1,28 +1,26 @@
 name: Deploy Worker
 
-# Deploys the OpenNext build of `prod` (the release branch: one `main` → `prod`
-# PR a day, docs/shipping.md "Daily release") to the `lianki` Worker, which
-# serves lianki.com. Before this existed the Worker was only deployed by hand
-# and fell weeks behind (docs/cf-d1-migration.md).
+# Deploys the OpenNext build of `main` to the `lianki` Worker, which serves
+# lianki.com. Before this existed the Worker was only deployed by hand and fell
+# weeks behind (docs/cf-d1-migration.md).
 #
-# Runs only after CI passes on prod — never deploys a red commit — or when
-# started by hand / by another workflow, always on the prod ref. A merge into
-# prod made with the workflow token (the daily release) starts no CI, so
-# daily-release.yml starts this workflow itself; a merge made by a person (a
-# hot fix PR to prod) starts CI on prod, and this follows it.
+# Runs only after CI passes on main — never deploys a red commit. CI is the
+# fast lint + typecheck + unit job on a push to main; qa:all already ran in the
+# merge queue before the merge, and runs via Full QA (nightly-qa.yml), so the
+# deploy does not wait for it again.
 #
 # Held while full QA is red (docs/shipping.md, "Full QA and the deploy hold"):
 # the `hold` job reads the latest finished run of nightly-qa.yml ("Full QA",
 # on main after merges) and deploys nothing while it failed, starting a new full
 # run if none is queued. A green full run that follows a red one lifts the
-# hold: Full QA dispatches this workflow on prod with lifted_by (its run) and
-# sha (the main commit it tested), checked here before prod deploys. To deploy
-# anyway, run this workflow by hand with override_hold.
+# hold: Full QA dispatches this workflow on main with lifted_by (its run) and
+# sha (the main commit it tested), checked here before that commit deploys. To
+# deploy anyway, run this workflow by hand with override_hold.
 on:
   workflow_run:
     workflows: [CI]
     types: [completed]
-    branches: [prod]
+    branches: [main]
   workflow_dispatch:
     inputs:
       override_hold:
@@ -71,11 +69,7 @@ jobs:
           LIFTED_BY: ${{ inputs.lifted_by }}
           SHA: ${{ inputs.sha }}
         run: |
-          # prod is the only branch that deploys (a dispatch can name any ref).
-          if [ "$GITHUB_REF" != "refs/heads/prod" ] && [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-            echo "deploy=false" >> "$GITHUB_OUTPUT"
-            echo "reason=Deploy Worker deploys prod only; started on $GITHUB_REF_NAME (gh workflow run deploy-worker.yml --ref prod)" >> "$GITHUB_OUTPUT"
-          elif [ "$OVERRIDE" = "true" ]; then
+          if [ "$OVERRIDE" = "true" ]; then
             echo "::warning title=Full QA hold overridden::deploying by hand regardless of full QA"
             echo "deploy=true" >> "$GITHUB_OUTPUT"
           elif [ -n "$LIFTED_BY" ]; then
@@ -90,7 +84,7 @@ jobs:
         env:
           REASON: ${{ steps.hold.outputs.reason }}
         run: |
-          echo "::error title=Deploy held::$REASON. A green full QA run deploys prod; to deploy now, run this workflow by hand on prod with override_hold."
+          echo "::error title=Deploy held::$REASON. A green full QA run deploys main; to deploy now, run this workflow by hand with override_hold."
           exit 1
 
   deploy:
@@ -105,9 +99,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: true
-          # The prod commit CI just passed, not whatever prod is by now; on a
-          # dispatch (daily release, a lift, by hand) prod's tip.
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          # The commit CI just passed, not whatever main is by now.
+          # A lift deploys the commit its Full QA run tested.
+          ref: ${{ github.event.workflow_run.head_sha || inputs.sha || github.sha }}
       # wrangler requires Node >= 22.
       - uses: actions/setup-node@v4
         with:
@@ -128,9 +122,9 @@ jobs:
           CF_BUILD: "1"
           DB_BACKEND: d1
           # The page's data-build: under workflow_run github.sha is the default
-          # branch's head, not the prod commit checked out above, and the runner
+          # branch's head, not the commit checked out above, and the runner
           # refuses an env override of GITHUB_SHA, so the build reads this instead.
-          LIANKI_BUILD_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          LIANKI_BUILD_SHA: ${{ github.event.workflow_run.head_sha || inputs.sha || github.sha }}
           NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${{ vars.NEXT_PUBLIC_TURNSTILE_SITE_KEY }}
           # The owner's own hosts (repo variables, never in the tree): live-view origins,
           # local TTS/clone-TTS bases and his local STT. Empty = the code's defaults.
@@ -145,7 +139,7 @@ jobs:
       - name: Route fingerprints
         run: bun scripts/build/route-fingerprints.ts --out .open-next/assets/_lk/route-fp.json
         env:
-          LIANKI_BUILD_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          LIANKI_BUILD_SHA: ${{ github.event.workflow_run.head_sha || inputs.sha || github.sha }}
       # The exact files the Worker will serve as static assets: no secrets, env
       # files, keys or server source maps (docs/security-measures.md).
       - name: Static asset hygiene
