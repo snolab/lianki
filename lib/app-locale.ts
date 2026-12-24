@@ -64,6 +64,8 @@ export const APP_ROUTES = [
   // The day's goal, full screen (lib/today/goal.ts).
   "today",
   "troubleshooting",
+  // /userscript: installing the userscript (manager, script, live status).
+  "userscript",
   "vibe",
   "words",
   "sites",

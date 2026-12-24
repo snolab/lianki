@@ -26,6 +26,7 @@ import wordsVoiceMode from "@/app/(app)/words/voice-mode.content";
 import wordsListPreview from "@/app/(app)/words/list-preview.content";
 import dataPage from "@/app/(app)/data/page.content";
 import listUi from "@/app/(app)/list/list-ui.content";
+import userscriptPage from "@/app/(app)/userscript/page.content";
 import wordsStatus from "@/app/(app)/words/words-status.content";
 import leaveGuard from "@/app/components/leave-guard.content";
 import creditsUsage from "@/app/(app)/membership/credits/credits-usage.content";
@@ -162,6 +163,7 @@ describe.each([
   ["words-list-preview", wordsListPreview],
   ["data-page", dataPage],
   ["list-ui", listUi],
+  ["userscript-page", userscriptPage],
   ["words-status", wordsStatus],
   ["leave-guard", leaveGuard],
   ["dev-permissions", devPermissions],

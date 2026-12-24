@@ -90,7 +90,7 @@ async function LoggedInView({
               {ui.manageData}
             </a>
           </div>
-          <div className="mb-6">
+          <div className="mb-6 empty:hidden">
             <Suspense fallback={<SyncStatusBanner mongoCount={null} />}>
               <LoggedInSyncStatus email={email} />
             </Suspense>

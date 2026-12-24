@@ -515,7 +515,7 @@ const context: KeyContext<typeof dictionary.content> = {
     step4:
       "Step 4 on the landing page: the FSRS algorithm picks the next review date from how well the user did. Keep FSRS as is.",
     installLink:
-      "Link at the start of step 1 on the landing page that downloads the userscript; the step's text continues after it. Imperative phrase.",
+      "Opens the page that walks through installing the userscript. Used twice on the landing page: as a button beside the main call-to-action under the headline, and as the link at the start of step 1, where the step's text continues after it. Imperative phrase that reads well alone on a button.",
   },
   footer: {
     brand:

@@ -228,6 +228,24 @@ const dictionary = {
         mr: "टीप जोडा",
         ko: "노트 추가",
       }),
+      userscript: t({
+        en: "Install userscript",
+        zh: "安装用户脚本",
+        hi: "यूज़रस्क्रिप्ट इंस्टॉल करें",
+        es: "Instalar userscript",
+        fr: "Installer le userscript",
+        ar: "تثبيت السكربت",
+        bn: "ইউজারস্ক্রিপ্ট ইনস্টল",
+        pt: "Instalar userscript",
+        ru: "Установить юзерскрипт",
+        ur: "یوزر اسکرپٹ انسٹال",
+        id: "Pasang userscript",
+        de: "Userscript installieren",
+        ja: "ユーザースクリプト導入",
+        sw: "Sakinisha userscript",
+        mr: "यूजरस्क्रिप्ट स्थापित करा",
+        ko: "사용자 스크립트 설치",
+      }),
       data: t({
         en: "Data",
         zh: "数据",
@@ -624,6 +642,8 @@ const context: {
       "Sidebar link to /library, the shared catalogue of classic books in their original language that anyone can browse and add to their own books with one tap. One noun, the usual word for a library or a collection of books (not a software library); distinct from 'My books'.",
     addNote:
       "Sidebar link under the LiCards heading to the form that adds a free-text note as a card. Imperative phrase.",
+    userscript:
+      "Sidebar link under the LiCards heading to /userscript, the page that walks through installing the Lianki userscript (a browser add-on script, run by a manager such as Tampermonkey, that saves any web page as a card). Imperative phrase, short enough for a sidebar.",
     data: "Item in the account menu (opened from the avatar) that goes to the page that shows and exports the user's data and sync state. One noun.",
     signIn: "Button in the sidebar header for a visitor who is not signed in. Imperative phrase.",
     signOut:
