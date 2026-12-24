@@ -6,27 +6,13 @@ import { readLocalStore, readUserscriptStatus } from "@/app/lib/localStore";
 import { LIANKI_USERSCRIPT_VERSION } from "@/lib/userscript-version";
 import {
   buildChecks,
-  detectPresence,
   formatReport,
   verdict,
   type Check,
   type CheckState,
-  type Presence,
   type Readings,
 } from "@/lib/troubleshooting";
-
-/**
- * The userscript mounts at document-idle, so one immediate look races it and
- * reports "not running" on a healthy install: look again until it shows, up
- * to a few seconds.
- */
-async function waitForPresence(): Promise<Presence> {
-  for (let waited = 0; ; waited += 250) {
-    const p = detectPresence(document);
-    if (p.running || waited >= 3000) return p;
-    await new Promise((r) => setTimeout(r, 250));
-  }
-}
+import { waitForPresence } from "@/lib/userscript-presence";
 
 const DOT: Record<CheckState, string> = {
   ok: "bg-green-500",

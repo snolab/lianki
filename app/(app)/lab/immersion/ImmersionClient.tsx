@@ -358,7 +358,7 @@ export default function ImmersionClient({ preferred }: { preferred: ImmersionLan
         <h2 className="text-lg font-semibold mb-3">{t.howTo.title}</h2>
         <ol className="list-decimal ps-5 space-y-2 text-sm text-gray-700 dark:text-gray-300">
           <li>
-            <a href="/lianki.user.js" className="text-blue-600 dark:text-blue-400 hover:underline">
+            <a href="/userscript" className="text-blue-600 dark:text-blue-400 hover:underline">
               {t.howTo.steps.install}
             </a>
             {t.howTo.steps.installTail}

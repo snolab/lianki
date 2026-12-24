@@ -97,6 +97,25 @@ test.describe("Public pages", () => {
     expect(errors).toHaveLength(0);
   });
 
+  test("/userscript walks a signed-out visitor through installing", async ({ page }) => {
+    const errors = collectErrors(page);
+    await page.goto(url("/userscript"));
+    await expect(page.locator("h1")).toBeVisible();
+    // No userscript in the test browser: the status settles on "absent" once
+    // the presence look (up to 3 s) gives up.
+    await expect(page.locator("[data-userscript-status]")).toHaveAttribute(
+      "data-userscript-status",
+      "absent",
+      { timeout: 10_000 },
+    );
+    await expect(page.locator("a[data-userscript-install]")).toHaveAttribute(
+      "href",
+      "/lianki.user.js",
+    );
+    await expect(page.locator('a[href="https://www.tampermonkey.net/"]')).toBeVisible();
+    expect(errors).toHaveLength(0);
+  });
+
   test("/sign-in renders sign-in form", async ({ page }) => {
     const errors = collectErrors(page);
     await page.goto(url("/sign-in"));
