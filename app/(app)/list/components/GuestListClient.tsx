@@ -137,7 +137,7 @@ export default function GuestListClient() {
         <div className="space-y-2 text-sm">
           <p>{g.installHint}</p>
           <p className="flex flex-wrap gap-4">
-            <a href="/lianki.user.js" className="underline font-semibold">
+            <a href="/userscript" className="underline font-semibold">
               {g.installLink}
             </a>
             <a href="/sign-in" className="underline font-semibold">

@@ -1,48 +1,33 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useIntlayer } from "next-intlayer";
 import { fill } from "@/lib/roadmap/labels";
+import { compareVersions } from "@/lib/troubleshooting";
+import { useUserscriptPresence } from "@/app/hooks/useUserscriptPresence";
 
 type Props = {
   latestVersion: string;
 };
 
-type Status = "loading" | "not-installed" | "outdated" | "up-to-date";
-
-function semverGt(a: string, b: string): boolean {
-  const pa = a.split(".").map(Number);
-  const pb = b.split(".").map(Number);
-  for (let i = 0; i < 3; i++) {
-    if ((pa[i] ?? 0) > (pb[i] ?? 0)) return true;
-    if ((pa[i] ?? 0) < (pb[i] ?? 0)) return false;
-  }
-  return false;
-}
-
+/**
+ * /list's userscript button, from what is running on this page now (not the
+ * `lk:status` an earlier run left behind): Install when nothing runs, which
+ * opens /userscript (a manager first, then the script; the bare .user.js is a
+ * wall of code without one), Update when an older one runs, nothing otherwise.
+ */
 export default function UserscriptInstallButton({ latestVersion }: Props) {
   const t = useIntlayer("list-ui").install;
-  const [status, setStatus] = useState<Status>("loading");
-  const [installedVersion, setInstalledVersion] = useState<string | null>(null);
+  const presence = useUserscriptPresence();
 
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem("lk:status");
-      if (raw) {
-        const { version } = JSON.parse(raw);
-        setInstalledVersion(version);
-        setStatus(semverGt(latestVersion, version) ? "outdated" : "up-to-date");
-      } else {
-        setStatus("not-installed");
-      }
-    } catch {
-      setStatus("not-installed");
-    }
-  }, [latestVersion]);
+  if (presence.state === "checking") return null;
+  // The extension updates itself from its store; its version is the shim's.
+  if (presence.state === "running" && presence.extension) return null;
+  const installedVersion = presence.state === "running" ? presence.version : null;
+  const outdated = !!installedVersion && compareVersions(latestVersion, installedVersion) > 0;
+  if (presence.state === "running" && !outdated) return null;
 
-  if (status === "loading" || status === "up-to-date") return null;
-
-  if (status === "outdated") {
+  if (outdated) {
     return (
       <a
         href="/lianki.user.js"
@@ -70,8 +55,8 @@ export default function UserscriptInstallButton({ latestVersion }: Props) {
   }
 
   return (
-    <a
-      href="/lianki.user.js"
+    <Link
+      href="/userscript"
       className="bg-primary text-on-primary font-bold py-3 px-6 rounded-lg hover:bg-blue-700 flex items-center gap-2"
       title={t.installTitle.value}
     >
@@ -88,6 +73,6 @@ export default function UserscriptInstallButton({ latestVersion }: Props) {
         />
       </svg>
       {t.install}
-    </a>
+    </Link>
   );
 }

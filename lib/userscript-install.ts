@@ -8,6 +8,12 @@ export type UserscriptInstallState = {
   status: "checking" | "missing" | "outdated" | "ready";
   version: string | null;
 };
+/**
+ * Set on <html> by the Chrome extension (packages/ext/src/content.ts,
+ * `dataset.liankiExt`), which runs the same userscript code. Its GM_info
+ * version is the shim's, not the release's, so it is never compared.
+ */
+export const EXTENSION_ATTRIBUTE = "data-lianki-ext";
 
 const versionParts = (value: unknown): number[] | null =>
   typeof value === "string" && /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(value)
