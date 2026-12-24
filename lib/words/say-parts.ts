@@ -16,6 +16,8 @@ export type PartKind = "word" | "meaning" | "example";
 export type SayPart = {
   /** Explicit playback from the private original recording; never substitute a synthetic voice. */
   originalOnly?: boolean;
+  /** English listening behavior of a fixed bilingual CSV, not other decks. */
+  bilingualEnglish?: boolean;
   kind: PartKind;
   text: string;
   lang: string;
@@ -62,7 +64,7 @@ export function meaningLang(text: string, uiLocale: string): string {
  * is not read (lib/words/foreign-parens.ts); the screen still shows it.
  */
 export function sayParts(
-  it: SpokenCard & { ex?: string },
+  it: SpokenCard & { ex?: string; exTr?: string },
   lang: string,
   readingOnBack: boolean,
   uiLocale: string,

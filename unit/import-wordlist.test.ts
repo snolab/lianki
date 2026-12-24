@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { FixedCsvError } from "@/lib/import/fixed-csv";
 import {
   MAX_BYTES,
   MAX_WORDS,
@@ -173,5 +174,55 @@ describe("keys, known words, names", () => {
   it("listNameFrom drops the folder and extension", () => {
     expect(listNameFrom("C:\\Users\\me\\GRE_words.csv")).toBe("GRE words");
     expect(listNameFrom("list.txt")).toBe("list");
+  });
+});
+
+describe("fixed CSV mode", () => {
+  const header = "原序号,中文句译,英文词条,中文词义,英文例句,原词条";
+  const row1 = "1,它发光。,lamp,灯,It glows.,Lamp";
+  const fixedErr = (fn: () => unknown): FixedCsvError => {
+    try {
+      fn();
+    } catch (e) {
+      if (e instanceof FixedCsvError) return e;
+      throw e;
+    }
+    throw new Error("Expected FixedCsvError");
+  };
+
+  it("validates required fixed fields before duplicate filtering", () => {
+    const missingMeaningTr = `${header}\n${row1}\n2,,Lamp,灯,It glows again.,Lamp`;
+    const err = fixedErr(() => parseWordList(missingMeaningTr, "fixed.csv", { mode: "bilingual" }));
+    expect(err.field).toBe("中文句译");
+    expect(err.line).toBe(3);
+    expect(err.reason).toBe("empty");
+
+    const wordOnlyMissingMeaning = `${header}\n${row1}\n2,另一句。,Lamp,,It glows again.,Lamp`;
+    const woErr = fixedErr(() =>
+      parseWordList(wordOnlyMissingMeaning, "fixed.csv", { mode: "word-only" }),
+    );
+    expect(woErr.field).toBe("中文词义");
+    expect(woErr.line).toBe(3);
+    expect(woErr.reason).toBe("empty");
+
+    const tooLong = `${header}\n${row1}\n2,另一句。,Lamp,灯,${"x".repeat(501)},Lamp`;
+    const lenErr = fixedErr(() => parseWordList(tooLong, "fixed.csv", { mode: "bilingual" }));
+    expect(lenErr.field).toBe("英文例句");
+    expect(lenErr.line).toBe(3);
+    expect(lenErr.reason).toBe("length");
+  });
+
+  it("still skips valid duplicates cleanly in fixed modes", () => {
+    const dupValid = `${header}\n${row1}\n2,另一种译文。,Lamp,灯光,It glows brightly.,Lamp`;
+    const parsed = parseWordList(dupValid, "fixed.csv", { mode: "bilingual" });
+    expect(parsed.rows).toHaveLength(1);
+    expect(parsed.rows[0]).toMatchObject({
+      term: "lamp",
+      back: "灯",
+      ex: "It glows.",
+      exTr: "它发光。",
+    });
+    expect(parsed.skippedBy.duplicate).toBe(1);
+    expect(parsed.skipped).toEqual([{ line: 3, reason: "duplicate" }]);
   });
 });
