@@ -502,13 +502,6 @@ When the site gives your assistant a token with `identity:self`, run
 `--json`. The corresponding local MCP tools are `lianki_whoami` and
 `lianki_set_name`. For an ordinary CLI login, use `lianki auth status`.
 
-## Changes in 0.7.0
-
-- `lianki recordings list` and `lianki recordings get <id>` read your own mic recordings with a `recordings:read` token (dev accounts only). The local MCP server lists them as metadata only unless you pass `--allow-audio` or set `LIANKI_MCP_ALLOW_AUDIO=1`.
-- `lianki token child create|list|revoke` mints short-lived child tokens for your subagents (needs `token:mint-child`).
-- The chat bridge passes on the Learning Partner's context updates, marked as not a new instruction.
-- `chat attachment get` saves the file readable only by you.
-
 ## Changes in 0.6.0
 
 - The CLI and local MCP server can read an agent identity and name an untitled one.

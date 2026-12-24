@@ -1,6 +1,6 @@
 {
   "name": "lianki",
-  "version": "0.7.0",
+  "version": "0.6.0",
   "description": "Command-line client for Lianki (FSRS spaced repetition), made for agents: progressive help, --json, stable exit codes.",
   "type": "module",
   "bin": {
@@ -14,7 +14,6 @@
     "chat-polish.mjs",
     "chat-inbox.mjs",
     "chat-seq.mjs",
-    "chat-coordination.mjs",
     "auth.mjs",
     "mcp.mjs",
     "mcp-tools.mjs",
