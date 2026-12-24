@@ -29,7 +29,7 @@ type Seen = { method: string; path: string; query: string; headers: any; body: a
 function setup(
   opts: {
     scopes?: string[] | null;
-    server?: Record<string, (s?: Seen) => Response>;
+    server?: Record<string, (s: Seen) => Response>;
     args?: string[];
     env?: Record<string, string | undefined>;
   } = {},
@@ -148,6 +148,71 @@ const dataOf = (r: any) => {
 };
 
 describe("lianki mcp: tools follow the token's permissions", () => {
+  test("mention polling sends the cursor and returns the next page over stdio's tool handler", async () => {
+    const result = {
+      mentions: [{ lineId: "line-1", text: "hello" }],
+      cursor: "page-two",
+      hasMore: true,
+      truncated: false,
+    };
+    const h = setup({
+      scopes: ["chat:read"],
+      server: {
+        "POST /api/mcp-events": (s) =>
+          s.body.params.cursor === "disabled"
+            ? json({ error: { code: -32601 } })
+            : json({ result }),
+      },
+    });
+    const client = await h.connect();
+    try {
+      const reply = await client.callTool({
+        name: "lianki_chat_mentions_since",
+        arguments: { cursor: "page-one", limit: 2 },
+      });
+      expect(dataOf(reply)).toEqual(result);
+      expect(h.seen.find((s) => s.path === "/api/mcp-events")?.body).toEqual({
+        method: "chat/mentions",
+        params: { cursor: "page-one", limit: 2 },
+      });
+      const disabled = await client.callTool({
+        name: "lianki_chat_mentions_since",
+        arguments: { cursor: "disabled" },
+      });
+      expect(disabled.isError).toBe(true);
+      expect(text(disabled)).toContain("not switched on");
+    } finally {
+      await h.close();
+    }
+  });
+
+  test("an identity-only token can inspect and name itself over the local transport", async () => {
+    const h = setup({
+      scopes: ["identity:self"],
+      server: {
+        "GET /api/my/identity": () => json({ untitled: true }),
+        "POST /api/my/identity": (s) => json({ ok: true, name: s.body.name }),
+      },
+    });
+    const client = await h.connect();
+    try {
+      expect((await client.listTools()).tools.map((t) => t.name).sort()).toEqual([
+        "lianki_set_name",
+        "lianki_whoami",
+      ]);
+      expect(dataOf(await client.callTool({ name: "lianki_whoami", arguments: {} }))).toEqual({
+        untitled: true,
+      });
+      expect(
+        dataOf(
+          await client.callTool({ name: "lianki_set_name", arguments: { name: "Study helper" } }),
+        ),
+      ).toEqual({ ok: true, name: "Study helper" });
+    } finally {
+      await h.close();
+    }
+  });
+
   test("study only: card and settings tools, no chat, no delete", async () => {
     const h = setup({ scopes: ["study"] });
     const c = await h.connect();

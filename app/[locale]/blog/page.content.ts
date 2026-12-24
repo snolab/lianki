@@ -263,7 +263,7 @@ const context: KeyContext<typeof blogPageContent.content> = {
       "Search-result description of a blog article that has no summary of its own. One short sentence; keep Lianki.",
     back: "Small link above a blog article: goes back to the blog's list page. Keep the arrow, pointing back in the reading direction (mirrored for right-to-left scripts).",
     translating:
-      "Notice under a grey placeholder while a blog article is being machine-translated into the reader's language. Ongoing action; calm.",
+      "Notice while a blog article is being machine-translated into the reader's language: under a grey placeholder at first, then above the English original, which is shown until the translation arrives. Ongoing action; calm.",
     untranslated:
       "Notice above a blog article shown in English because no translation into the reader's language exists yet (or making one failed). One sentence; 'this language' means the page's language.",
     signInToTranslate:

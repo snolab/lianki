@@ -96,7 +96,7 @@ export function ProfileMenu({
         className={
           foot
             ? `flex w-full min-h-11 items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium hover:bg-gray-100 dark:hover:bg-gray-800 ${compact ? "justify-center px-0" : ""}`
-            : "relative flex items-center gap-2 text-sm font-medium hover:opacity-80 transition-opacity"
+            : "flex items-center gap-2 text-sm font-medium hover:opacity-80 transition-opacity"
         }
       >
         <span data-profile-avatar className="relative inline-flex shrink-0">

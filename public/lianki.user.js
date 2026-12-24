@@ -14,7 +14,7 @@
 // @grant       GM_info
 // @grant       unsafeWindow
 // @grant       GM_registerMenuCommand
-// @version     2.24.91
+// @version     2.24.92
 // @author      lianki.com
 // @description LiCards by Lianki: turn any web page into a spaced-repetition card and review it right on the page (Alt+F). Offline-first with IndexedDB sync. Press , or . (or media keys) to control video speed with difficulty markers.
 // @description:zh    链卡（Lianki）：把任意网页变成间隔重复卡片，直接在网页上复习（Alt+F）。离线优先，IndexedDB 同步。按 , 或 .（或媒体键）调节视频速度，并标记难度。
@@ -44320,6 +44320,16 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
           description:
             "所有列表（阅读材料、链卡、聊天记录……）滚动到底时一次向服务器多要几行。不是分页：用户看不到这个数，只影响每次加载的量。",
         }),
+        "blog.translateStallMs": U({
+          default: 60000,
+          min: 5000,
+          max: 300000,
+          unit: "ms",
+          group: "blog",
+          audience: "public",
+          description:
+            "博客文章机器翻译时，最多等多久没有新文字（第一段之前也算，模型会先思考一阵）。超过就放弃，提示翻译失败，读者照常看英文原文。",
+        }),
         "byok.presets": {
           default: W_,
           schema: fW,
@@ -67058,7 +67068,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
   transform: translateY(-50%);
 }`,
       ],
-      rev: "3b7ki380",
+      rev: "176bdi6f",
     };
   }
   var portableChatStrings = {
@@ -73371,7 +73381,7 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
       const mirrorFilters = () => mirrorReviewFilters(localStorage, GM_setValue);
       mirrorFilters();
       window.addEventListener(REVIEW_FILTERS_EVENT, mirrorFilters);
-      setTimeout(() => syncToSiteDB(), 500);
+      const syncTimer = setTimeout(() => syncToSiteDB(), 500);
       const portable = startPortableLi({
         gm: { getValue: GM_getValue, setValue: GM_setValue },
         doc: document,
@@ -73383,6 +73393,9 @@ html[data-lk-chat-selecting] [data-debug-chat] .select-text{-webkit-user-select:
         watch: portableWatch,
       });
       return () => {
+        clearPresence();
+        clearTimeout(syncTimer);
+        window.removeEventListener(REVIEW_FILTERS_EVENT, mirrorFilters);
         unwatchPillChat();
         portable.destroy();
       };

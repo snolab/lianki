@@ -224,6 +224,33 @@ describe("help: progressive disclosure", () => {
   });
 });
 
+describe("agent identity", () => {
+  test("inspects and names the currently authenticated identity", async () => {
+    const h = harness({
+      env,
+      server: {
+        "GET /api/my/identity": () => json({ name: "", untitled: true, scopes: ["identity:self"] }),
+        "POST /api/my/identity": (c) => json({ ok: true, name: c.body.name }),
+      },
+    });
+    const info = await h.run("whoami", "--json");
+    expect(info.code).toBe(0);
+    expect(envelope(info.out).data.untitled).toBe(true);
+    const named = await h.run("set-name", "Study helper", "--json");
+    expect(named.code).toBe(0);
+    expect(envelope(named.out).data.name).toBe("Study helper");
+    expect(h.calls).toMatchObject([
+      { method: "GET", path: "/api/my/identity", auth: `Bearer ${TOKEN}` },
+      {
+        method: "POST",
+        path: "/api/my/identity",
+        auth: `Bearer ${TOKEN}`,
+        body: { name: "Study helper" },
+      },
+    ]);
+  });
+});
+
 describe("cards", () => {
   test("next, due, get, stats: JSON envelope and terse text", async () => {
     const h = harness({ env });
@@ -1276,6 +1303,8 @@ describe("chat attachment get", () => {
       0,
     );
     expect([...readFileSync(join(out, `${ID}-photo.png`))]).toEqual([7, 8, 9]);
+    if (process.platform !== "win32")
+      expect(statSync(join(out, `${ID}-photo.png`)).mode & 0o077).toBe(0);
   });
 
   test("a sender's name never overwrites a file: an existing same-name file keeps its bytes", async () => {

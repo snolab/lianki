@@ -61,10 +61,16 @@ describe("sayParts with words.speak.skipForeignParens", () => {
     );
   });
 
-  test("off: the whole example is read as before", () => {
-    expect(sayParts(card, "en", false, "zh", false).find((p) => p.kind === "example")?.text).toBe(
-      "I like apples. (我喜欢苹果。)",
-    );
+  test("off: the whole example is read, each script in its own voice", () => {
+    // The translation is kept; sayParts splits it from the English by script.
+    expect(
+      sayParts(card, "en", false, "zh", false)
+        .filter((p) => p.kind === "example")
+        .map((p) => [p.text, p.lang]),
+    ).toEqual([
+      ["I like apples.", "en"],
+      ["我喜欢苹果。", "zh"],
+    ]);
   });
 
   test("an example that is only a translation is left out", () => {

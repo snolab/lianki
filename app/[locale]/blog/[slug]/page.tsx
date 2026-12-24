@@ -12,6 +12,7 @@ import { getIntlayer } from "intlayer";
 import { Header } from "@/app/components/Header";
 import { previewMenuFor } from "@/lib/preview-menu.server";
 import { authUser } from "@/app/signInEmail";
+import { cfg } from "@/lib/config-store";
 
 // No `revalidate` / `dynamicParams` here on purpose: the root layout awaits
 // headers()/cookies(), so every route in this app is dynamically rendered and
@@ -129,21 +130,28 @@ async function PostContent({
   }
 
   // Stream the translation to the client, falling back to English if it fails
+  // or stalls. Until its first words arrive the reader has the English post to
+  // read, not a blank page: the model can think for a while before it writes.
   return (
     <StreamingTranslation
       locale={locale}
       slug={slug}
+      stallMs={await cfg("blog.translateStallMs")}
       messages={{
         errSignIn: String(text.errSignIn),
         errRate: String(text.errRate),
         errFailed: String(text.errFailed),
       }}
-      fallback={
-        <>
-          <UntranslatedNotice text={text} signedIn />
-          <EnglishPost slug={slug} locale={locale} />
-        </>
+      original={<EnglishPost slug={slug} locale={locale} />}
+      waitingNotice={
+        <p
+          role="status"
+          className="text-sm text-amber-700 bg-amber-50 px-3 py-2 rounded mb-6 motion-safe:animate-pulse"
+        >
+          {text.translating}
+        </p>
       }
+      failedNotice={<UntranslatedNotice text={text} signedIn />}
     />
   );
 }

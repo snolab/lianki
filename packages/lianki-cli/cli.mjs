@@ -819,7 +819,7 @@ async function cmdChatAttachmentGet(c) {
     await (c.deps.writeFile ?? (async (f, b) => {
       const { mkdir, writeFile } = await import("node:fs/promises");
       await mkdir(String(c.argv.out ?? "."), { recursive: true });
-      await writeFile(f, b, { flag: "wx" });
+      await writeFile(f, b, { flag: "wx", mode: 0o600 });
     }))(file, bytes);
   } catch (e) {
     if (e?.code === "EEXIST") throw new CliError("exists", EXIT.refused, `${file} already exists; not overwritten (pick another --out)`);

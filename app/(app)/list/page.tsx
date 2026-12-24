@@ -61,7 +61,7 @@ async function LoggedInView({
   locale: string;
   latestVersion: string;
 }) {
-  const { nextCard, totalCards, dueCards, learningActivity } = getIntlayer("list-page", locale);
+  const { goToReview, totalCards, dueCards, learningActivity } = getIntlayer("list-page", locale);
   const ui = getIntlayer("list-ui", locale);
 
   return (
@@ -74,11 +74,11 @@ async function LoggedInView({
         <div className="max-w-6xl mx-auto">
           <div className="mb-6 flex gap-4 flex-wrap">
             <a
-              href="/next"
+              href="/review"
               className="bg-blue-600 text-white font-bold py-3 px-6 rounded-lg hover:bg-blue-700"
               accessKey="1"
             >
-              {nextCard}
+              {goToReview}
             </a>
             <UserscriptInstallButton latestVersion={latestVersion} />
             {/* Export moved to /data, alongside import, bulk delete and the
@@ -168,7 +168,7 @@ async function LoggedInSyncStatus({ email }: { email: string }) {
 }
 
 function GuestView({ locale, latestVersion }: { locale: string; latestVersion: string }) {
-  const { nextCard } = getIntlayer("list-page", locale);
+  const { goToReview } = getIntlayer("list-page", locale);
 
   return (
     <div className="flex flex-col">
@@ -176,11 +176,11 @@ function GuestView({ locale, latestVersion }: { locale: string; latestVersion: s
         <div className="max-w-6xl mx-auto">
           <div className="mb-6 flex gap-4">
             <a
-              href="/next"
+              href="/review"
               className="bg-blue-600 text-white font-bold py-3 px-6 rounded-lg hover:bg-blue-700"
               accessKey="1"
             >
-              {nextCard}
+              {goToReview}
             </a>
             <UserscriptInstallButton latestVersion={latestVersion} />
           </div>

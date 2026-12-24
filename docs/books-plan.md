@@ -691,9 +691,11 @@ $0.12 for _Le Petit Prince_, about $0.8 for a long novel.
 
 ## Decisions so far
 
-- Pass mark for a book = the word decks' pass mark: 60% of its words with an
-  interval over one year (owner, Slack ~17:05 JST). The 98% coverage figure
-  (Hu & Nation 2000) is secondary.
+- **Pass mark for a book: 95% coverage** (owner, Slack ~17:10 JST, after
+  first saying 60% like the decks): 95% of the book's running words are words
+  he has learned, using the word decks' definition of learned (interval over
+  one year). 95% is Hu & Nation's (2000) minimum for reading without a
+  dictionary; 98% is shown as the comfortable level.
 - His own French EPUB of _Le Petit Prince_ is the first test book (imported
   via #448).
 
@@ -1328,3 +1330,14 @@ and the title and author moved to the top of the new reader.
   `lib/nav/reading.ts`).
 - QA: `scripts/qa/qa-read-reader.mjs` (iPhone and Android, light and dark,
   both swipes, a long book under 4× CPU throttling).
+
+### Show the book as it is (owner, 2026-11-03 ~18:52 JST)
+
+"在 UI 上，图书导入进来段落长什么样，我们也显示成什么样". The reader shows the
+book's own structure, not ours: one block per paragraph of the source, the
+book's headings as headings, line breaks inside a paragraph (verse, letters,
+dialogue lines) kept, and inline emphasis (italics, bold, small caps)
+preserved. Nothing re-wrapped into our own units. The EPUB import (#448)
+today keeps paragraphs and headings but drops inline emphasis and in-paragraph
+line breaks; the reader rebuild should store and render them (a small inline
+markup per line, sanitised — never raw HTML from the book).

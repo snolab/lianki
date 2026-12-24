@@ -5,6 +5,7 @@ import {
   localAvaEnhanced,
   playBilingualBrowserUtterance,
 } from "@/lib/words/bilingual-speech";
+import { dropForeignParens, shownOffset } from "@/lib/words/foreign-parens";
 import { sayParts } from "@/lib/words/say-parts";
 
 describe("fixed bilingual English listening", () => {
@@ -36,6 +37,26 @@ describe("fixed bilingual English listening", () => {
     expect(bilingualEnglishParts({ term: "atmosphere" }, "en")).toEqual([
       { kind: "word", text: "atmosphere", lang: "en", bilingualEnglish: true },
     ]);
+  });
+
+  test("keeps English notes but skips Chinese parenthetical translations in playback", () => {
+    expect(
+      bilingualEnglishParts(
+        { term: "pace", ex: "I kept pace (at first). （一开始跟上了。）" },
+        "en",
+      ).map(({ text }) => text),
+    ).toEqual(["pace", "I kept pace (at first)."]);
+  });
+
+  test("maps spoken offsets back to the displayed example across omitted translations", () => {
+    const shown = "Go (走) now (现在) home.";
+    const { text, cut } = dropForeignParens(shown, "en");
+    expect(text).toBe("Go now home.");
+    expect(shownOffset(0, cut)).toBe(0);
+    expect(shownOffset(text.indexOf("now"), cut)).toBe(shown.indexOf("now"));
+    expect(shownOffset(text.indexOf("home"), cut)).toBe(shown.indexOf("home"));
+    expect(shownOffset(text.length, cut)).toBe(shown.length);
+    expect(shownOffset(3, [])).toBe(3);
   });
 
   test("an unrelated list retains its usual example and Chinese meaning", () => {

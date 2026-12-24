@@ -1,6 +1,6 @@
 import { mock } from "bun:test";
-import apiTokens from "@/app/components/api-tokens.content";
 import agentGuide from "@/lib/agent-guide.content";
+import apiTokens from "@/app/components/api-tokens.content";
 import connectedApps from "@/app/components/connected-apps.content";
 import sealSwitch from "@/app/components/seal-switch.content";
 import preferredLangs from "@/app/components/preferred-langs.content";
@@ -14,8 +14,8 @@ import flagToast from "@/app/(app)/dev/flags/flag-toast.content";
  */
 type Leaf = { nodeType: string; translation: Record<string, string> };
 const DICTS: Record<string, { content: Record<string, Leaf> }> = {
-  "api-tokens": apiTokens as never,
   "agent-guide": agentGuide as never,
+  "api-tokens": apiTokens as never,
   "connected-apps": connectedApps as never,
   "seal-switch": sealSwitch as never,
   "preferred-langs": preferredLangs as never,
