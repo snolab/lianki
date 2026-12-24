@@ -11,13 +11,7 @@ export type PartKind = "word" | "meaning" | "example";
  * `owner`: the card it belongs to (its key), so the spoken-word highlight
  * lights that card's example and no other card showing the same sentence.
  */
-export type SayPart = {
-  kind: PartKind;
-  text: string;
-  lang: string;
-  owner?: string;
-  bilingualEnglish?: boolean;
-};
+export type SayPart = { kind: PartKind; text: string; lang: string; owner?: string };
 
 /**
  * Who voices the meaning, until the owner decides:
