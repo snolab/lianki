@@ -17,9 +17,9 @@ waits for the required checks, then syncs local `main` and deletes the branch.
 are expected` unless the pushed SHA already has green checks. The PR is what gets
 the checks run.
 
-Landing on `main` does not deploy: production runs `prod`, which takes
-`main` once a day (below, "Daily release"). To ship a change now, deploy it
-locally and PR it to `prod` (below, "Deploy locally").
+Landing on `main` deploys to production after CI passes
+(`.github/workflows/deploy-worker.yml`). To ship a change immediately, deploy it
+locally first (below, "Deploy locally") and PR it to `main`.
 
 `scripts/ship.ts` uses `git reset --keep`, not `--hard`, so a sync can never
 silently eat uncommitted work.
@@ -42,57 +42,6 @@ ship.ts warns and goes on — the PR still lands; report it by hand
 create` reports `--pr` itself, as before. The node keeps every PR it named
 (`prs`), and /dev/roadmap links them.
 
-## Daily release
-
-Owner, 2026-11-15: production releases once a day, as one pull request.
-`main` stays the integration branch (PRs, the merge queue, preview
-back-and-forth, all as before); **`prod`** is what lianki.com runs.
-`deploy-worker.yml` deploys `prod`, never `main`.
-
-**When:** `.github/workflows/daily-release.yml`, cron `0 19 * * *` — 19:00
-UTC every day. A cron cannot read a repo variable, so another hour means
-editing that cron line.
-
-**What it does** (`scripts/release/daily-pr.ts`, logic in
-`scripts/release/daily-pr-lib.ts`, tested in `unit/daily-release.test.ts`):
-
-1. Fails, clearly, when `prod` does not exist; it never creates it.
-2. **Back-merge first.** If merging `prod` into `main` would change main's
-   tree (`git merge-tree`; hot fixes that went straight to prod), it opens or
-   updates **"Back-merge prod YYYY-MM-DD"** (`prod` → `main`), waits for its
-   `Typecheck + unit`, enqueues it in main's merge queue, and stops: the
-   release waits for the next run, or run the workflow by hand once the
-   back-merge has landed.
-3. Otherwise, if `main` has commits `prod` lacks, it opens or updates **one**
-   PR `main` → `prod`, **"Release YYYY-MM-DD"** (UTC date), label `release`,
-   with the commit subjects grouped by type (feat, fix, …). An open release
-   PR from an earlier day is updated, not doubled, with a comment saying it
-   did not merge then. Closing keywords are neutralised ("fixes (#12)"): an
-   issue closes when its fix is released, by hand.
-4. It waits (up to `LIANKI_RELEASE_WAIT_MIN`, 45 min) for `Typecheck + unit`
-   on the PR's head (the `main` tip, which CI already tested on its push), then
-   merges that exact commit with a **merge commit** (`expectedHeadOid`), so
-   main's commits become prod's and the next release lists only what is new.
-   If `prod` later gets a merge queue, it enqueues instead
-   (`enqueuePullRequest`, retried while checks are "expected").
-5. A merge made with the workflow token starts no push workflows, so the
-   script starts Deploy Worker on `prod` itself. The Full QA hold applies
-   as before: while Full QA on main is red, prod does not deploy.
-
-**By hand:** `gh workflow run daily-release.yml -R snolab/lianki` (add
-`-f dry_run=true` to only print), or locally `bun scripts/release/daily-pr.ts
---dry-run` with your own `gh` sign-in. Run locally without `--dry-run`, it
-merges with your sign-in, and the push to prod starts CI and the deploy by
-itself.
-
-**Auth:** the workflow token (`GH_TOKEN: github.token`; contents,
-pull-requests, issues and actions write), like the Full QA revert PR — no PAT,
-no new secret. Opening a PR with it needs the repo setting _Allow GitHub
-Actions to create and approve pull requests_ (off as of 2026-11-10); while it
-is off the run fails with the compare link. A PR opened by that token gets no
-`pull_request` CI of its own, which is fine here: its head is `main`'s tip
-(or `prod`'s), which CI already checked on push.
-
 ### Deploy locally
 
 Owner rule: **every lane and every branch deploys locally**, from the Mac
@@ -108,21 +57,21 @@ line below.
 1. **One deploy at a time.** Before starting, say so in the owner's thread
    (`lianki-dev say --as <lane> "deploying <sha>"`) and wait if another lane
    has announced a deploy that has not finished; say again when done.
-2. **Start from what is live and from the newest prod.** Fetch explicitly, so
+2. **Start from what is live and from the newest main.** Fetch explicitly, so
    the refs are not stale, and build on both:
 
    ```bash
-   git fetch origin prod:refs/remotes/origin/prod
+   git fetch origin main:refs/remotes/origin/main
    git fetch origin            # every pushed branch, so the live commit resolves
    live=$(curl -s https://lianki.com/en | grep -o 'data-build="[^"]*"' | cut -d'"' -f2)
-   git merge-base --is-ancestor origin/prod HEAD && echo prod-ok
+   git merge-base --is-ancestor origin/main HEAD && echo main-ok
    git merge-base --is-ancestor "$(git rev-parse "$live")" HEAD && echo live-ok
    ```
 
-   Both must print. `origin/prod` alone is not enough: another branch may be
-   live from a local deploy and not yet merged into prod, and deploying past
+   Both must print. `origin/main` alone is not enough: another branch may be
+   live from a local deploy and not yet merged into main, and deploying past
    it would erase it. If `live-ok` fails, merge that commit into your branch
-   (or wait for its prod PR), then check again. If `$live` does not resolve
+   (or wait for its main PR), then check again. If `$live` does not resolve
    (`local-…`, or the commit was never pushed), ask the lane that deployed it
    before going on.
 3. **Test locally** (`bun run typecheck`, the affected unit tests,
