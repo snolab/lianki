@@ -181,13 +181,9 @@ export const VOICES: Readonly<Record<VoiceId, VoiceSpec>> = {
   // light, young female voices first, a touch higher and quicker than main.
   sweet: {
     prefer: [
-      "Lili",
-      "Shasha",
-      "Meijia",
-      "Xiaoyi",
       "Tingting",
-      "Yu-shu",
       "Xiaoxiao",
+      "Xiaoyi",
       "Zoe",
       "Nicky",
       "Ava",
@@ -202,6 +198,10 @@ export const VOICES: Readonly<Record<VoiceId, VoiceSpec>> = {
       "Amelie",
       "Monica",
       "Paulina",
+      "Yu-shu",
+      "Meijia",
+      "Lili",
+      "Shasha",
     ],
     pitch: 1.2,
     rate: 1.04,
@@ -251,10 +251,11 @@ export const LANES: Readonly<Record<DefaultLaneId, LaneSpec>> = {
     },
   },
   agy: {
-    // 杰咪 (owner, 2026-11-14: "你的名字名片还没改"); 咪宝 (owner, 2026-11-15); the lane id and `【agy】` stay.
-    name: "杰咪",
+    // 哈基米 (owner, 2026-11-16 02:03 JST: "哈哈的哈，基因的基，米老鼠的米"); was 杰咪
+    // (2026-11-14), still an alias; 咪宝 (owner, 2026-11-15); the lane id and `【agy】` stay.
+    name: "哈基米",
     voice: "bright",
-    aliases: ["agy", "antigravity", "杰咪", "咪宝", "杰米", "Jimmy", "jimmy"],
+    aliases: ["agy", "antigravity", "哈基米", "杰咪", "咪宝", "杰米", "Jimmy", "jimmy"],
     role: "功能开发",
     // A four-point spark: bright, high.
     mark: {

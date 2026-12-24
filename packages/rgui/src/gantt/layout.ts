@@ -217,24 +217,45 @@ export function layoutGantt<T extends GanttTask>(
 }
 
 /**
- * The rows a windowed list draws: those within `overscan` rows of the view
- * (scrollTop, viewPx) for rows `rowPx` tall, [start, end). Bounded by the
- * view, not the list: the DOM stays the same size however long the history.
+ * The rows near a viewport, with overscan: [start, end). `rowPx` is a
+ * constant row height or monotone cumulative offsets (count + 1 entries),
+ * allowing folded category rows to have different heights. The offset lookup
+ * is logarithmic; scrolling never scans the full history.
  */
 export function windowRows(
   count: number,
-  rowPx: number,
+  rowPx: number | readonly number[],
   scrollTop: number,
   viewPx: number,
   overscan = 4,
 ): { start: number; end: number } {
-  if (count <= 0 || !(rowPx > 0)) return { start: 0, end: 0 };
-  const first = Math.floor(Math.max(0, scrollTop) / rowPx);
-  const last = Math.ceil((Math.max(0, scrollTop) + Math.max(0, viewPx)) / rowPx);
-  return {
-    start: clamp(first - overscan, 0, count),
-    end: clamp(last + overscan, 0, count),
-  };
+  if (count <= 0) return { start: 0, end: 0 };
+  const top = Math.max(0, scrollTop);
+  const bottom = top + Math.max(0, viewPx);
+  const extra = Math.max(0, Math.floor(overscan));
+  let first: number;
+  let last: number;
+  if (typeof rowPx === "number") {
+    if (!(rowPx > 0)) return { start: 0, end: 0 };
+    first = Math.floor(top / rowPx);
+    last = Math.ceil(bottom / rowPx);
+  } else {
+    if (rowPx.length !== count + 1) return { start: 0, end: 0 };
+    // First row whose bottom is after top; first row whose top is at/after bottom.
+    const bound = (px: number, inclusive: boolean) => {
+      let lo = 0;
+      let hi = count;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (inclusive ? rowPx[mid]! <= px : rowPx[mid]! < px) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
+    first = top >= rowPx[count]! ? count : Math.max(0, bound(top, true) - 1);
+    last = bound(bottom, false);
+  }
+  return { start: clamp(first - extra, 0, count), end: clamp(last + extra, 0, count) };
 }
 
 /**

@@ -8,6 +8,7 @@
 import type { Ask, AskAnswer } from "./ask";
 import type { LaneId, VoiceId } from "./voices";
 import type { LaneEvent } from "./lane-events";
+import type { LineAudio } from "./play-audio";
 
 export * from "./node-path";
 
@@ -46,6 +47,8 @@ export type Sender = {
  * (optional; absent on older lines and on the agent's) draws the avatar.
  */
 export type ChatMessage = {
+  /** Authored by the Learning Partner's hub, never copied from a page/token request. */
+  coordination?: import("../../../lib/partner-coordination").PartnerCoordination;
   /** Current durable thread version; identity and logical display time remain stable. */
   seq?: number;
   removed?: true;
@@ -109,9 +112,11 @@ export type ChatMessage = {
    */
   passage?: PassageMark;
   /**
-   * Hub-side only, never sent: an owner voice line kept aside as an echo
-   * (lib/echo-match.ts; flag voice.echo-dedupe) — the copy of `of` heard from
-   * his other device, or of a line read aloud. Undo (unmerge with its id) posts it.
+   * An owner voice line kept aside as an echo (lib/echo-match.ts,
+   * lib/echo-reports.ts; flag voice.echo-dedupe) — the copy of `of` heard
+   * from his other device, or of a line read aloud. Never in the thread's
+   * lines: only in the hub's `echo:<id>` store and, when `shown`, in the
+   * `echo` / `echoes` frames to his pages. Undo (unmerge with its id) posts it.
    */
   echo?: EchoMark;
   /** On a passage's first line, hub-side: what it read before the merge, for the undo. */
@@ -169,6 +174,12 @@ export type ChatMessage = {
    */
   voice?: VoiceId | (string & {});
   /**
+   * Audio to play on this line (`say --play <src>`; play-audio.ts, li-player.ts;
+   * docs/li-sound-hub.md, "Playing audio from an agent"): checked by the hub,
+   * played only by the page. Absent = none.
+   */
+  audio?: LineAudio;
+  /**
    * The mic's wake-word mode when the owner sent the line (docs/wake-word.md):
    * "active", or "passive" (it came through "Linky"). Absent = the mic was
    * off. The chat lane sets it with {type: "wake", mode}.
@@ -192,7 +203,8 @@ export type ChatMessage = {
    * Files sent with the line (the + menu's File / Photo, paste, drop): the
    * host's upload ids and what each is. Never the bytes: the host stores
    * them and says where to fetch them (ChatFiles.url). Checked by
-   * cleanAttachments. Owner lines only, as the host's upload is.
+   * cleanAttachments. Any signed-in account's line; on a non-owner thread the
+   * hub keeps only ids that account owns (lib/inbox/thread-files.ts).
    */
   attachments?: AttachmentRef[];
   /** Safe mini app references normalized from agent app attachments; HTML is never on a chat line. */
@@ -223,6 +235,10 @@ export type ChatMessage = {
     code?: string;
     /** "main" / "blocked": the lane (or "owner") it is for. */
     lane?: string;
+    /** "blocked": the specific agent in that lane it waits on ("coco"). */
+    agent?: string;
+    /** "reply": the reminder line (its id) this agent's reply answers. */
+    re?: string;
   };
   /**
    * Stamped by the hub only (workers/push/src/lane-registry.ts): a system line
@@ -289,9 +305,27 @@ export type EchoMark = {
   at: number;
   by: string;
   reason: "echo";
-  kind: "other-device" | "read-aloud";
+  /** "self-voice": the Mac heard one of our own TTS voices (a signed `self` speaker tag, M4). */
+  kind: "other-device" | "read-aloud" | "self-voice";
+  /** The line it echoed ("" when a play report named none: a /words or /reader sound). */
   of: string;
   sim: number;
+  /**
+   * Which evidence (docs/echo-suppression.md, "The verdict"): "report" = a
+   * page said it was playing these words then (lib/echo-reports.ts);
+   * "landed" = the agent line or his line it copies landed lately; "self" =
+   * the Mac's voiceprint said it was our own TTS voice (signed); "window" =
+   * spoken while one of his pages played (or in its short tail), whatever
+   * the words; "noise" = a known STT hallucination while something played
+   * lately. Absent on echoes kept before play reports.
+   */
+  layer?: "report" | "landed" | "self" | "window" | "noise";
+  /** The voice that played it (play-report.ts), with layer "report". */
+  voice?: string;
+  /** How long the utterance overlapped what played, ms, with layer "report". */
+  overlapMs?: number;
+  /** Shown collapsed on his pages (flag voice.echo-reports); absent = hidden. */
+  shown?: true;
 };
 /**
  * The second of three readings of his speech (docs/dev-debug-widget.md, "Whisper
@@ -800,6 +834,14 @@ export type ChatStrings = {
   vpOn: string;
   vpOffState: string;
   dockResize: string;
+  /** Drag overlay label on the bottom-edge drop zone: dropping there fills the screen. Short noun phrase. */
+  snapFullscreen: string;
+  /** Drag overlay label on the right-edge drop zone: dropping there docks the chat as a right sidebar. Short. */
+  snapDockRight: string;
+  /** Drag overlay label on the bottom-right corner drop zone: dropping there minimizes the chat. Short verb. */
+  snapMinimize: string;
+  /** The chat menu's on/off row that docks the chat as a full-height right sidebar (wide screens). */
+  dockRight: string;
   vpPrint: string;
   /** Note in the voiceprint panel when Lianki's speech server (the service that turns speech into text and checks the voice) is not reachable; the mic button shows a green dot when it is. 'Lianki's speech server' is the company's own server; never name a person's computer. One sentence. */
   vpOff: string;
@@ -950,9 +992,15 @@ export type ChatStrings = {
   /** Tooltip and screen-reader label of a tiny check mark after a voice-typed chat line: Lianki's speech server confirmed the line was spoken in his own voice. Short phrase, no full stop. */
   vpVerified: string;
   /** Tooltip and screen-reader name of the small coloured avatar on a voice-typed chat line that was spoken by someone other than the account's owner (a family member or guest near the mic; each such person gets their own stable colour and shape). It names that person without knowing who they are. Short noun phrase, no full stop: "Another voice". */
+  /** Sender name of the state tree's automatic reminder lines (with their tree avatar): "State tree reminder". */
+  stateTreeName: string;
   vpOtherVoice: string;
   /** Label of the folded one-line button for another person's voice in the chat log: "Another voice · tap to expand". */
   vpOtherVoiceFolded: string;
+  /** Tooltip and screen-reader name of the avatar of one voice in the room (cluster-avatar.ts): "Voice {label}", {label} a letter A, B… */
+  vpVoiceCluster: string;
+  /** Tooltip and screen-reader name of the avatar of a household member's voice (a household voiceprint): "Household voice". */
+  vpHouseholdVoice: string;
   /** A small note on an agent line that was not read aloud because the page was in the background. */
   notReadHidden: string;
   // The input's + menu (attach.tsx).
@@ -981,6 +1029,14 @@ export type ChatStrings = {
   attachClose: string;
   /** Menu item in the + menu's View group: shows or hides the state tree (the progress outline of what is being built). Short noun phrase, the panel's name. */
   attachTree: string;
+  /** The pill's Li frame on another site, + menu: puts the text the user selected on that page into the chip above the input (not sent until they press send). Short verb phrase. */
+  shareSelection: string;
+  /** The pill's Li frame on another site, + menu: puts the page's title and link (no query) into the input (not sent until they press send). Short verb phrase. */
+  sharePage: string;
+  /** One-line note in the pill's Li frame after Share page: this page has no http(s) address to share. One short sentence. */
+  shareNoPage: string;
+  /** One-line note above the input in the pill's Li frame on another site: the line just typed could not be sent (it stays in the input). One short sentence, no blame. */
+  sendFailed: string;
   // Files attached to a message (files.ts; FileChips.tsx).
   /** Big hint over the chat while files are dragged over it: let go to attach them to the message. Short imperative phrase. */
   attachDrop: string;
@@ -1038,6 +1094,20 @@ export type ChatStrings = {
   etaGanttLinear: string;
   /** The other of the two buttons of that switch in the header of the full-screen task timeline (a Gantt chart): draws the time axis logarithmically, near times wide and far times compressed, so minutes and days fit one screen. A single short word for 'logarithmic' as on a chart's axis, abbreviated if usual (对数 in Chinese, 'Log' in English); the button is narrow. */
   etaGanttLog: string;
+  /** Header button and time-axis label on the full-screen task timeline: the present moment; tapping the button centres it. Short time label, not an instruction to act immediately. */
+  etaGanttNow: string;
+  /** Status label in the full-screen task timeline legend and task-phase tooltip or detail: work is actively running. Short status phrase, not a command. */
+  etaGanttStatusDoing: string;
+  /** Status label in the full-screen task timeline legend and task-phase tooltip or detail: work is awaiting review or automated checks. Short status phrase, not a command. */
+  etaGanttStatusReview: string;
+  /** Status label in the full-screen task timeline legend and task-phase tooltip or detail: work is waiting on an external event or queue. Short status phrase, not a command. */
+  etaGanttStatusWaiting: string;
+  /** Status label in the full-screen task timeline legend and task-phase tooltip or detail: work cannot continue until the current user acts. Address the user, not an administrator; short status phrase. */
+  etaGanttStatusWaitingOwner: string;
+  /** Status label in the full-screen task timeline legend and task-phase tooltip or detail: an obstacle prevents work from continuing. Short status adjective, not a command. */
+  etaGanttStatusBlocked: string;
+  /** Status label in the full-screen task timeline legend and task-phase tooltip or detail: the task is complete. Short past participle or status adjective, not a command. */
+  etaGanttStatusDone: string;
   /** Screen-reader label and tooltip of the gear button in the header of the full-screen timeline (Gantt): toggles the view settings panel. */
   etaGanttSettings: string;
   /** Section heading in the timeline settings panel for completed tasks visibility control. */
@@ -1080,6 +1150,10 @@ export type ChatStrings = {
   etaNewsWaiting: string;
   /** …its ETA reached, not done. */
   etaNewsLate: string;
+  /** The ETA bar at rest: the open task due first, past its ETA; {task} its name, {dur} how long past ("20M"). */
+  etaDeadlineLate: string;
+  /** …not yet due; {dur} the time left. */
+  etaDeadlineLeft: string;
   /** The arrow at the left edge of the timeline for a task whose bar is off-screen, earlier (screen reader, tooltip); {task} is its name. */
   etaGanttToEarlier: string;
   /** The same arrow at the right edge, for a bar off-screen later. */
@@ -1151,6 +1225,10 @@ export const CHAT_STRINGS_EN: ChatStrings = {
   vpOn: "On",
   vpOffState: "Off",
   dockResize: "Resize chat sidebar",
+  snapFullscreen: "Full screen",
+  snapDockRight: "Sidebar",
+  snapMinimize: "Minimize",
+  dockRight: "Dock right",
   vpPrint: "{device}: {n} sentences",
   vpOff: "Needs Lianki's speech server (the green dot on the mic).",
   vpEnrol: "Enrol this device",
@@ -1203,7 +1281,10 @@ export const CHAT_STRINGS_EN: ChatStrings = {
   vpMacRecDeleted: "Recordings deleted from the speech servers.",
   vpMacRecKept: "The recordings stay on the speech servers.",
   vpVerified: "Your voice, verified",
+  stateTreeName: "State tree reminder",
   vpOtherVoice: "Another voice",
+  vpVoiceCluster: "Voice {label}",
+  vpHouseholdVoice: "Household voice",
   vpOtherVoiceFolded: "Another voice · tap to expand",
   vpFilterOn: "Only my voice: on. Speech that does not match is dropped on Lianki's speech server.",
   vpFilterOff: "Only my voice: off. All speech is transcribed as usual.",
@@ -1266,6 +1347,13 @@ export const CHAT_STRINGS_EN: ChatStrings = {
   etaGanttScale: "Time axis",
   etaGanttLinear: "Linear",
   etaGanttLog: "Log",
+  etaGanttNow: "Now",
+  etaGanttStatusDoing: "In progress",
+  etaGanttStatusReview: "Awaiting checks",
+  etaGanttStatusWaiting: "Waiting",
+  etaGanttStatusWaitingOwner: "Waiting for you",
+  etaGanttStatusBlocked: "Blocked",
+  etaGanttStatusDone: "Done",
   etaGanttSettings: "Timeline settings",
   etaGanttHideDone: "Completed tasks",
   etaGanttHide: "Hide",
@@ -1287,6 +1375,8 @@ export const CHAT_STRINGS_EN: ChatStrings = {
   etaNewsBlocked: "blocked: {task}",
   etaNewsWaiting: "waiting for you: {task}",
   etaNewsLate: "ETA reached: {task}",
+  etaDeadlineLate: "{task} · {dur} over",
+  etaDeadlineLeft: "{task} · {dur} left",
   etaGanttToEarlier: "Scroll back to {task}",
   etaGanttToLater: "Scroll ahead to {task}",
   etaList: "Timed tasks",
@@ -1304,6 +1394,10 @@ export const CHAT_STRINGS_EN: ChatStrings = {
   attachGroupView: "View",
   attachClose: "Close the menu",
   attachTree: "State tree",
+  shareSelection: "Share selection",
+  sharePage: "Share page title and link",
+  shareNoPage: "This page has no web link to share.",
+  sendFailed: "Your message was not sent. Try again.",
 };
 
 /** Most characters of a page selection attached to a line. */
@@ -1323,7 +1417,53 @@ export type ChatContext = {
   path?: string;
   title?: string;
   host?: string;
+  location?: SelectionLocation;
 };
+
+/** A selection-time snapshot. Offsets are UTF-16 within the selected block
+ * (or a field's value); rectangle coordinates are document CSS pixels. */
+export type SelectionLocation = {
+  kind: "dom" | "field";
+  selector?: string;
+  heading?: string;
+  before?: string;
+  after?: string;
+  start?: number;
+  end?: number;
+  rect?: { x: number; y: number; width: number; height: number };
+  viewport?: { width: number; height: number; scrollX: number; scrollY: number };
+};
+export const MAX_SELECTION_NEARBY = 160;
+
+/** Keep only bounded descriptive fields; selectors are never executed here. */
+export function cleanSelectionLocation(raw: unknown): SelectionLocation | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
+  const r = raw as Record<string, unknown>;
+  if (r.kind !== "dom" && r.kind !== "field") return;
+  const out: SelectionLocation = { kind: r.kind };
+  const text = (v: unknown, max: number) => typeof v === "string"
+    ? v.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").slice(0, max) : "";
+  for (const key of ["selector", "heading", "before", "after"] as const) {
+    const value = text(r[key], key === "selector" ? MAX_CONTEXT_PATH : MAX_SELECTION_NEARBY);
+    if (value) out[key] = value;
+  }
+  if (typeof r.start === "number" && typeof r.end === "number" &&
+    Number.isSafeInteger(r.start) && Number.isSafeInteger(r.end) &&
+    r.start >= 0 && r.end > r.start && r.end <= 10_000_000) {
+    out.start = r.start; out.end = r.end;
+  }
+  const numbers = (value: unknown, keys: string[]) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return;
+    const v = value as Record<string, unknown>;
+    if (keys.some(k => typeof v[k] !== "number" || !Number.isFinite(v[k]) || Math.abs(v[k] as number) > 100_000_000)) return;
+    return Object.fromEntries(keys.map(k => [k, Math.round((v[k] as number) * 100) / 100]));
+  };
+  const rect = numbers(r.rect, ["x", "y", "width", "height"]);
+  if (rect && rect.width >= 0 && rect.height >= 0) out.rect = rect as SelectionLocation["rect"];
+  const viewport = numbers(r.viewport, ["width", "height", "scrollX", "scrollY"]);
+  if (viewport && viewport.width > 0 && viewport.height > 0) out.viewport = viewport as SelectionLocation["viewport"];
+  return Object.keys(out).length > 1 ? out : undefined;
+}
 
 /**
  * Most characters of a voice line's screen text: the same bound as a page
@@ -1408,11 +1548,13 @@ export function cleanContext(raw: unknown): ChatContext | undefined {
   const path = text(r.path, MAX_CONTEXT_PATH).split(/[?#]/)[0]!.trim();
   const title = text(r.title, MAX_CONTEXT_TITLE).replace(/\s+/g, " ").trim();
   const host = text(r.host, MAX_CONTEXT_PATH).trim().toLowerCase();
+  const location = cleanSelectionLocation(r.location);
   return {
     selection,
     ...(path.startsWith("/") ? { path } : {}),
     ...(title ? { title } : {}),
     ...(/^[a-z0-9.-]+(:\d+)?$/.test(host) ? { host } : {}),
+    ...(location ? { location } : {}),
   };
 }
 
@@ -1494,12 +1636,14 @@ export const VOICE_TIMING_KEYS = [
  * voiceprint.py; docs/local-stt.md, "Voiceprint"): the cosine `score` of the
  * line against the owner's enrolled voiceprint, and its `decision` from the
  * per-duration bands and the noise gate. "me" = verified as him; "other" = not
- * him; "unknown" = too short, too noisy, between the bands, or no voiceprint.
- * A line made of several utterances carries the weakest of them
+ * him; "unknown" = too short, too noisy, between the bands, or no voiceprint;
+ * "self" = one of our own TTS voices read aloud and heard back (the Mac's self
+ * print, docs/echo-suppression.md layer (c); flag stt.self-voice): an echo,
+ * never his words. A line made of several utterances carries the weakest of them
  * (combineSpeaker). Reported by the owner's page, never stamped by the hub:
  * it is the base for voice approvals later, not an approval by itself.
  */
-export type SpeakerDecision = "me" | "other" | "unknown";
+export type SpeakerDecision = "me" | "other" | "unknown" | "self";
 export type SpeakerTag = {
   decision: SpeakerDecision;
   /** Cosine to the print, -1..1 (absent when nothing was scored). */
@@ -1520,15 +1664,63 @@ export type SpeakerTag = {
    */
   voice?: string;
   /**
+   * Which voice in the room (docs/voice-mode.md, "Speaker clusters"): "A", "B"…
+   * per voice heard today, or "household:<name>" for a household print
+   * (scripts/local-stt/voiceprint.py Verifier.cluster); never on his own lines.
+   * `clusterScore`: the cosine to that cluster, -1..1. cluster-avatar.ts draws it.
+   */
+  cluster?: string;
+  clusterScore?: number;
+  /**
+   * Our own playback voices (docs/echo-suppression.md, layer (c)): the cosine to
+   * the Mac's self print's best voice, -1..1, on any final scored against one;
+   * `selfVoice`, which of our voices ("melo-en", "aura-luna"…), only on "self".
+   */
+  selfScore?: number;
+  selfVoice?: string;
+  /**
    * The texts the Mac signed, in order: set only by the hub after it verified
    * the proofs (lib/speaker-proof.ts), never taken from a page (cleanSpeaker
    * drops it). Any decision based on a voice line must use these words, not
    * the line's displayed text.
    */
   signed?: string[];
+  /**
+   * Who signed the proofs (lib/speaker-proof.ts key ring): "mac" (his Mac),
+   * "service" (Lianki's own voiceprint service, docs/voiceprint-service.md),
+   * or both joined by "+" on a line made from both. Set only by the hub.
+   */
+  kid?: string;
+  /**
+   * How far the tag may be relied on, set only by the hub: "signed" = every
+   * proof signed these very words (the check, later approvals); "advisory" =
+   * the signer vouched for the voice but not the words, so the line's own
+   * decision is "unknown" and the signer's view is kept in `advisory`, for
+   * avatars and clusters only. Absent on lines stored before the key ring
+   * (all of them signed, `signed` set).
+   */
+  trust?: SpeakerTrust;
+  /** The signer's tag when the trust is "advisory" (never the check, never an approval). */
+  advisory?: SpeakerTag;
 };
-const SPEAKER_DECISIONS: readonly SpeakerDecision[] = ["me", "other", "unknown"];
+export type SpeakerTrust = "signed" | "advisory";
+/**
+ * A tag the hub verified over these very words (lib/speaker-proof.ts): trust
+ * "signed", or, on a line stored before the key ring, the signed texts. A
+ * page can never make one; an advisory tag (its decision "unknown") is not one.
+ * The same rule as lib/echo-reports.ts `signedTag`.
+ */
+export const isSignedSpeaker = (s?: Pick<SpeakerTag, "trust" | "signed">): boolean =>
+  !!s && (s.trust === "signed" || (!s.trust && !!s.signed?.length));
+/** The line's verified speaker decision, or undefined when its tag is missing or unsigned. */
+export const verifiedDecision = (s?: SpeakerTag): SpeakerDecision | undefined =>
+  isSignedSpeaker(s) ? s!.decision : undefined;
+const SPEAKER_DECISIONS: readonly SpeakerDecision[] = ["me", "other", "unknown", "self"];
+/** One of our own voices in the Mac's self print (scripts/local-stt/voiceprint.py SELF_VOICE). */
+export const SELF_VOICE_ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const SLUG = /^[a-z0-9][a-z0-9-]{0,31}$/;
+/** A voice cluster's label: "A".."ZZZ", or "household:<name>" (cluster-avatar.ts). */
+export const CLUSTER_ID = /^([A-Z]{1,3}|household:[a-z0-9]{1,16})$/;
 /** A voice id: "me", or "s1".."s999". */
 export const VOICE_ID = /^(me|s[1-9]\d{0,2})$/;
 
@@ -1552,28 +1744,81 @@ export function cleanSpeaker(raw: unknown): SpeakerTag | undefined {
     if (typeof v === "string" && SLUG.test(v)) out[k] = v;
   }
   if (typeof r.voice === "string" && VOICE_ID.test(r.voice)) out.voice = r.voice;
+  if (typeof r.cluster === "string" && CLUSTER_ID.test(r.cluster)) {
+    out.cluster = r.cluster;
+    const cs = num(r.clusterScore, -1, 1);
+    if (cs !== undefined) out.clusterScore = Math.round(cs * 1000) / 1000;
+  }
+  const ss = num(r.selfScore, -1, 1);
+  if (ss !== undefined) out.selfScore = Math.round(ss * 1000) / 1000;
+  if (d === "self" && typeof r.selfVoice === "string" && SELF_VOICE_ID.test(r.selfVoice))
+    out.selfVoice = r.selfVoice;
   return out;
 }
 
 /**
  * One tag for a line made of several utterances: the weakest decision wins
  * (any "other" → other; else any "unknown" → unknown; all "me" → me), with
- * the lowest score. The voice stays only when every tagged utterance names
+ * the lowest score. Our own voice (docs/echo-suppression.md, layer (c)): any
+ * "self" part with no "me" part makes the line "self" (an echo); next to a
+ * "me" part it counts as "unknown", so his words are never folded away. The voice stays only when every tagged utterance names
  * the same one (two voices in one line: none, so no one's avatar is wrong).
  * Undefined when no utterance carried a tag.
  */
 export function combineSpeaker(tags: readonly (SpeakerTag | undefined)[]): SpeakerTag | undefined {
-  const ts = tags.filter((t): t is SpeakerTag => !!t);
-  if (!ts.length) return undefined;
-  const rank: Record<SpeakerDecision, number> = { other: 0, unknown: 1, me: 2 };
-  const { voice: _v, ...out } = ts.reduce((a, b) => {
+  const given = tags.filter((t): t is SpeakerTag => !!t);
+  if (!given.length) return undefined;
+  const hasMe = given.some((t) => t.decision === "me");
+  const ts = hasMe
+    ? given.map((t): SpeakerTag => {
+        if (t.decision !== "self") return t;
+        const { selfVoice: _sv, ...rest } = t;
+        return { ...rest, decision: "unknown", reason: "self-mixed" };
+      })
+    : given;
+  const rank: Record<SpeakerDecision, number> = { self: -1, other: 0, unknown: 1, me: 2 };
+  const {
+    voice: _v,
+    cluster: _c,
+    clusterScore: _cs,
+    ...out
+  } = ts.reduce((a, b) => {
     const w = rank[b.decision] < rank[a.decision] ? b : a;
     const scores = [a.score, b.score].filter((s): s is number => s !== undefined);
     return scores.length ? { ...w, score: Math.min(...scores) } : w;
   });
   const voices = new Set(ts.map((t) => t.voice));
   const [voice] = voices;
-  return voices.size === 1 && voice ? { ...out, voice } : out;
+  const withVoice: SpeakerTag = voices.size === 1 && voice ? { ...out, voice } : out;
+  // The cluster too: only when every utterance names the same one (its weakest score).
+  const clusters = new Set(ts.map((t) => t.cluster));
+  const [cluster] = clusters;
+  if (clusters.size !== 1 || !cluster) return withTrust(ts, withVoice);
+  const cs = ts.map((t) => t.clusterScore).filter((s): s is number => s !== undefined);
+  return withTrust(ts, {
+    ...withVoice,
+    cluster,
+    ...(cs.length ? { clusterScore: Math.min(...cs) } : {}),
+  });
+}
+
+/**
+ * The trust and signer of a combined tag: "advisory" if any part is, "signed"
+ * only when every part is (a tag stored before the ring counts as signed when
+ * it carries `signed`); the signers joined. Tags without either (all from
+ * before the ring) are left exactly as they were.
+ */
+function withTrust(ts: readonly SpeakerTag[], out: SpeakerTag): SpeakerTag {
+  if (!ts.some((t) => t.trust || t.kid)) return out;
+  const { trust: _t, kid: _k, ...rest } = out;
+  const trusts = ts.map((t) => t.trust ?? (t.signed ? "signed" : undefined));
+  const trust: SpeakerTrust | undefined = trusts.includes("advisory")
+    ? "advisory"
+    : trusts.every((t) => t === "signed")
+      ? "signed"
+      : undefined;
+  const kids = [...new Set(ts.flatMap((t) => (t.kid ? t.kid.split("+") : [])))].sort();
+  return { ...rest, ...(trust ? { trust } : {}), ...(kids.length ? { kid: kids.join("+") } : {}) };
 }
 
 export function cleanTiming(raw: unknown): VoiceTiming | undefined {
@@ -1648,3 +1893,71 @@ export function sttTagText(
 
 /** Authenticated thread replay coverage, including accepted nonvisible versions. */
 export type ChatReplayRange = { type: "history"; thread: string; messages: ChatMessage[]; removed: {id:string;seq:number}[]; afterSeq: number; throughSeq: number; headSeq: number; prunedThroughSeq: number; skipped: { from: number; to: number }[] };
+
+/**
+ * WebRTC signaling payload relayed between same-account pages for
+ * millisecond-level multi-device audio sync (never stored, never touches D1).
+ */
+export type AudioSyncSignalPayload =
+  | { kind: "offer" | "answer"; sdp: string }
+  | {
+      kind: "candidate";
+      candidate: string;
+      sdpMid?: string | null;
+      sdpMLineIndex?: number | null;
+    };
+
+/** One same-account peer page available for WebRTC audio sync. */
+export type AudioSyncPeer = { id: string; label: string };
+
+/** Hub reply to `{ type: "audio-sync-peers" }`: the caller's id and its same-account peers. */
+export type AudioSyncPeersEvent = {
+  type: "audio-sync-peers";
+  selfId: string;
+  peers: AudioSyncPeer[];
+};
+
+/** Relayed WebRTC signal from another page of the same authenticated account. */
+export type AudioSyncSignalEvent = {
+  type: "audio-sync-signal";
+  from: string;
+  signal: AudioSyncSignalPayload;
+};
+
+const MAX_SDP = 12 * 1024;
+const MAX_CANDIDATE = 1024;
+
+/** Validate an incoming WebRTC signaling payload, or return undefined. */
+export function cleanAudioSyncSignal(raw: unknown): AudioSyncSignalPayload | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  if (r.kind === "offer" || r.kind === "answer") {
+    if (typeof r.sdp !== "string" || r.sdp.length === 0 || r.sdp.length > MAX_SDP) return undefined;
+    return { kind: r.kind, sdp: r.sdp };
+  }
+  if (r.kind === "candidate") {
+    if (typeof r.candidate !== "string" || r.candidate.length > MAX_CANDIDATE) return undefined;
+    const sdpMid =
+      r.sdpMid === null
+        ? null
+        : typeof r.sdpMid === "string" && r.sdpMid.length <= 64
+          ? r.sdpMid
+          : undefined;
+    const sdpMLineIndex =
+      r.sdpMLineIndex === null
+        ? null
+        : typeof r.sdpMLineIndex === "number" &&
+            Number.isInteger(r.sdpMLineIndex) &&
+            r.sdpMLineIndex >= 0 &&
+            r.sdpMLineIndex < 64
+          ? r.sdpMLineIndex
+          : undefined;
+    return {
+      kind: "candidate",
+      candidate: r.candidate,
+      ...(sdpMid !== undefined ? { sdpMid } : {}),
+      ...(sdpMLineIndex !== undefined ? { sdpMLineIndex } : {}),
+    };
+  }
+  return undefined;
+}

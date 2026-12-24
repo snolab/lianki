@@ -1,3 +1,4 @@
+import { publicCfg } from "@/lib/config-client";
 import { dropForeignParens } from "./foreign-parens";
 import type { SayPart } from "./say-parts";
 
@@ -10,7 +11,7 @@ export function isBilingualEnglishList(source: string | null | undefined, lang: 
 export function bilingualEnglishParts(
   card: { term: string; ex?: string },
   lang: string,
-  skipForeignParens = true,
+  skipForeignParens = publicCfg("words.speak.skipForeignParens"),
 ): SayPart[] {
   const clean = (text: string) =>
     (skipForeignParens ? dropForeignParens(text, lang).text : text).trim();

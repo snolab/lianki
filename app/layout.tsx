@@ -62,8 +62,8 @@ export const metadata: Metadata = {
   icons: {
     // ?v= busts browsers' sticky favicon caches (Chrome kept showing the old
     // Next.js icon). Bump it whenever the icon files change.
-    icon: [{ url: "/icon.svg?v=5", type: "image/svg+xml" }, { url: "/favicon.ico?v=5" }],
-    apple: "/apple-icon.png?v=5",
+    icon: [{ url: "/icon.svg?v=6", type: "image/svg+xml" }, { url: "/favicon.ico?v=6" }],
+    apple: "/apple-icon.png?v=6",
   },
   // Opened from the iPhone home screen, Lianki runs without Safari's address bar.
   // "black-translucent" lets the page run under the status bar and the notch:
@@ -153,6 +153,10 @@ export default async function RootLayout({
   const chatFull = flagIn(flags, "partner.fullscreen");
   // Li's sound hub, observing only (docs/li-sound-hub.md); the owner's pages only.
   const liHub = flagIn(flags, "voice.li-hub");
+  // His pages report what they read aloud; echoes shown collapsed (docs/echo-suppression.md): audience owner.
+  const echoReports = flagIn(flags, "voice.echo-reports");
+  // Multi-device millisecond-level WebRTC + Web Audio sync (owner audience).
+  const audioSync = flagIn(flags, "voice.audio-sync");
   // The owner's ETA bar (lib/eta-ping.ts): the chat shows it only on his pages.
   const etaBar = flagIn(flags, ETA_FLAG);
   // A new version applies itself on a clean page (lib/auto-update.ts); off: the Refresh button.
@@ -165,10 +169,17 @@ export default async function RootLayout({
   // His polished voice lines read back in his cloned voice (polish-readback.ts): audience owner.
   const polishReadback =
     dev && flagIn(flags, "voice.polish-readback")
-      ? { on: true, timeoutMs: await cfg("voice.cloneTimeoutMs") }
+      ? {
+          on: true,
+          timeoutMs: await cfg("voice.cloneTimeoutMs"),
+          // Someone else's polished line: a synthetic voice per person from this pool.
+          personVoices: await cfg("voice.personVoices"),
+        }
       : undefined;
   // Fold utterances from other voices by default in the chat (avatar-rules.ts); off: expanded.
   const foldOthers = flagIn(flags, "voice.fold-others");
+  // One avatar per voice in the room (cluster-avatar.ts); off: one shared "another voice".
+  const speakerAvatars = flagIn(flags, "voice.speaker-avatars");
   // His Mac's Whisper re-reads each continuous-speech run (whisper-recheck.ts): audience owner.
   const whisperRecheck =
     dev && flagIn(flags, "stt.whisper-recheck")
@@ -183,6 +194,24 @@ export default async function RootLayout({
     dev && flagIn(flags, "voice.cloud-voices")
       ? { on: true, map: await cfg("voice.langVoices") }
       : undefined;
+  // An agent's audio lines play on his phone (docs/li-sound-hub.md); dev holders only (the flag's audience).
+  const playAudio = flagIn(flags, "chat.play-audio");
+  // A paired agent's widget blocks render as buttons, a calculator… (message-widget.ts).
+  const messageWidgets = flagIn(flags, "chat.message-widgets");
+  // His own spoken lines replay their recording (docs/recordings.md): the /my/recordings gate plus its own flag.
+  const lineReplay = dev && flagIn(flags, "voice.recordings") && flagIn(flags, "chat.line-replay");
+  const webgpuStt =
+    dev && flagIn(flags, "stt.webgpu")
+      ? {
+          enabled: true,
+          modelUrl: await cfg("stt.webgpuModelUrl"),
+          cacheMb: await cfg("stt.webgpuCacheMb"),
+          idleUnloadMs: await cfg("stt.webgpuIdleUnloadMs"),
+          ortWasmBase: await cfg("stt.webgpuOrtWasmBase"),
+          ortMjsSha256: await cfg("stt.webgpuOrtMjsSha256"),
+          ortWasmSha256: await cfg("stt.webgpuOrtWasmSha256"),
+        }
+      : undefined;
   const boots = {
     strings: partner,
     leave,
@@ -191,7 +220,10 @@ export default async function RootLayout({
     dev,
     chatFull,
     etaBar,
+    webgpuStt,
     liHub,
+    echoReports,
+    audioSync,
     autoUpdate,
     lexicon,
     cloudVoices,
@@ -200,10 +232,14 @@ export default async function RootLayout({
     talkOver,
     polishReadback,
     foldOthers,
+    speakerAvatars,
     whisperRecheck,
     pttMaxCaptureMs: await cfg("voice.pttMaxCaptureMs"),
     // A posted voice line takes the speech that follows (voice-merge.ts reopenVerdict): owner only.
     mergeReopenSec: dev ? await cfg("stt.mergeReopenSec") : undefined,
+    playAudio,
+    lineReplay,
+    messageWidgets,
   };
   const box = boxConfig();
   return (

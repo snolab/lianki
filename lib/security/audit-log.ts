@@ -48,11 +48,18 @@ export type AuditKind =
   // card and settings routes, which log only such named uses;
   // lib/api-token-client.ts).
   | "api-token.create"
+  | "api-token.rename"
+  | "api-token.self-name"
   | "api-token.scope"
   | "api-token.revoke"
   | "api-token.revoke-all"
   | "api-token.use"
   | "api-token.refused"
+  // Child tokens (lib/api-token-child.ts): minted by a lane's token for its
+  // subagent, revoked by that token, by the owner, or with its parent.
+  // Subject: the child's tag; detail: its name, scopes, expiry, the parent's tag.
+  | "api-token.child-mint"
+  | "api-token.child-revoke"
   // An eval token's every use: a sender connecting, and each eval it sends
   // (lib/eval-token.ts). Subject: the token's tag.
   | "api-token.eval"
@@ -92,7 +99,11 @@ export type AuditKind =
   // The sign-up bonus (lib/payments/signup-bonus-store.ts, docs/payments.md
   // "Sign-up bonus"): one row per grant. Actor and subject: the account;
   // detail: the path (new / backfill), the UTC day, the day's slot, the credits.
-  | "credits.signup-bonus";
+  | "credits.signup-bonus"
+  // An agent's audio line (`say --play`; lib/play-check.ts): every one the hub
+  // posts. Actor: the token's account, or "grant"; subject: the src's host
+  // only (never the URL); detail: the kind and the token's name or the sender.
+  | "chat.play";
 
 export type AuditEntry = {
   kind: AuditKind;
