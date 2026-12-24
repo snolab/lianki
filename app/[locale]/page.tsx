@@ -45,14 +45,24 @@ export default async function LandingPage({ params }: { params: Promise<{ locale
         <section className="py-12 px-4 sm:px-6 lg:px-8 text-center">
           <h2 className="font-brush text-5xl leading-tight mb-4">{hero.title}</h2>
           <p className="text-lg mb-8 max-w-2xl mx-auto">{hero.description}</p>
-          <Link
-            // Signed in: Home (navigation + onboarding). Guests land on the
-            // card list, which works without an account.
-            href={user ? "/home" : "/list"}
-            className="bg-blue-600 text-white font-bold py-3 px-6 rounded-lg hover:bg-blue-700"
-          >
-            {hero.cta}
-          </Link>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <Link
+              // Signed in: Home (navigation + onboarding). Guests land on the
+              // card list, which works without an account.
+              href={user ? "/home" : "/list"}
+              className="bg-blue-600 text-white font-bold py-3 px-6 rounded-lg hover:bg-blue-700"
+            >
+              {hero.cta}
+            </Link>
+            {/* The userscript's install page, in sight (owner, 2026-12-24: it was
+                one small link at the bottom). */}
+            <Link
+              href="/userscript"
+              className="border border-current/30 font-bold py-3 px-6 rounded-lg hover:bg-black/5 dark:hover:bg-white/5"
+            >
+              {howItWorks.installLink}
+            </Link>
+          </div>
         </section>
 
         {/* Features Section */}
@@ -82,9 +92,9 @@ export default async function LandingPage({ params }: { params: Promise<{ locale
             <h3 className="text-3xl font-bold mb-8">{howItWorks.title}</h3>
             <ol className="list-decimal list-inside max-w-lg mx-auto">
               <li className="mb-4">
-                <a href="/lianki.user.js" className="text-blue-600 hover:underline">
+                <Link href="/userscript" className="text-blue-600 hover:underline">
                   {howItWorks.installLink}
-                </a>{" "}
+                </Link>{" "}
                 {howItWorks.step1}
               </li>
               <li className="mb-4">{howItWorks.step2}</li>

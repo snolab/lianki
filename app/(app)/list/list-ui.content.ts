@@ -318,6 +318,24 @@ const dictionary = {
         mr: "यूजरस्क्रिप्ट",
         ko: "사용자 스크립트",
       }),
+      extension: t({
+        en: "Extension",
+        zh: "扩展程序",
+        hi: "एक्सटेंशन",
+        es: "Extensión",
+        fr: "Extension",
+        ar: "الإضافة",
+        bn: "এক্সটেনশন",
+        pt: "Extensão",
+        ru: "Расширение",
+        ur: "ایکسٹینشن",
+        id: "Ekstensi",
+        de: "Erweiterung",
+        ja: "拡張機能",
+        sw: "Kiendelezi",
+        mr: "एक्स्टेंशन",
+        ko: "확장 프로그램",
+      }),
       cards: t({
         en: "Cards: {n}",
         zh: "卡片：{n}",
@@ -759,7 +777,7 @@ const context: KeyContext<typeof dictionary.content> = {
     installHint:
       "/list for a signed-out visitor whose browser has no readable cards: what to do next; two links follow ('Install the userscript', 'Sign in').",
     installLink:
-      "/list guest notice: link that installs the userscript (the add-on that makes cards on any web page). An imperative phrase.",
+      "/list guest notice: link to the page that walks through installing the userscript (the add-on that makes cards on any web page). An imperative phrase.",
     signInLink:
       "/list guest notices: link to the sign-in page. The usual 'Sign in' of that language.",
     bannerTitle:
@@ -781,6 +799,8 @@ const context: KeyContext<typeof dictionary.content> = {
   sync: {
     userscript:
       "/list storage boxes: label of the box showing the installed userscript (its version and card count). The usual name of a userscript in that language.",
+    extension:
+      "/list storage boxes: label of the same box when the Lianki browser extension (a Chrome extension, not a userscript) is the one running. The browser's own word for an extension, as in the browser's extensions menu.",
     cards:
       "/list storage boxes: small line in the userscript's box, how many cards it holds; {n} is a number. A label and a count; keep {n}.",
     lastSync:
@@ -793,7 +813,7 @@ const context: KeyContext<typeof dictionary.content> = {
   },
   install: {
     install:
-      "/list: button that installs the Lianki userscript (an add-on that makes cards from any web page). An imperative phrase.",
+      "/list: button shown when no Lianki userscript runs in this browser; opens the page that walks through installing it (an add-on that makes cards from any web page). An imperative phrase.",
     installTitle:
       "/list: tooltip of the install button explaining what the userscript does. Lianki stays as is; no final period.",
     update:

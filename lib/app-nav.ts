@@ -40,8 +40,8 @@ export type NavItem = {
 };
 
 // Home is navigation and onboarding; word lists are the main path. The
-// page-card features (immersion sites, reviewing pages, the card list with
-// its userscript install) sit under the "advanced" group, which the UI names
+// page-card features (immersion sites, reviewing pages, the card list, the
+// userscript install page) sit under the "advanced" group, which the UI names
 // LiCards (zh: 链卡) — the product name of turning web pages into cards. The
 // group key stays "advanced".
 export const APP_NAV: NavItem[] = [
@@ -60,6 +60,8 @@ export const APP_NAV: NavItem[] = [
   { key: "review", href: "/review", icon: "play", group: "advanced" },
   { key: "cards", href: "/list", icon: "cards", group: "advanced" },
   { key: "addNote", href: "/add-note", icon: "plusCircle", group: "advanced" },
+  // Where to get the userscript (owner, 2026-12-24: the install entry was too hard to find).
+  { key: "userscript", href: "/userscript", icon: "puzzlePiece", group: "advanced" },
   // Experiments (实验室): /lab lists them all; each lives under /lab/<name>.
   // Developers only (owner, 2026-11-10): app/(app)/lab/layout.tsx 404s the rest.
   { key: "lab", href: "/lab", icon: "flask", group: "lab", dev: true },
