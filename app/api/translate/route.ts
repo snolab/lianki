@@ -17,6 +17,7 @@ import { authEmailOrToken } from "@/lib/authEmailOrToken";
 import { routeLimit } from "@/lib/security/route-guard";
 import { accountKey } from "@/lib/security/throttle";
 import { logSanitizedError } from "@/lib/safeError";
+import { relayTranslation } from "@/lib/blog-translate-stream";
 
 export const maxDuration = 60;
 
@@ -128,19 +129,24 @@ export async function GET(request: NextRequest) {
   if (!held.ok) return refusal(held);
   const hold = held.hold;
 
+  // The reader leaving (or the page giving up on a stall) cancels the body:
+  // stop the model too, so nothing more is generated for no one.
+  const abort = new AbortController();
   const result = streamText({
-    model: workersAiProvider()(model),
+    // `.chat`: /v1/chat/completions, the endpoint Cloudflare's OpenAI layer
+    // documents (docs/workers-ai.md). The provider's default since
+    // @ai-sdk/openai 2 is the Responses API (/v1/responses), which this route
+    // was on while the blog page hung.
+    model: workersAiProvider().chat(model),
     system,
     prompt,
     maxOutputTokens: maxOut,
+    abortSignal: abort.signal,
+    // The relay below logs it sanitized; the SDK's default prints the raw
+    // error, request body (the whole prompt) included.
+    onError: () => {},
   });
 
-  // Pass the text through, and commit it to the translations PR only once the
-  // stream has finished — a partial save is how truncated files reached blog/.
-  const { textStream } = result;
-  const encoder = new TextEncoder();
-  let fullText = "";
-  let failed = false;
   const usedUsd = async () => {
     try {
       const u = await result.usage;
@@ -152,33 +158,27 @@ export async function GET(request: NextRequest) {
     }
   };
 
-  const stream = new ReadableStream({
-    async start(controller) {
+  // Pass the text through, and commit it to the translations PR only once the
+  // stream has finished — a partial save is how truncated files reached blog/.
+  // A model error or an empty answer errors the body (lib/blog-translate-stream.ts),
+  // so the page shows the English post instead of a blank one.
+  const stream = relayTranslation(result.fullStream, {
+    async finish(fullText) {
+      // "length" means the model hit its token limit mid-post — don't commit that.
+      if (!token || (await result.finishReason) !== "stop") return;
+      // Strip the markdown code fence the model sometimes wraps its output in
+      const cleanedText = fullText.replace(/^```markdown\s*\n?/, "").replace(/\n?```\s*$/, "");
       try {
-        for await (const chunk of textStream) {
-          fullText += chunk;
-          controller.enqueue(encoder.encode(chunk));
-        }
-
-        // "length" means the model hit its token limit mid-post — don't commit that.
-        if (token && fullText.trim() && (await result.finishReason) === "stop") {
-          // Strip the markdown code fence the model sometimes wraps its output in
-          const cleanedText = fullText.replace(/^```markdown\s*\n?/, "").replace(/\n?```\s*$/, "");
-          try {
-            await persistTranslation(token, locale, slug, cleanedText);
-          } catch (error) {
-            logSanitizedError("translate.persist", error, { cacheKey });
-          }
-        }
+        await persistTranslation(token, locale, slug, cleanedText);
       } catch (error) {
-        failed = true;
-        logSanitizedError("translate.stream", error, { cacheKey });
-        throw error;
-      } finally {
-        controller.close();
-        await settleHold(hold, failed ? null : await usedUsd()).catch(() => 0);
+        logSanitizedError("translate.persist", error, { cacheKey });
       }
     },
+    async settle(failed) {
+      await settleHold(hold, failed ? null : await usedUsd()).catch(() => 0);
+    },
+    onError: (error) => logSanitizedError("translate.stream", error, { cacheKey }),
+    cancel: () => abort.abort(),
   });
 
   return new Response(stream, {

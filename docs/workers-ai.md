@@ -71,6 +71,13 @@ It is not needed anyway: Cloudflare exposes an **OpenAI-compatible** endpoint at
 nothing but a `baseURL` swap. That is why the chat migration is a one-line change
 per route.
 
+One catch with `@ai-sdk/openai`: since v2, `provider(model)` is the **Responses
+API** (`/v1/responses`), not chat completions. Write
+`workersAiProvider().chat(model)` for `/v1/chat/completions`, the endpoint this
+layer documents. The blog translation (`/api/translate`) used the bare form
+while signed-in readers sat on a blank post until 2026-12-24.
+`app/api/roadmap/generate/route.ts` still uses it.
+
 ## TTS is the part that actually changed
 
 The compatibility layer covers `/chat/completions` and `/embeddings` only — **not

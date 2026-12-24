@@ -129,6 +129,18 @@ export const CONFIG = {
     description:
       "所有列表（阅读材料、链卡、聊天记录……）滚动到底时一次向服务器多要几行。不是分页：用户看不到这个数，只影响每次加载的量。",
   }),
+  // The blog's machine translation (app/[locale]/blog/StreamingTranslation.tsx):
+  // the server page reads it and hands it to the browser.
+  "blog.translateStallMs": int({
+    default: 60_000,
+    min: 5_000,
+    max: 300_000,
+    unit: "ms",
+    group: "blog",
+    audience: "public",
+    description:
+      "博客文章机器翻译时，最多等多久没有新文字（第一段之前也算，模型会先思考一阵）。超过就放弃，提示翻译失败，读者照常看英文原文。",
+  }),
   // Settings → 「自己的 AI」 (docs/byok.md): the providers offered, as data.
   // The relay's allowlist is NOT here (lib/byok/preset-data.ts RELAY_ALLOW, code only).
   "byok.presets": {
