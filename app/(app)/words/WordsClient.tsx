@@ -152,6 +152,12 @@ import { aimAt, scrollToAim } from "@/lib/words/centre-in";
 import { SOUND_LOOP_KEY, createSequencer, rowReading } from "@/lib/words/sequence";
 import { ownSpeech } from "@/lib/words/own-speech";
 import { AudioCache } from "@/lib/words/audio-cache";
+import {
+  bilingualEnglishParts,
+  isBilingualEnglishList,
+  localAvaEnhanced,
+  playBilingualBrowserUtterance,
+} from "@/lib/words/bilingual-speech";
 import { AUDIO_CACHE_NAME, AudioDisk } from "@/lib/words/audio-disk";
 import { rowPriority } from "@/lib/words/audio-priority";
 import {
@@ -1165,7 +1171,11 @@ function useSpeech(serverVoice = false) {
   }, []);
 
   const voiceFor = useCallback(
-    (lang: string) => {
+    (lang: string, bilingualEnglish = false) => {
+      if (bilingualEnglish) {
+        const ava = localAvaEnhanced(voices);
+        if (ava) return ava;
+      }
       // Android has reported tags as "fr_FR".
       const norm = (v: SpeechSynthesisVoice) => v.lang.toLowerCase().replace("_", "-");
       const vs = voices.filter((v) => norm(v).startsWith(lang));
@@ -1204,7 +1214,14 @@ function useSpeech(serverVoice = false) {
    * limit, offline). `track`: mark the word being said (an example).
    */
   const serverSpeak = useCallback(
-    async (text: string, lang: string, done: Done, track = false, owner?: string) => {
+    async (
+      text: string,
+      lang: string,
+      done: Done,
+      track = false,
+      owner?: string,
+      fallback?: () => void,
+    ) => {
       const gen = generation.current;
       const t0 = performance.now();
       // Prefetched, most of the time: then it plays at once, still inside the
@@ -1235,9 +1252,18 @@ function useSpeech(serverVoice = false) {
           fetchMs: Math.round(tFetched - t0),
           startMs: Math.round(performance.now() - tFetched),
         });
-      c.el.onended = () => done(true);
-      c.el.onerror = () => done(false);
-      void c.el.play().catch(() => {});
+      let settled = false;
+      const finishClip = (played: boolean) => {
+        if (settled || gen !== generation.current) return;
+        settled = true;
+        if (!played && fallback) fallback();
+        else done(played);
+      };
+      c.el.onended = () => finishClip(true);
+      c.el.onerror = () => finishClip(false);
+      void c.el.play().catch(() => {
+        if (fallback) finishClip(false);
+      });
       return true;
     },
     [unfollow],
@@ -1245,10 +1271,10 @@ function useSpeech(serverVoice = false) {
 
   /** The browser can say this language itself. */
   const browserCan = useCallback(
-    (lang: string) =>
+    (lang: string, bilingualEnglish = false) =>
       typeof speechSynthesis !== "undefined" &&
-      !browserDead.current.has(lang) &&
-      voiceFor(lang) !== null,
+      (bilingualEnglish || !browserDead.current.has(lang)) &&
+      voiceFor(lang, bilingualEnglish) !== null,
     [voiceFor],
   );
 
@@ -1261,6 +1287,7 @@ function useSpeech(serverVoice = false) {
       serverTried = false,
       track = false,
       owner?: string,
+      bilingualEnglish = false,
     ) => {
       const gen = generation.current;
       const viaServer = () => {
@@ -1271,13 +1298,14 @@ function useSpeech(serverVoice = false) {
         }
         void serverSpeak(text, lang, done, track, owner).then(
           (ok) => !ok && gen === generation.current && done(false),
+          () => gen === generation.current && done(false),
         );
       };
       // Only a voice of this very language. With none listed (Chrome on
       // Android often lists nothing) the OS picks its default voice — a
       // Japanese voice reading French. The server speaks instead, or nothing.
-      const voice = voiceFor(lang);
-      if (!browserCan(lang) || !voice) return viaServer();
+      const voice = voiceFor(lang, bilingualEnglish);
+      if (!browserCan(lang, bilingualEnglish) || !voice) return viaServer();
       const u = new SpeechSynthesisUtterance(text);
       u.voice = voice;
       u.lang = voice.lang;
@@ -1304,6 +1332,31 @@ function useSpeech(serverVoice = false) {
         u.onboundary = (e) => {
           if (gen === generation.current) words.boundary(e.charIndex, e.name);
         };
+      }
+      if (bilingualEnglish) {
+        // A current utterance failing after onstart must not wait for the
+        // sequence's 30-second watchdog. Nor should a single failed example
+        // blacklist the phone's English voice for all subsequent words.
+        return playBilingualBrowserUtterance(u, {
+          speak: () => wordsSpeech.speak(u),
+          current: () => gen === generation.current,
+          start: () => words?.start(),
+          done: (played) => {
+            words?.end(played);
+            done(played);
+          },
+          retryAfterStart: track,
+          fallback: (cancelPending) => {
+            words?.end(false);
+            if (cancelPending) wordsSpeech.cancel();
+            viaServer();
+          },
+          arm: (f) => {
+            clearTimeout(watchdog.current);
+            watchdog.current = setTimeout(f, 2000);
+          },
+          disarm: () => clearTimeout(watchdog.current),
+        });
       }
       // Never started (no engine behind the API) or failed outright: the
       // server speaks this language from now on.
@@ -1339,7 +1392,9 @@ function useSpeech(serverVoice = false) {
   const viaServer = useCallback(
     (p: SayPart) =>
       !wordAudio().isDead(p.lang) &&
-      (p.kind === "meaning" ? MEANING_VOICE === "server" : serverVoice || !browserCan(p.lang)),
+      (p.kind === "meaning"
+        ? MEANING_VOICE === "server"
+        : serverVoice || !browserCan(p.lang, p.bilingualEnglish)),
     [serverVoice, browserCan],
   );
 
@@ -1360,14 +1415,20 @@ function useSpeech(serverVoice = false) {
       // The server voice by default: browser voices can mislead (Japanese read
       // in a Chinese accent). The browser speaks only where the server can't —
       // a language or text it has no voice for, the rate limit, offline.
-      if (!viaServer(p)) return browserSpeak(p.text, p.lang, done, false, track, p.owner);
+      if (!viaServer(p))
+        return browserSpeak(p.text, p.lang, done, false, track, p.owner, p.bilingualEnglish);
       const gen = generation.current;
-      void serverSpeak(p.text, p.lang, done, track, p.owner).then(
-        (ok) =>
-          !ok &&
-          gen === generation.current &&
-          browserSpeak(p.text, p.lang, done, true, track, p.owner),
-      );
+      const onDevice = () =>
+        gen === generation.current &&
+        browserSpeak(p.text, p.lang, done, true, track, p.owner, p.bilingualEnglish);
+      if (p.bilingualEnglish) {
+        void serverSpeak(p.text, p.lang, done, track, p.owner, onDevice).then(
+          (ok) => !ok && onDevice(),
+          onDevice,
+        );
+      } else {
+        void serverSpeak(p.text, p.lang, done, track, p.owner).then((ok) => !ok && onDevice());
+      }
     },
     [serverVoice, viaServer, serverSpeak, browserSpeak, unfollow],
   );
@@ -3930,13 +3991,18 @@ export function Study({
   const [serverVoice, setServerVoice] = usePref("lk:words-server-voice", true);
   const speech = useSpeech(serverVoice);
   const { locale } = useLocale();
-  /** What a tap, a hold or the focus reads: word → example → meaning (the row's order). */
+  const bilingualEnglishAudioLists = useMemo(
+    () => new Set(lists.filter((l) => isBilingualEnglishList(l.source, l.lang)).map((l) => l.id)),
+    [lists],
+  );
+  /** Audio follows the study list: fixed English imports leave Chinese text visible but silent. */
   const partsOf = useCallback(
     (it: Item) =>
-      sayParts(it, it.lang, !!config.readingOnBack, String(locale)).map((p) =>
-        p.kind === "example" ? { ...p, owner: keyOf(it) } : p,
-      ),
-    [config.readingOnBack, locale],
+      (bilingualEnglishAudioLists.has(it.listId)
+        ? bilingualEnglishParts(it, it.lang)
+        : sayParts(it, it.lang, !!config.readingOnBack, String(locale))
+      ).map((p) => (p.kind === "example" ? { ...p, owner: keyOf(it) } : p)),
+    [bilingualEnglishAudioLists, config.readingOnBack, locale],
   );
   /** A word's tags, for the double-tap sheet: its list and the list's level (JLPT, CEFR…). */
   const tagsOf = (it: Item): string[] => {
