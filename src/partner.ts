@@ -15,6 +15,8 @@
  * The ticket is fetched with GM_xmlhttpRequest (cross-origin, the lianki.com
  * session or lk:token) and goes straight into the socket's subprotocol list.
  */
+import { pillChatStrings } from "./pill-chat-strings";
+import { portableChatPath } from "../lib/portable-chat-url";
 import { blockerText, isolatedWorld, partnerWanted } from "../packages/debug-chat/src/embed/guard";
 import { EMBED_NAME, EMBED_STRINGS, embedLang } from "../packages/debug-chat/src/ui-strings";
 import { frameShell } from "./partner-frame";
@@ -90,12 +92,12 @@ export async function startPartner(d: PartnerHostDeps): Promise<() => void> {
   if (!wanted) return NOOP;
   // In the page's own realm, the page could replace eval, WebSocket or any
   // global we touch: no ticket is asked for, nothing is evaluated, and no
-  // callback is handed out. Only the note, drawn by this (trusted) code.
+  // callback is handed out. Portable chat owns its UI; never draw an automatic status-only card.
   const isolated = isolatedWorld(d.info as Parameters<typeof isolatedWorld>[0]);
   d.report("partner-mode", `${isolated ? "isolated" : "page-realm"} ${host}`);
   const hideHere = () =>
     d.setValue(PARTNER_HIDDEN_KEY, JSON.stringify([...new Set([...hidden, host])]));
-  if (!isolated) return pageRealmNote(d.doc ?? document, d.origin, hideHere);
+  if (!isolated) return NOOP;
   // Owner only: the ticket route answers 404 to anyone else. Asked once up
   // front, so nothing is downloaded or drawn for a non-owner.
   const ticket = async (): Promise<string | null> => {
@@ -223,7 +225,7 @@ export function pageRealmNote(doc: Document, origin: string, hideHere: () => voi
     ["display", "block"],
     ["position", "fixed"],
     ["right", "8px"],
-    ["bottom", "8px"],
+    ["top", "8px"],
     ["z-index", "2147483647"],
   ]);
   const root = host.attachShadow({ mode: "closed" });
@@ -243,9 +245,9 @@ export function pageRealmNote(doc: Document, origin: string, hideHere: () => voi
     ["font", "13px/18px system-ui, sans-serif"],
   ]);
   const text = doc.createElement("div");
-  text.textContent = blockerText("pageRealm", t, EMBED_NAME[lang]);
+  text.textContent = pillChatStrings().chatOnly;
   const link = doc.createElement("a");
-  link.href = origin;
+  link.href = origin + portableChatPath(doc.location?.href);
   link.target = "_blank";
   link.rel = "noopener noreferrer";
   link.textContent = t.openLianki;

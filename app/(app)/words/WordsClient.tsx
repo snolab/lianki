@@ -77,6 +77,7 @@ import { usePreferredLangs } from "@/lib/use-preferred-langs";
 import { planArrange } from "@/lib/words/arrange";
 import {
   buildAddTree,
+  ancestorKeys,
   loadAddOpen,
   saveAddOpen,
   toggleOpenKey,
@@ -105,7 +106,7 @@ import { spokenText } from "@/lib/words/spoken";
 import type { VoiceAccess } from "@/lib/words/voice-access";
 import { type VoiceActions, type VoiceOutcome, handleUtterance } from "@/lib/words/voice-dispatch";
 import { VoiceBadge, useVoiceMode, voiceOutcomeLabel } from "./VoiceMode";
-import { MEANING_VOICE, prefetchOrder, sayParts, type SayPart } from "@/lib/words/say-parts";
+import { prefetchOrder, sayParts, type SayPart } from "@/lib/words/say-parts";
 import { backParts, ROW_LINE_LH, rowMetrics } from "@/lib/words/row-layout";
 import { backAvail, backLines } from "@/lib/words/row-pinch";
 import { ExampleSlip } from "./example-slip";
@@ -150,14 +151,21 @@ import {
 } from "@/lib/words/spoken-scroll";
 import { aimAt, scrollToAim } from "@/lib/words/centre-in";
 import { SOUND_LOOP_KEY, createSequencer, rowReading } from "@/lib/words/sequence";
+import { useFocusedReading } from "@/lib/words/use-focused-reading";
 import { ownSpeech } from "@/lib/words/own-speech";
 import { AudioCache } from "@/lib/words/audio-cache";
+import { useNativeAudio } from "@/lib/words/use-native-audio";
+import { sayNativeFirst } from "@/lib/words/native-first";
+import { playClip } from "@/lib/words/play-clip";
 import {
   bilingualEnglishParts,
   isBilingualEnglishList,
   localAvaEnhanced,
   playBilingualBrowserUtterance,
 } from "@/lib/words/bilingual-speech";
+import { startNativeSegment } from "@/lib/words/native-audio-segment";
+import { NativeAudioProgress, OriginalAudioControl } from "@/lib/words/original-audio-control";
+import { publicCfg } from "@/lib/config-client";
 import { AUDIO_CACHE_NAME, AudioDisk } from "@/lib/words/audio-disk";
 import { rowPriority } from "@/lib/words/audio-priority";
 import {
@@ -1088,8 +1096,21 @@ function unlockClip() {
   );
 }
 
-/** `serverVoice`: always use the server's recordings, never the browser's. */
-function useSpeech(serverVoice = false) {
+/**
+ * `serverVoice`: always use the server's recordings, never the browser's.
+ * `nativeAudio`: say a word from the account's private original recording
+ * when it has one (lib/words/native-first.ts); off, always synthetic.
+ */
+function useSpeech(
+  serverVoice = false,
+  onNativeSource?: (source: "original" | "synthetic" | null) => void,
+  nativeAudio = true,
+) {
+  const nativeAbort = useRef<AbortController | null>(null);
+  const [nativeRevision, setNativeRevision] = useState(0);
+  const nativeChanged = useCallback(() => setNativeRevision((n) => n + 1), []);
+  const native = useNativeAudio(nativeAbort, undefined, nativeChanged);
+  const [originalFailed, setOriginalFailed] = useState(false);
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [on, setOn] = useState(() => {
     try {
@@ -1196,6 +1217,7 @@ function useSpeech(serverVoice = false) {
   /** Silence the part playing now; callbacks of what was playing are ignored. */
   const cancel = useCallback(() => {
     generation.current++;
+    nativeAbort.current?.abort();
     clearTimeout(watchdog.current);
     unfollow();
     audible.current?.();
@@ -1220,7 +1242,8 @@ function useSpeech(serverVoice = false) {
       done: Done,
       track = false,
       owner?: string,
-      fallback?: () => void,
+      /** play() refused (autoplay, decode): what goes on instead; by default the part ends unplayed. */
+      refused?: () => void,
     ) => {
       const gen = generation.current;
       const t0 = performance.now();
@@ -1252,18 +1275,8 @@ function useSpeech(serverVoice = false) {
           fetchMs: Math.round(tFetched - t0),
           startMs: Math.round(performance.now() - tFetched),
         });
-      let settled = false;
-      const finishClip = (played: boolean) => {
-        if (settled || gen !== generation.current) return;
-        settled = true;
-        if (!played && fallback) fallback();
-        else done(played);
-      };
-      c.el.onended = () => finishClip(true);
-      c.el.onerror = () => finishClip(false);
-      void c.el.play().catch(() => {
-        if (fallback) finishClip(false);
-      });
+      // A refused play() ends this part or hands it on, never stalls it.
+      playClip(c.el, { done, refused, current: () => gen === generation.current });
       return true;
     },
     [unfollow],
@@ -1391,10 +1404,8 @@ function useSpeech(serverVoice = false) {
   /** The server voices this part (rather than the browser). */
   const viaServer = useCallback(
     (p: SayPart) =>
-      !wordAudio().isDead(p.lang) &&
-      (p.kind === "meaning"
-        ? MEANING_VOICE === "server"
-        : serverVoice || !browserCan(p.lang, p.bilingualEnglish)),
+      // Meanings too: with "Server voice" off the device voice says them where it can.
+      !wordAudio().isDead(p.lang) && (serverVoice || !browserCan(p.lang, p.bilingualEnglish)),
     [serverVoice, browserCan],
   );
 
@@ -1403,34 +1414,76 @@ function useSpeech(serverVoice = false) {
     (p: SayPart, finish: Done) => {
       devLog({ ev: "speak", kind: p.kind, lang: p.lang, text: p.text, serverVoice });
       audible.current?.();
-      const end = pageAudio().start();
+      // Its words join the mic's echo guard, and the hub's cross-device match (echo-suppression.md).
+      const end = pageAudio().start({ text: p.text, voice: "words" });
       audible.current = end;
       const done: Done = (played) => {
+        if (p.originalOnly && !played) setOriginalFailed(true);
         end();
         if (audible.current === end) audible.current = null;
         unfollow();
         finish(played);
       };
       const track = p.kind === "example";
-      // The server voice by default: browser voices can mislead (Japanese read
-      // in a Chinese accent). The browser speaks only where the server can't —
-      // a language or text it has no voice for, the rate limit, offline.
-      if (!viaServer(p))
-        return browserSpeak(p.text, p.lang, done, false, track, p.owner, p.bilingualEnglish);
       const gen = generation.current;
-      const onDevice = () =>
-        gen === generation.current &&
-        browserSpeak(p.text, p.lang, done, true, track, p.owner, p.bilingualEnglish);
-      if (p.bilingualEnglish) {
+      const synthetic = () => {
+        if (gen !== generation.current) return;
+        if (p.kind === "word") onNativeSource?.("synthetic");
+        // The server voice by default: browser voices can mislead (Japanese read
+        // in a Chinese accent). The browser speaks only where the server can't —
+        // a language or text it has no voice for, the rate limit, offline.
+        if (!viaServer(p))
+          return browserSpeak(p.text, p.lang, done, false, track, p.owner, p.bilingualEnglish);
+        const onDevice = () =>
+          gen === generation.current &&
+          browserSpeak(p.text, p.lang, done, true, track, p.owner, p.bilingualEnglish);
         void serverSpeak(p.text, p.lang, done, track, p.owner, onDevice).then(
           (ok) => !ok && onDevice(),
           onDevice,
         );
-      } else {
-        void serverSpeak(p.text, p.lang, done, track, p.owner).then((ok) => !ok && onDevice());
-      }
+      };
+      if (p.kind !== "word") return synthetic();
+      onNativeSource?.(null);
+      setOriginalFailed(false);
+      const abort = new AbortController();
+      nativeAbort.current = abort;
+      sayNativeFirst({
+        on: nativeAudio || !!p.originalOnly,
+        originalOnly: p.originalOnly,
+        client: native.current,
+        card: p.card,
+        startMs: publicCfg("words.nativeAudioStartMs"),
+        signal: abort.signal,
+        synthetic,
+        done,
+        setTimer: (fn, ms) => setTimeout(fn, ms),
+        clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+        play: (clip, signal, started, ended) => {
+          if (gen !== generation.current) return;
+          const c = clipPool().take(clip.url);
+          audio.current = c;
+          startNativeSegment(c.el, clip, {
+            signal,
+            timeoutMs: publicCfg("words.nativeAudioTimeoutMs"),
+            started: () => {
+              onNativeSource?.("original");
+              started();
+            },
+            done: ended,
+          });
+        },
+      });
     },
-    [serverVoice, viaServer, serverSpeak, browserSpeak, unfollow],
+    [
+      serverVoice,
+      nativeAudio,
+      viaServer,
+      serverSpeak,
+      browserSpeak,
+      unfollow,
+      native,
+      onNativeSource,
+    ],
   );
 
   /**
@@ -1439,7 +1492,10 @@ function useSpeech(serverVoice = false) {
    * while the word plays instead of each waiting for the one before.
    */
   const warm = useCallback(
-    (parts: SayPart[]) => wordAudio().warm(parts.filter(viaServer)),
+    (parts: SayPart[]) =>
+      // A word with an original recording too: its synthetic clip is the
+      // fallback when the recording is slow, so it must be warm.
+      wordAudio().warm(parts.filter((p) => !p.originalOnly && viaServer(p))),
     [viaServer],
   );
 
@@ -1452,6 +1508,9 @@ function useSpeech(serverVoice = false) {
         cancel,
         setTimeout: (fn, ms) => setTimeout(fn, ms),
         clearTimeout: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+        // Explicit original playback waits for a progressing download. Its
+        // own stall timeout and cancellation still apply.
+        partTimeoutMs: (part) => (part.originalOnly ? 0 : publicCfg("words.partTimeoutMs")),
         preroll: () => {
           const ms = outputBed().begin();
           if (ms > 0) unlockClip();
@@ -1531,6 +1590,7 @@ function useSpeech(serverVoice = false) {
    */
   const prefetch = useCallback(
     (visible: SayPart[], rest: SayPart[]) => {
+      // Words with an original recording included: theirs is the fallback clip.
       const seen = visible.filter(viaServer);
       wordAudio().prefetch([...seen, ...rest.filter(viaServer)], { pinned: seen.length });
     },
@@ -1550,6 +1610,7 @@ function useSpeech(serverVoice = false) {
       } catch {}
       notePrefWrite();
       if (v) stop();
+      else void native.current?.prepare();
       return !v;
     });
   }, [stop]);
@@ -1567,8 +1628,26 @@ function useSpeech(serverVoice = false) {
       toggleRepeat,
       prefetch,
       stock,
+      stop,
+      nativeClient: native.current,
+      originalFailed,
     }),
-    [available, on, repeat, loop, once, hold, release, toggle, toggleRepeat, prefetch, stock],
+    [
+      available,
+      on,
+      repeat,
+      loop,
+      once,
+      hold,
+      release,
+      toggle,
+      toggleRepeat,
+      prefetch,
+      stock,
+      stop,
+      nativeRevision,
+      originalFailed,
+    ],
   );
 }
 
@@ -2021,7 +2100,9 @@ function useListParam(base: string): [string | null, (id: string | null) => void
     const kept = ui.getState().listId;
     // The Word lists card on /home comes for the "Add a list" tree, not this
     // tab's list.
-    const forAdding = location.hash === `#${WORDS_ADD_HASH}`;
+    // So does a link to one deck (?deck=<catalogue id>, from /roadmap).
+    const forAdding =
+      location.hash === `#${WORDS_ADD_HASH}` || new URLSearchParams(location.search).has("deck");
     if (first === null && kept && !forAdding) {
       const url = new URL(location.href);
       url.searchParams.set("list", kept);
@@ -2917,6 +2998,27 @@ function ListPicker({
       saveAddOpen(config.base, n);
       return n;
     });
+  // A link to one catalogue deck (/words?deck=<id>, e.g. from /roadmap): a
+  // deck he has opens; one he has not is ticked, its branch unfolded and the
+  // tree scrolled to, so one tap on "Add selected" adds it. Once per link.
+  useEffect(() => {
+    const url = new URL(location.href);
+    const deck = url.searchParams.get("deck");
+    if (!deck) return;
+    url.searchParams.delete("deck");
+    history.replaceState(history.state, "", url);
+    const have = lists.find((l) => l.source === deck && !isGroup(l));
+    if (have) return onOpen(have.id);
+    const above = ancestorKeys(addTree, deck);
+    if (!above) return;
+    setTicked(new Set([deck]));
+    setOpenKeys((s) => new Set([...s, ...above]));
+    requestAnimationFrame(() =>
+      document.getElementById(WORDS_ADD_HASH)?.scrollIntoView({ block: "start" }),
+    );
+    // Once, on arrival: later changes to the lists must not reopen it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [addedNow, setAddedNow] = useState<AddedNow | null>(null);
   const fresh = useMemo(() => new Set(addedNow?.ids ?? []), [addedNow]);
   /** A built-in list's name in the toast: a phrase deck by its scenario. */
@@ -3989,7 +4091,13 @@ export function Study({
   const animationsOff = useMotionOff();
   /** Read with the server's voice instead of the browser's. Remembered. */
   const [serverVoice, setServerVoice] = usePref("lk:words-server-voice", true);
-  const speech = useSpeech(serverVoice);
+  /** Say words from the account's private original recordings ("原音"). Follows the account. */
+  const [nativeAudio, setNativeAudio] = usePref("lk:words-native-audio", true);
+  const [nativeSource, setNativeSource] = useState<"original" | "synthetic" | null>(null);
+  const nativeText = useIntlayer("words-native-audio");
+  useEffect(() => setNativeSource(null), [row]);
+  const speech = useSpeech(serverVoice, setNativeSource, nativeAudio);
+  const nativeProgress = speech.nativeClient?.progress;
   const { locale } = useLocale();
   const bilingualEnglishAudioLists = useMemo(
     () => new Set(lists.filter((l) => isBilingualEnglishList(l.source, l.lang)).map((l) => l.id)),
@@ -4001,7 +4109,13 @@ export function Study({
       (bilingualEnglishAudioLists.has(it.listId)
         ? bilingualEnglishParts(it, it.lang)
         : sayParts(it, it.lang, !!config.readingOnBack, String(locale))
-      ).map((p) => (p.kind === "example" ? { ...p, owner: keyOf(it) } : p)),
+      ).map((p) =>
+        p.kind === "example"
+          ? { ...p, owner: keyOf(it) }
+          : p.kind === "word"
+            ? { ...p, card: { listId: it.listId, term: it.term } }
+            : p,
+      ),
     [bilingualEnglishAudioLists, config.readingOnBack, locale],
   );
   /** A word's tags, for the double-tap sheet: its list and the list's level (JLPT, CEFR…). */
@@ -4496,7 +4610,10 @@ export function Study({
       else if (e.code === "Escape") undo(true);
       else if (e.key === "?") setHelp((h) => !h);
       else if (e.code === "KeyV") speech.toggle();
-      else if (e.code === "KeyE") setShowAll((v) => !v);
+      else if (e.code === "KeyR") {
+        const it = queue[currentRow()];
+        if (it) speech.once(partsOf(it), true);
+      } else if (e.code === "KeyE") setShowAll((v) => !v);
       else if (e.code === "KeyG") {
         // Back, once the list is done (the way back has the focus by then).
         if (loading || loadError || !listDone(listNow())) return;
@@ -4997,17 +5114,6 @@ export function Study({
   const focusText = focusItem ? spokenText(focusItem, focusItem.lang, !!config.readingOnBack) : "";
   /** The focus moved by a tap or a swipe that already said the word: don't say it twice. */
   const quietFocus = useRef<number | null>(null);
-  useEffect(() => {
-    if (!touch || !active || holding !== null || !focusItem) return;
-    if (quietFocus.current === focusLine) return void (quietFocus.current = null);
-    // With every meaning shown, the back is read too: word → example → meaning.
-    speech.once(
-      showAll ? partsOf(focusItem) : [{ kind: "word", text: focusText, lang: focusItem.lang }],
-      false,
-      { yieldToHold: true },
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [touch, focusLine, focusText]);
 
   /** The touch focus as of now (a voice command may come before the render that moved it). */
   const focusNow = useRef(focusLine);
@@ -5186,10 +5292,27 @@ export function Study({
   // "Read on a loop" is on — while the page is active; paused in a hidden tab
   // or background window.
   const active = usePageActive();
-  const focused = !touch && active ? queue[row] : undefined;
-  // Keyed by content: re-rendering the same row must not restart its reading.
-  const focusParts = JSON.stringify(focused ? partsOf(focused) : []);
-  useEffect(() => speech.loop(JSON.parse(focusParts) as SayPart[]), [focusParts, speech]);
+  const focused = touch ? focusItem : queue[row];
+  useFocusedReading<SayPart>({
+    touch,
+    active,
+    focus: touch ? focusLine : row,
+    holding: holding !== null,
+    quietFocus,
+    speech,
+    parts: !focused
+      ? []
+      : !touch || showAll
+        ? partsOf(focused)
+        : [
+            {
+              kind: "word",
+              text: focusText,
+              lang: focused.lang,
+              card: { listId: focused.listId, term: focused.term },
+            },
+          ],
+  });
 
   // Windowed rendering: the list is endless, the DOM is not.
   const OVERSCAN = 20;
@@ -5587,6 +5710,28 @@ export function Study({
             )}
           </span>
         </div>
+        {(nativeSource || (nativeProgress && nativeProgress.phase !== "idle")) && (
+          // Audio feedback floats below the toolbar; downloads and source
+          // changes must not wrap its controls or move the study list.
+          <div
+            className="pointer-events-none absolute inset-x-3 top-full flex justify-end sm:inset-x-8"
+            data-native-audio-status
+          >
+            <div className="lk-glass flex min-w-0 max-w-full items-center gap-3 rounded-b-lg px-2 py-1">
+              <NativeAudioProgress progress={nativeProgress} />
+              {nativeSource && (
+                <span
+                  className="min-w-0 truncate text-xs opacity-70"
+                  role="status"
+                  aria-live="polite"
+                  data-native-audio-source={nativeSource}
+                >
+                  {nativeSource === "original" ? nativeText.original : nativeText.synthetic}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
         {syncError && (
           <div className="text-red-500 text-sm mt-1">
             {fill(text.couldntLoadMore.value, { error: reasonText(whyText, syncError) })}
@@ -5643,6 +5788,14 @@ export function Study({
                 onChange={setServerVoice}
                 label={text.serverVoice.value}
                 hint={text.serverVoiceHint.value}
+              />
+            )}
+            {speech.on && (
+              <TogglePill
+                on={nativeAudio}
+                onChange={setNativeAudio}
+                label={nativeText.setting.value}
+                hint={nativeText.settingHint.value}
               />
             )}
             {(speech.on || voiceOn) && (
@@ -5941,6 +6094,7 @@ export function Study({
                                 kind: "word",
                                 text: spokenText(it, it.lang, !!config.readingOnBack),
                                 lang: it.lang,
+                                card: { listId: it.listId, term: it.term },
                               },
                             ],
                         false,
@@ -6235,6 +6389,34 @@ export function Study({
               heads={heads.current}
               tags={tagsOf(queue[sheet])}
               status={status(queue[sheet], sheet)}
+              originalAudio={
+                <OriginalAudioControl
+                  ready={speech.nativeClient?.ready ?? false}
+                  available={
+                    speech.nativeClient?.has({
+                      listId: queue[sheet].listId,
+                      term: queue[sheet].term,
+                    }) ?? false
+                  }
+                  progress={speech.nativeClient?.progress}
+                  failed={speech.originalFailed}
+                  onPlay={() => {
+                    const it = queue[sheet];
+                    speech.once(
+                      [
+                        {
+                          kind: "word",
+                          text: it.term,
+                          lang: it.lang,
+                          card: { listId: it.listId, term: it.term },
+                          originalOnly: true,
+                        },
+                      ],
+                      true,
+                    );
+                  }}
+                />
+              }
               onClose={() => setSheet(null)}
               onListen={() => {
                 const it = queue[sheet];
@@ -6285,6 +6467,7 @@ function SlipSheet({
   heads,
   tags,
   status,
+  originalAudio,
   onClose,
   onListen,
   onCopy,
@@ -6295,6 +6478,7 @@ function SlipSheet({
   /** The word's tags (its list, the list's level): shown here only, never in the row. */
   tags: string[];
   status: React.ReactNode;
+  originalAudio?: React.ReactNode;
   onClose: () => void;
   onListen: () => void;
   onCopy: () => void;
@@ -6321,7 +6505,7 @@ function SlipSheet({
       data-slip-sheet
     >
       <div className="absolute inset-0 bg-black/30 lk-fade-in" onClick={dismiss} />
-      <div className="absolute inset-x-0 bottom-0 mx-auto max-w-lg rounded-t-2xl bg-[var(--background)] px-4 pt-2 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-[0_-8px_30px_oklch(0_0_0/0.25)] lk-sheet-in">
+      <div className="absolute inset-x-0 bottom-0 mx-auto max-h-[calc(100dvh-env(safe-area-inset-top)-1rem)] max-w-lg overflow-y-auto overscroll-contain rounded-t-2xl bg-[var(--background)] px-4 pt-2 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-[0_-8px_30px_oklch(0_0_0/0.25)] lk-sheet-in">
         <div className="mx-auto mb-3 h-1 w-9 rounded-full bg-current opacity-20" />
         <div className="flex items-baseline gap-3 border-b border-black/10 dark:border-white/10 px-1 pb-3">
           <b className="text-2xl font-normal">
@@ -6344,6 +6528,7 @@ function SlipSheet({
             ))}
           </div>
         )}
+        {originalAudio}
         {/* A phrase: its register, the moment it is said in, and the note in full. */}
         {item.note && (
           <div

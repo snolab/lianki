@@ -36,6 +36,7 @@ describe("sayParts", () => {
         "en",
         false,
         "zh",
+        false, // keep the parenthetical: this checks the script split, not the skip
       ),
     ).toEqual([
       { kind: "word", text: "islog", lang: "en" },

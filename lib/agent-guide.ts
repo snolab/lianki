@@ -30,6 +30,7 @@
  */
 import { CHAT_LIMITS } from "@/lib/chat-limits";
 import { SCOPE_IDS, type ScopeId } from "@/lib/api-tokens";
+import { AI_APPS_GUIDE_URL } from "@/lib/ai-apps-guide";
 
 export const GUIDE_BASE = "https://lianki.com";
 export const GUIDE_PATH = "/api/agent-guide";
@@ -100,6 +101,7 @@ export const GUIDE_KEYS = [
   "mcpIntro",
   "mcpEnv",
   "mcpRemote",
+  "mcpApps",
   "scopesHeading",
   "scopeRequest",
   "scopeStudy",
@@ -107,9 +109,12 @@ export const GUIDE_KEYS = [
   "scopeChatWrite",
   "scopeChatAsk",
   "scopeAppsPublish",
+  "scopeChatPlay",
+  "scopeMicPolish",
   "scopeEval",
   "scopeProgress",
   "scopeRecordingsRead",
+  "scopeMintChild",
   "cannot",
   "cardsHeading",
   "cardsIntro",
@@ -150,15 +155,18 @@ export const GUIDE_KEYS = [
 export type GuideKey = (typeof GUIDE_KEYS)[number];
 export type GuideStrings = Record<GuideKey, string>;
 
-const SCOPE_LINE: Record<ScopeId, GuideKey> = {
+const SCOPE_LINE: Partial<Record<ScopeId, GuideKey>> = {
   study: "scopeStudy",
   "chat:read": "scopeChatRead",
   "chat:write": "scopeChatWrite",
   "chat:ask": "scopeChatAsk",
   "apps:publish": "scopeAppsPublish",
+  "chat:play": "scopeChatPlay",
+  "mic:polish": "scopeMicPolish",
   eval: "scopeEval",
   progress: "scopeProgress",
   "recordings:read": "scopeRecordingsRead",
+  "token:mint-child": "scopeMintChild",
 };
 
 /** The state tree's write endpoint (lianki-push ProgressHub; docs/state-tree.md). */
@@ -194,7 +202,7 @@ export type GuideInput = {
 export function agentGuide({ scopes, t, name, expires }: GuideInput): string {
   const has = (s: ScopeId) => scopes.includes(s);
   const study = has("study");
-  const chat = has("chat:read") || has("chat:write") || has("chat:ask");
+  const chat = has("chat:read") || has("chat:write") || has("chat:ask") || has("chat:play");
   const progress = has("progress");
   const H = `Authorization: Bearer ${TOKEN_PLACEHOLDER}`;
   const out: string[] = [];
@@ -228,11 +236,14 @@ export function agentGuide({ scopes, t, name, expires }: GuideInput): string {
     t.mcpRemote,
     "",
     ...MCP_REMOTE_CLIENTS.flatMap((c) => [`${c.label}:`, "```" + c.lang, c.code, "```", ""]),
+    fill(t.mcpApps, { url: AI_APPS_GUIDE_URL }),
   );
 
   p(
     `## ${t.scopesHeading}`,
-    ...SCOPE_IDS.filter(has).map((s) => `- \`${s}\`: ${t[SCOPE_LINE[s]]}`),
+    ...SCOPE_IDS.filter((s) => has(s) && SCOPE_LINE[s]).map(
+      (s) => `- \`${s}\`: ${t[SCOPE_LINE[s]!]}`,
+    ),
     "",
     t.scopeRequest,
     "",

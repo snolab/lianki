@@ -11,6 +11,9 @@
 [test]
 root = "unit"
 coverage = false
-# Without --parallel the picked files share one process: react-dom/client's
-# one-time `input` event check must see a DOM (unit/support/react-dom-env.ts).
+# The full suite's guard (../../bunfig.toml): globals a file stubs are put back
+# before the next file. Without it a subset leaked them (2026-11-15: live-view's
+# signature checks failed only in the affected run). Without --parallel the
+# picked files share one process: react-dom/client's one-time `input` event
+# check must see a DOM (unit/support/react-dom-env.ts).
 preload = ["./unit/support/react-dom-env.ts", "./unit/support/globals-guard.ts"]

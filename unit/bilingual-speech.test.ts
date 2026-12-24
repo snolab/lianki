@@ -60,7 +60,7 @@ describe("fixed bilingual English listening", () => {
   });
 
   test("an unrelated list retains its usual example and Chinese meaning", () => {
-    expect(sayParts(pace, "en", false, "zh").map(({ kind }) => kind)).toEqual([
+    expect(sayParts(pace, "en", false, "zh", false).map(({ kind }) => kind)).toEqual([
       "word",
       "example",
       "meaning",

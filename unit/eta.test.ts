@@ -109,7 +109,9 @@ function setup(
     get: () => ({
       fetch: async (req: Request) => {
         expect(new URL(req.url).pathname).toBe(ETA_PATH);
-        pings.push((await req.json()) as Record<string, unknown>);
+        const p = (await req.json()) as Record<string, unknown>;
+        // The agents' replies (lib/eta-reply.ts) are tested in eta-receipts.test.ts.
+        if (p.kind !== "reply") pings.push(p);
         return answer();
       },
     }),
@@ -445,7 +447,7 @@ describe("waiting on the owner: one reminder with the reason, then spaced ones",
     expect(h.pings).toEqual([
       expect.objectContaining({ id: "/x/approve", kind: "waiting", reason: "批准 DNS 改动" }),
     ]);
-    expect(etaLineText(h.pings[0] as never)).toBe("DNS 切换：在等你——批准 DNS 改动");
+    expect(etaLineText(h.pings[0] as never)).toBe("DNS 切换: move the apex：在等你——批准 DNS 改动");
     const etaAt = h.entry("/x/approve")!.etaAt!;
     expect(h.entry("/x/approve")).toMatchObject({ etaSent: etaAt, etaSilent: etaAt, remindN: 1 });
     expect(h.storage.alarm).toBe(h.now() + DAY);
@@ -596,13 +598,13 @@ describe("the ETA line as the agents read it", () => {
     expect(due).toContain("ETA reached for Native swipe: drag it (/words/swipe)");
     expect(due).toContain("--agent swipe-agent --path /words/swipe");
     expect(due).toContain('--eta <N>m --late "');
-    expect(due).toContain('"Native swipe 超时，未说明原因"');
+    expect(due).toContain('"Native swipe: drag it 超时，未说明原因"');
     expect(etaLineText({ id: "/a", title: "Box: x", etaAt: 0, kind: "silent" })).toBe(
-      "Box 超时，未说明原因",
+      "Box: x 超时，未说明原因",
     );
     expect(
       etaLineText({ id: "/a", title: "Box: x", etaAt: 20 * MIN, kind: "late", reason: "CI" }, 1),
-    ).toBe("Box 超时：CI。再要 20 分钟");
+    ).toBe("Box: x 超时：CI。再要 20 分钟");
     expect(parseEtaPing({ id: "/a", title: "t", etaAt: 5 })).toEqual({
       id: "/a",
       title: "t",
@@ -811,7 +813,7 @@ describe("the bar and the list, rendered", () => {
       }),
     );
     expect(out).toContain('data-testid="debug-chat-eta-bar"');
-    expect(out).toContain('aria-label="2 tasks · 25M · next in 5M');
+    expect(out).toContain('aria-label="A · 5M left — 2 tasks · 25M · next in 5M');
     expect(out).toContain(">5M</span>");
     expect(out).not.toContain(">25M</span>");
     expect(out).not.toContain("debug-chat-eta-fold");
@@ -826,7 +828,9 @@ describe("the bar and the list, rendered", () => {
       }),
     );
     expect(out).toContain('data-testid="debug-chat-eta-bar"');
-    expect(out).toContain('aria-label="2 tasks · 25M · next in 5M · 25%');
+    // At rest the earliest deadline; the summary is the tooltip and the label's second half.
+    expect(out).toContain('aria-label="A · 5M left — 2 tasks · 25M · next in 5M · 25%');
+    expect(out).toContain('title="2 tasks · 25M · next in 5M · 25% — ');
     expect(out).toContain('data-pct="25"');
     expect(out).toContain(CHAT_STRINGS_EN.etaOpen);
     expect(out).toContain("<svg");
@@ -843,7 +847,7 @@ describe("the bar and the list, rendered", () => {
         onOpen: () => {},
       }),
     );
-    expect(past).toContain('aria-label="2 tasks · -10M');
+    expect(past).toContain('aria-label="A · 30M over — 2 tasks · -10M');
     // A negative time is red.
     expect(past).toMatch(
       /data-testid="debug-chat-eta-time" data-late="true"[^>]*color:light-dark\(oklch\(0.47 0.17 27\)/,
