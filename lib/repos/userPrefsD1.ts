@@ -133,10 +133,15 @@ export class UserPrefsD1Repo {
       if (!exists) count++;
       sent.add(op.key);
     }
-    const prefs: Record<string, PrefRow> = {};
+    // `sent` holds only keys checkPref accepted (own keys of PREF_SCHEMAS). Built
+    // with fromEntries all the same, so no key, whatever it is, can reach the
+    // object's prototype (CodeQL js/remote-property-injection #177).
+    let prefs: Record<string, PrefRow> = {};
     if (sent.size) {
       const all = await this.read(0);
-      for (const k of sent) if (all.prefs[k]) prefs[k] = all.prefs[k];
+      prefs = Object.fromEntries(
+        [...sent].flatMap((k) => (Object.hasOwn(all.prefs, k) ? [[k, all.prefs[k]!]] : [])),
+      );
     }
     return { prefs, rejected };
   }

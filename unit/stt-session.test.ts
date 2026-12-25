@@ -228,6 +228,28 @@ describe("failures", () => {
   });
 });
 
+describe("stt.worker.stunUrls (config schema)", () => {
+  const ok = (s: string) => CONFIG["stt.worker.stunUrls"].schema.safeParse(s).success;
+  test("takes what stunServers reads, refuses anything else", () => {
+    for (const s of [
+      "",
+      "stun:stun.cloudflare.com:3478",
+      "stun:a.b:3478, stuns:c.d",
+      "stun:a:1 stun:b:2",
+      "stun:a:1,",
+    ])
+      expect(ok(s)).toBe(true);
+    for (const s of ["https://x", "stun:", "stun:a:3478x", "turn:a:1", "stun:a b"])
+      expect(ok(s)).toBe(false);
+  });
+  test("a near miss is refused at once (CodeQL js/redos: the old regex backtracked exponentially)", () => {
+    const s = "stun:-" + "\tstun:-".repeat(70) + "!";
+    const t = performance.now();
+    expect(ok(s)).toBe(false);
+    expect(performance.now() - t).toBeLessThan(250);
+  });
+});
+
 describe("helpers", () => {
   test("stun URLs only; wss only", () => {
     expect(stunServers("stun:a.b:3478, https://x stuns:c.d")).toEqual([
