@@ -163,18 +163,18 @@ Mac `node` is a symlink to Bun, so locally those tools run on Bun too (hence
 `patches/miniflare@*.patch`); where a real Node is on the PATH (CI) they run
 on Node. Kept on Node, one reason each:
 
-| Kept on Node                                                                          | Why                                                                                                                                                                |
-| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `deploy-worker.yml` `setup-node` 22 (OpenNext build, `wrangler deploy`)               | The production deploy stays on wrangler's and OpenNext's supported runtime (Node ≥ 22); Bun needs our miniflare patch.                                             |
-| `nightly-qa.yml` (the Playwright image's Node 24)                                     | The image ships it, so there wrangler, OpenNext and the `playwright test` suites run on Node; the `qa-*.mjs` suites run on Bun.                                    |
-| `next dev` / `next build` / `opennextjs-cloudflare` (node shebangs)                   | Next and OpenNext support Node only; locally they run on Bun through the `node → bun` symlink.                                                                     |
-| `playwright test` (`test`, `test:sync`, `test:ext`, qa:all's spec suites)             | The test runner does not support Bun officially; library-only suites (`qa-*.mjs`, `test:e2e`) run on Bun.                                                          |
-| `packages/lianki-cli` (`#!/usr/bin/env node`, `engines.node >=18`), `publish-cli.yml` | The published `lianki` CLI: `npx lianki` users may have only Node, so it stays Node ≥ 18 compatible and is smoke-tested and published with npm.                    |
-| `migrate-mongo-to-d1.yml` (`tsx`)                                                     | Bun's TLS mishandled SNI to MongoDB Atlas. The one-off Mongo → D1 migration (done 2026-10-06), kept for a rollback re-run.                                         |
-| `docker-compose.yml` (`node` image)                                                   | Legacy and unused; its note says the Bun image broke Next's Edge VM.                                                                                               |
-| `typescript` (tsc) devDependency                                                      | Stays on 5.x and is not called by us (tsrs typechecks), but Next requires it when `tsconfig.json` exists, and intlayer (`zod-to-ts`) and others peer-depend on it. |
-| root `engines.node >=22.12`, `.nvmrc`                                                 | For the Node pieces above (wrangler; `node:sqlite` null rows).                                                                                                     |
-| `.husky/pre-commit` `bunx lint-staged`                                                | lint-staged and secretlint have node shebangs; `bunx --bun lint-staged` works (checked 2026-11-04) — switch it when the hook is next edited.                       |
+| Kept on Node                                                                    | Why                                                                                                                                         |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `deploy-worker.yml` `setup-node` 22 (OpenNext build, `wrangler deploy`)         | The production deploy stays on wrangler's and OpenNext's supported runtime (Node ≥ 22); Bun needs our miniflare patch.                      |
+| `nightly-qa.yml` (the Playwright image's Node 24)                               | The image ships it, so there wrangler, OpenNext and the `playwright test` suites run on Node; the `qa-*.mjs` suites run on Bun. |
+| `next dev` / `next build` / `opennextjs-cloudflare` (node shebangs)             | Next and OpenNext support Node only; locally they run on Bun through the `node → bun` symlink.                                              |
+| `playwright test` (`test`, `test:sync`, `test:ext`, qa:all's spec suites)       | The test runner does not support Bun officially; library-only suites (`qa-*.mjs`, `test:e2e`) run on Bun.                                   |
+| `packages/lianki-cli` (`#!/usr/bin/env node`, `engines.node >=18`), `publish-cli.yml` | The published `lianki` CLI: `npx lianki` users may have only Node, so it stays Node ≥ 18 compatible and is smoke-tested and published with npm. |
+| `migrate-mongo-to-d1.yml` (`tsx`)                                               | Bun's TLS mishandled SNI to MongoDB Atlas. The one-off Mongo → D1 migration (done 2026-10-06), kept for a rollback re-run.                  |
+| `docker-compose.yml` (`node` image)                                             | Legacy and unused; its note says the Bun image broke Next's Edge VM.                                                                        |
+| `typescript` (tsc) devDependency                                                | Stays on 5.x and is not called by us (tsrs typechecks), but Next requires it when `tsconfig.json` exists, and intlayer (`zod-to-ts`) and others peer-depend on it. |
+| root `engines.node >=22.12`, `.nvmrc`                                           | For the Node pieces above (wrangler; `node:sqlite` null rows).                                                                              |
+| `.husky/pre-commit` `bunx lint-staged`                                          | lint-staged and secretlint have node shebangs; `bunx --bun lint-staged` works (checked 2026-11-04) — switch it when the hook is next edited. |
 
 ## Getting Started
 
@@ -272,7 +272,7 @@ The project uses Husky, split by speed:
 - `bun run lint` (whole repo, check-only), typecheck, then only the unit tests
   that reach the change (`bun scripts/gate/affected.ts unit`)
 - then only the qa:all suites the change reaches (`bun scripts/gate/affected.ts
-qa`, which runs `qa-all.mjs --suites=…`, or nothing). A change to the
+  qa`, which runs `qa-all.mjs --suites=…`, or nothing). A change to the
   toolchain, test setup or shared core runs the full unit suite with coverage
   and the full qa:all; `LIANKI_GATE_FULL=1` forces it. CI runs everything
   ([docs/shipping.md](docs/shipping.md), "Only what changed").
@@ -351,7 +351,7 @@ The project is configured for Vercel deployment:
    - `GITHUB_INTL_TOKEN`
 4. Deploy
 
-**Production**: https://lianki.com (deploys from `main` after CI passes, docs/shipping.md)
+**Production**: https://lianki.com (deploys from the `prod` branch; `main` is released to it daily, docs/shipping.md "Daily release")
 
 ### Docker
 

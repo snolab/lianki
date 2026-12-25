@@ -1,8 +1,8 @@
 # AGENTS.md — Lianki
 
 Spaced repetition app (FSRS algorithm) on Next.js 16 + Bun. Production:
-https://lianki.com (Cloudflare Worker, deploys from `main` after CI passes,
-docs/shipping.md). Repo: `snolab/lianki`.
+https://lianki.com (Cloudflare Worker, deploys from `prod`: `main` is
+released to `prod` once a day, docs/shipping.md "Daily release"). Repo: `snolab/lianki`.
 
 `CLAUDE.md` imports this file — edit this one.
 
@@ -13,7 +13,7 @@ docs/shipping.md). Repo: `snolab/lianki`.
   secrets, runs oxlint --fix + oxfmt, and syncs the userscript build,
   `lianki.meta.js` and `@version`; pre-push runs whole-repo lint, typecheck,
   then only the unit tests the change reaches; the `qa:all` suites it reaches
-  run too, but only for a push to `main` — a feature or preview
+  run too, but only for a push to `main` or `prod` — a feature or preview
   branch gets them in CI when its PR enters the queue (`scripts/gate/affected.ts`;
   the full set, with coverage, runs in CI).
   Bypassing causes meta drift, broken userscript auto-updates, and failures CI
@@ -34,10 +34,10 @@ docs/shipping.md). Repo: `snolab/lianki`.
   for the owner. [docs/secrets-and-auth.md](docs/secrets-and-auth.md), "Permissions".
 - **Deploy locally, always.** Every lane and branch deploys `lianki` from the
   Mac with wrangler after local tests (docs/shipping.md, "Deploy locally");
-  don't wait for CI's deploy. Then land the same commits by PR to
-  `main` so the next deploy doesn't revert it. Before deploying, fetch
-  (`git fetch origin main:refs/remotes/origin/main`) and build on the newest
-  `origin/main` **and** on the commit live now (`<html data-build>`), so you
+  don't wait for CI's deploy. Then land the same commits by PR (`prod`, then
+  `main`) so the next deploy doesn't revert it. Before deploying, fetch
+  (`git fetch origin prod:refs/remotes/origin/prod`) and build on the newest
+  `origin/prod` **and** on the commit live now (`<html data-build>`), so you
   never drop someone else's change; check both with `git merge-base
 --is-ancestor`. One deploy at a time, the Full QA hold and the hard gates
   (auth, secrets, production migrations need the owner's approval) still apply.
