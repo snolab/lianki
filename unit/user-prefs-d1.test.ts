@@ -27,6 +27,17 @@ beforeEach(() => {
 });
 
 describe("UserPrefsD1Repo", () => {
+  it("refuses prototype keys; the returned rows never touch an object's prototype", async () => {
+    const r = await repo().write([
+      { key: "__proto__", value: { polluted: true }, hlc: hlc(900_000) },
+      { key: "constructor", value: "x", hlc: hlc(900_000) },
+      { key: "ui.paper", value: "c", hlc: hlc(900_000) },
+    ]);
+    expect(r.rejected).toEqual(["__proto__", "constructor"]);
+    expect(Object.keys(r.prefs)).toEqual(["ui.paper"]);
+    expect(Object.getPrototypeOf(r.prefs)).toBe(Object.prototype);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
   it("reads one key's value; a missing, corrupt or no longer valid row is not there", async () => {
     const v = { off: [], add: [{ host: "", pattern: "(#)" }] };
     expect(await repo().value("titles.rules")).toBeUndefined();

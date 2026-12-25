@@ -1871,10 +1871,17 @@ export const CONFIG = {
   }),
   "stt.worker.stunUrls": {
     default: "stun:stun.cloudflare.com:3478" as string,
+    // One URL at a time, as stunServers() reads the list (lib/stt-worker/session.ts).
+    // One regex over the whole list backtracked exponentially on a near miss
+    // (CodeQL js/redos #161: 175 characters took 1.9 s), on every config read.
     schema: z
       .string()
       .max(500)
-      .regex(/^(\s*stuns?:[A-Za-z0-9.-]+(:\d{1,5})?\s*[, ]?)*$/, "stun:host:port, comma separated"),
+      .refine(
+        (s) =>
+          s.split(/[\s,]+/).every((u) => u === "" || /^stuns?:[A-Za-z0-9.-]+(:\d{1,5})?$/.test(u)),
+        "stun:host:port, comma separated",
+      ),
     group: "stt-worker",
     audience: "server",
     description:
