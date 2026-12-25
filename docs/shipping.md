@@ -74,7 +74,6 @@ line below.
    (or wait for its main PR), then check again. If `$live` does not resolve
    (`local-…`, or the commit was never pushed), ask the lane that deployed it
    before going on.
-
 3. **Test locally** (`bun run typecheck`, the affected unit tests,
    `bun scripts/gate/affected.ts plan` for what else the change reaches).
 4. **Check the Full QA hold**, as CI's `hold` job does: while Full QA on main
@@ -136,15 +135,24 @@ line below.
    LIANKI_BUILD_SHA=$(git rev-parse HEAD)
    bun scripts/dev/broadcast-version.ts --build "${LIANKI_BUILD_SHA:0:20}" --shell-changed
    ```
+6. **Land it by PR**: a **PR straight to `prod`** with the same commits,
+   merged by a person, so CI runs on prod and Deploy Worker redeploys the
+   same code; then to `main` (the next daily run also opens the back-merge PR
+   before any release).
 
-6. **Land it by PR to `main`** with the same commits. CI then runs on main and
-   Deploy Worker redeploys the same code.
+The caveat: **until that PR has merged into `prod`, the next deploy of
+`prod` reverts the change.** A local deploy changes only what runs, not
+`prod`; the daily release (19:00 UTC), a lift of the Full QA hold, or any
+other prod deploy then ships prod's code, without it. Remedy: merge the PR
+into `prod` before 19:00 UTC; if a deploy has already dropped it, merge the
+PR (that redeploys) or deploy again locally from the fix. A change merged
+only into `main` reaches production with the next release, not before.
 
-The caveat: **until that PR has merged into `main`, the next deploy of
-`main` reverts the change.** A local deploy changes only what runs, not
-`main`; any other merge, or a lift of the Full QA hold, then ships main's
-code, without it. Remedy: merge the PR soon; if a deploy has already dropped
-it, merge the PR (that redeploys) or deploy again locally from the fix.
+Follow-ups for the owner: create `prod` once from `main` (`git push origin
+origin/main:refs/heads/prod`), and give it branch protection (required
+`Typecheck + unit`, no force-push, no deletion; **not** linear history, since
+a release is a merge commit). Until `prod` exists, nothing
+deploys.
 
 ## CI
 
@@ -573,8 +581,8 @@ show bundled positions. To turn maps back on, first shrink them under the limit
 
 ## Deploy order
 
-`.github/workflows/deploy-worker.yml` runs after CI passes on `main` (or when
-a green Full QA run lifts the hold) — the fallback behind the local deploy above
+`.github/workflows/deploy-worker.yml` runs after CI passes on `prod` (or when
+the daily release starts it) — the fallback behind the local deploy above
 ("Deploy locally"), which uses the same steps: OpenNext
 build, route fingerprints (see "Smart refresh" below), asset hygiene, **Worker exports unchanged**
 (`scripts/ci/check-worker-exports.ts`), D1 migrations, then the Workers in
@@ -800,7 +808,7 @@ pipelines must always specify their isolated publish URL.
 
 Lint and typecheck on the whole repo, then the unit tests the pushed change
 reaches (`scripts/gate/affected.ts unit`). The qa suites it reaches
-(`affected.ts qa`) run only when the push goes to `main`: the owner
+(`affected.ts qa`) run only when the push goes to `main` or `prod`: the owner
 decided on 2026-11-15 that QA is for the release path ("只有上主线才需要 QA");
 a preview or feature branch gets `qa:all` in CI once its PR is in the merge
 queue. `LIANKI_QA_ALWAYS=1` runs the qa step for any push.
