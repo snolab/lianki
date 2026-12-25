@@ -19,17 +19,17 @@ If you cannot name an observation, say so now: the task ends `--unverified` (ste
 
 ## 2. Merge, then confirm the deploy
 
-Production runs `prod` ([docs/shipping.md](../../../docs/shipping.md)). After the merge:
+Production runs `main` ([docs/shipping.md](../../../docs/shipping.md)). After the merge:
 
 ```bash
-gh run list -R snolab/lianki --branch prod --limit 5          # CI green on prod
+gh run list -R snolab/lianki --branch main --limit 5          # CI green on main
 gh run list -R snolab/lianki --workflow deploy-worker.yml --limit 3   # Deploy Worker succeeded
 live=$(curl -s https://lianki.com/en | grep -o 'data-build="[^"]*"' | cut -d'"' -f2)
-git fetch origin prod && git merge-base --is-ancestor <merge-sha> "$live" && echo LIVE
+git fetch origin main && git merge-base --is-ancestor <merge-sha> "$live" && echo LIVE
 ```
 
 `data-build` is the first 20 characters of the deployed commit. No `LIVE`
-means it is not out yet: a Full QA hold, a failed deploy, or the next release.
+means it is not out yet: a Full QA hold, a failed deploy, or CI still running.
 Find out which, and keep at it.
 
 Userscript change: the served version must be yours.
