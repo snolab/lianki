@@ -142,7 +142,7 @@ One path for a Google Doc import (`lib/read/prep.ts`, `prep-server.ts`):
 
 1. **Detect** (local, no AI; `detectShape`, stored as `BookMeta.shape`):
    raw-transcript-like when most of the body's words sit in paragraphs past
-   the upper end of the 1–3 minute rule at his own pace _and_ one transcript
+   the upper end of the 1–3 minute rule at his own pace *and* one transcript
    sign holds for most of the text — lower-case sentence starts, words in
    sentences with no ending mark, or hesitation sounds (`fillers` in
    `lib/read/lang/<lang>.json`) outnumbering the paragraphs. Mixed-language:
@@ -285,7 +285,7 @@ title's own language, the source link visible inside the imported book.
   `preset-cache/<lang>/<slug>/<sha256(file URL)[0..16]>.html` for every user;
   a cache error falls back to fetching. `bun scripts/books/warm.ts <key>|--all`
   fills the cache ahead of the first import (same fetch rules, `wrangler r2
-object put --remote`); it imports nothing into any account.
+  object put --remote`); it imports nothing into any account.
 - **Buttons** (owner 11:13 JST 2026-11-05: "too many primary btns"): one
   primary per view, in the theme's tokens (the 書法 palette: `blue-600` is
   the seal red, `gray` the paper→ink ramp). On /books every card's add,
@@ -331,7 +331,6 @@ they are about that rule).
   sent with `Cache-Control: private, no-store` and no browser keeps the 308.
   `/books` itself never redirects while `books.mine` is on; off, it is a
   temporary redirect to /library.
-
 - **Gates** (lib/books/gate.ts): two positive flags, on by default, no
   audience (owner: never owner-only): `library.catalogue` (/library, its nav
   item, the reader's link, `/api/books/import|resolve|search`) and
@@ -358,7 +357,7 @@ they are about that rule).
   yet). The gate for this source is `books.mine` (every other source keeps
   `import.any`); /my/files lists a user's files when either is on.
 - **Parsed on the server, no AI, no credits:** `POST /api/books/mine
-{ file }` (lib/books/own-import.ts) reads the stored file back and parses it
+  { file }` (lib/books/own-import.ts) reads the stored file back and parses it
   with the reader's own EPUB parser (lib/epub/, now also run in the Worker,
   same zip-bomb limits): chapters (EPUB 3 nav, else NCX, else one per
   document), title, author, language (`dc:language`, canonical BCP 47, else
@@ -414,24 +413,25 @@ The rule of the shorter term is **not** assumed (conservative).
   for a 1955 death protects through 31 December 2025). The last creator of the
   edition to die decides (author, translator, editor, illustrator,
   introduction). No creators → never PD.
-- **US**: the publication rule — published in or before `year − 96` (1930 in 2026) is PD. First published 1931–2002 → treated as protected (renewal not
+- **US**: the publication rule — published in or before `year − 96` (1930 in
+  2026) is PD. First published 1931–2002 → treated as protected (renewal not
   checked). Unpublished or first published from 2003 → life+70.
 - **The term table** (data; each row has a note with its source):
 
-  | country                                    | rule                                                                                                                                                                                            |
-  | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-  | US                                         | publication rule above                                                                                                                                                                          |
-  | EU 26 (all but ES), NO, IS, LI, CH, GB, BR | life+70 (France: +30 for "mort pour la France" not modelled; GB: Peter Pan, unpublished pre-1989 works not modelled)                                                                            |
-  | ES                                         | life+70; life+80 for creators who died by 1987                                                                                                                                                  |
-  | JP                                         | life+70 from 2018-12-30, not retroactive (a life+50 term ended by 2017 stays ended); wartime additions (戦時加算) taken as +11 years for works first published before 1952 in an Allied country |
-  | KR                                         | life+70 from 2013-07-01, not retroactive (life+50 ended by 2012 stays ended)                                                                                                                    |
-  | AU                                         | life+70 from 2005, not retroactive (life+50 ended by 2004 stays ended)                                                                                                                          |
-  | CA                                         | life+70 from 2022-12-30, not retroactive (life+50 ended by 2021 stays ended)                                                                                                                    |
-  | RU                                         | life+74 (the +4 for WWII-era authors applied to everyone); a term not running on 1993-01-01 (life+50 ended by 1992) stays ended                                                                 |
-  | CN                                         | life+50                                                                                                                                                                                         |
-  | IN                                         | life+60                                                                                                                                                                                         |
-  | MX                                         | life+100, flat                                                                                                                                                                                  |
-  | any other / unknown                        | **life+100 AND the US rule**                                                                                                                                                                    |
+  | country                                   | rule                                                                                                                                                          |
+  | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | US                                        | publication rule above                                                                                                                                        |
+  | EU 26 (all but ES), NO, IS, LI, CH, GB, BR | life+70 (France: +30 for "mort pour la France" not modelled; GB: Peter Pan, unpublished pre-1989 works not modelled)                                         |
+  | ES                                        | life+70; life+80 for creators who died by 1987                                                                                                                |
+  | JP                                        | life+70 from 2018-12-30, not retroactive (a life+50 term ended by 2017 stays ended); wartime additions (戦時加算) taken as +11 years for works first published before 1952 in an Allied country |
+  | KR                                        | life+70 from 2013-07-01, not retroactive (life+50 ended by 2012 stays ended)                                                                                  |
+  | AU                                        | life+70 from 2005, not retroactive (life+50 ended by 2004 stays ended)                                                                                        |
+  | CA                                        | life+70 from 2022-12-30, not retroactive (life+50 ended by 2021 stays ended)                                                                                  |
+  | RU                                        | life+74 (the +4 for WWII-era authors applied to everyone); a term not running on 1993-01-01 (life+50 ended by 1992) stays ended                               |
+  | CN                                        | life+50                                                                                                                                                       |
+  | IN                                        | life+60                                                                                                                                                       |
+  | MX                                        | life+100, flat                                                                                                                                                |
+  | any other / unknown                       | **life+100 AND the US rule**                                                                                                                                  |
 
 - **Enforced in three places:** `/books` lists only the viewer's visible
   books (`catalogueFor`), `/books/<lang>/<slug>` 404s for a book not visible
@@ -551,25 +551,25 @@ Checked 2026-11-05 (reachable — Gallica, HathiTrust and Projekt Gutenberg-DE
 answer bots with 403, their terms were read from their published pages — and
 terms read; a couple of requests per site):
 
-| Language     | Library                                                                            | Support            | Why / terms                                                                                                |
-| ------------ | ---------------------------------------------------------------------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------- |
-| many         | Project Gutenberg                                                                  | paste              | PD in the USA, PG License                                                                                  |
-| many         | Internet Archive · Open Library                                                    | guide (no-facts)   | per-item rights; lending copies of in-copyright books beside PD scans; uploader metadata                   |
-| many         | HathiTrust                                                                         | guide (no-reader)  | full view only for works it finds PD; scans                                                                |
-| en           | Standard Ebooks                                                                    | **paste (new)**    | PD in the US; its own work CC0 1.0                                                                         |
-| ja           | 青空文庫                                                                           | paste              | PD; credit the volunteers                                                                                  |
-| fr           | Gallica (BnF)                                                                      | guide (terms)      | non-commercial reuse free; commercial reuse needs a paid licence                                           |
-| de           | Deutsches Textarchiv                                                               | guide (no-reader)  | CC BY-SA; first editions with place and year — a good next reader                                          |
-| de           | Projekt Gutenberg-DE                                                               | guide (terms)      | private use only                                                                                           |
-| es           | Biblioteca Virtual Miguel de Cervantes                                             | guide (terms)      | its legal notice, no open licence                                                                          |
-| it           | Liber Liber                                                                        | guide (terms)      | personal use; many editions CC BY-NC(-SA/ND)                                                               |
-| pl           | Wolne Lektury                                                                      | guide (no-reader)  | PD works, editions CC BY-SA 3.0; its API has no death years                                                |
-| sv           | Projekt Runeberg                                                                   | guide (no-reader)  | Nordic PD works, scans + OCR                                                                               |
-| la/grc       | Perseus · Scaife                                                                   | guide (no-facts)   | CC BY-SA; a modern critical edition has an editor to date, an ancient work no country of first publication |
-| la           | The Latin Library                                                                  | guide (no-facts)   | no licence or edition stated                                                                               |
-| zh           | ctext.org                                                                          | guide (terms)      | scraping forbidden by its terms; non-commercial                                                            |
-| he           | Project Ben-Yehuda                                                                 | guide (no-reader)  | PD works free for any use; works "by permission" may not be reused                                         |
-| 18 languages | Wikisource: en, zh, ru, fr, de, es, it, pt, la, pl, uk, nl, sv, ja, ko, ar, he, bn | paste (**16 new**) | PD works; transcription CC BY-SA 4.0                                                                       |
+| Language | Library | Support | Why / terms |
+| --- | --- | --- | --- |
+| many | Project Gutenberg | paste | PD in the USA, PG License |
+| many | Internet Archive · Open Library | guide (no-facts) | per-item rights; lending copies of in-copyright books beside PD scans; uploader metadata |
+| many | HathiTrust | guide (no-reader) | full view only for works it finds PD; scans |
+| en | Standard Ebooks | **paste (new)** | PD in the US; its own work CC0 1.0 |
+| ja | 青空文庫 | paste | PD; credit the volunteers |
+| fr | Gallica (BnF) | guide (terms) | non-commercial reuse free; commercial reuse needs a paid licence |
+| de | Deutsches Textarchiv | guide (no-reader) | CC BY-SA; first editions with place and year — a good next reader |
+| de | Projekt Gutenberg-DE | guide (terms) | private use only |
+| es | Biblioteca Virtual Miguel de Cervantes | guide (terms) | its legal notice, no open licence |
+| it | Liber Liber | guide (terms) | personal use; many editions CC BY-NC(-SA/ND) |
+| pl | Wolne Lektury | guide (no-reader) | PD works, editions CC BY-SA 3.0; its API has no death years |
+| sv | Projekt Runeberg | guide (no-reader) | Nordic PD works, scans + OCR |
+| la/grc | Perseus · Scaife | guide (no-facts) | CC BY-SA; a modern critical edition has an editor to date, an ancient work no country of first publication |
+| la | The Latin Library | guide (no-facts) | no licence or edition stated |
+| zh | ctext.org | guide (terms) | scraping forbidden by its terms; non-commercial |
+| he | Project Ben-Yehuda | guide (no-reader) | PD works free for any use; works "by permission" may not be reused |
+| 18 languages | Wikisource: en, zh, ru, fr, de, es, it, pt, la, pl, uk, nl, sv, ja, ko, ar, he, bn | paste (**16 new**) | PD works; transcription CC BY-SA 4.0 |
 
 Not listed: **Project Gutenberg Australia** (its basis is Australian law:
 many of its texts are protected in the US and elsewhere, against our rule);
@@ -582,14 +582,14 @@ New readers (one per host format, no per-language code):
 
 - **Wikisource**: `WIKISOURCE` (host → language, local name) is the only list;
   link parser, search, cleaner and Wikidata reader are shared. A work item
-  lists the translators of _all_ its editions (P655 on "The Raven" names a
+  lists the translators of *all* its editions (P655 on "The Raven" names a
   Spanish one), so for an edition page only the edition's own P655 counts,
   and an edition whose P407 language differs from its work's is a
   translation. A page that is mostly links to its own sub-pages
   (`./Title/Chapter`) is a contents page, not a book (`isContentsPage`):
   refused as no text. Search: 3 hits per Wikisource site, 40 in all.
 - **Standard Ebooks** (`standardebooks.org/ebooks/<author>/<title>[/<translator
-or illustrator>]`, any file under it): the ebook page names the work's
+  or illustrator>]`, any file under it): the ebook page names the work's
   English Wikipedia article (schema:sameAs on the Book) and each author's;
   other people come from its "Illustrated by / Translated by / Edited by …"
   lines. English Wikipedia's API (`en.wikipedia.org`, meta host) gives their
@@ -876,9 +876,9 @@ selecting DOM text.
     (`read_translation` keyed by its own text, no migration); the device keeps
     this tab's answers and never asks twice. A long selection stops at a bound
     and the card asks for the rest as it is scrolled.
-    "New to me" on a word logs a
-    `select` exposure (no list API yet: extracts become cards later). QA:
-    `scripts/qa/qa-read-select.mjs`.
+  "New to me" on a word logs a
+  `select` exposure (no list API yet: extracts become cards later). QA:
+  `scripts/qa/qa-read-select.mjs`.
 - **Each level says its unit** (owner, 2026-11-03 22:12 / 22:13 JST: "点击选择
   某个词的时候，只要朗读那个词就可以了" / "连点三下，如果是选中句子的话，那就朗读整个
   句子"): a click reads aloud exactly what it selected — the word, the phrase,
@@ -984,12 +984,12 @@ The paragraph swipe stays the item's own grade (sides, mirror, the 8 s Undo
 hold, keys 1–4 / L K J H, all unchanged). What follows it
 (`lib/read/review-scope.ts` `afterGrade`):
 
-| level (after the mirror) | after the grade                          | `?review=`  |
-| ------------------------ | ---------------------------------------- | ----------- |
+| level (after the mirror) | after the grade                         | `?review=`  |
+| ------------------------ | --------------------------------------- | ----------- |
 | Again (1)                | review 本段的词: the swiped item's words | `p…` / `r…` |
 | Hard (2)                 | review 从本章开头到本段的词              | `u<line>`   |
 | Good (3)                 | nothing (the owner: "空着" for now)      | —           |
-| Easy (4)                 | its due and new words graded Easy        | —           |
+| Easy (4)                 | its due and new words graded Easy       | —           |
 
 History: 2026-11-05 Again / Hard / Good opened the item's review and Easy
 graded its words Easy. #703 (2026-11-08, card ee79dfe4) made the four levels
@@ -1341,19 +1341,3 @@ preserved. Nothing re-wrapped into our own units. The EPUB import (#448)
 today keeps paragraphs and headings but drops inline emphasis and in-paragraph
 line breaks; the reader rebuild should store and render them (a small inline
 markup per line, sanitised — never raw HTML from the book).
-
-### Reading progress = familiarity, not distance (owner, 2026-11-03 ~18:55 JST)
-
-"阅读进度实际上按段落里面所有能够识别到的单词、短语和概念的熟悉程度来区分".
-Progress is not how far he has scrolled. Each **paragraph** has a familiarity
-level: the coverage of everything recognisable in it — words, phrases and
-(once extraction exists) concepts — weighted by his familiarity with each,
-by the same rule as the book's coverage (running items, names known,
-numbers and punctuation out). The book's progress is the same measure over
-the whole book (the 95% line); a chapter's over the chapter.
-
-- The reader can show it per paragraph (e.g. a faint margin tint or a thin
-  rail whose strength is the paragraph's familiarity), so he sees at a
-  glance which parts are already readable and which aren't. No counts.
-- The "furthest read" position stays only as a bookmark (where to resume)
-  and as the trigger for background extraction; it is not progress.
