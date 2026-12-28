@@ -267,7 +267,6 @@ const QUESTION_CJK =
   /(?:吗|嗎|呢|么|麼|吧|か|かな|かしら|の|でしょう|ですか|ますか|니까|나요|까요)$/u;
 const QUESTION_LATIN =
   /^(?:what|why|how|when|where|who|whom|whose|which|can|could|do|does|did|is|are|was|were|will|would|should|shall|may|might|have|has|had)\b/i;
-const TRAILING_PUNCT = /[\p{P}\s]+$/u;
 
 /**
  * Spoken text always ends a sentence ("auto-punctuate, then commit"): Whisper
@@ -278,9 +277,8 @@ const TRAILING_PUNCT = /[\p{P}\s]+$/u;
 export function punctuate(text: string): string {
   const t = text.trim();
   if (!t || /[\p{P}～]$/u.test(t)) return t;
-  const bare = t.replace(TRAILING_PUNCT, "");
-  if (CJK.test(t)) return t + (QUESTION_CJK.test(bare) ? "？" : "。");
-  return t + (QUESTION_LATIN.test(bare) ? "?" : ".");
+  if (CJK.test(t)) return t + (QUESTION_CJK.test(t) ? "？" : "。");
+  return t + (QUESTION_LATIN.test(t) ? "?" : ".");
 }
 
 /** Letters or digits in any script: something was actually said. */
