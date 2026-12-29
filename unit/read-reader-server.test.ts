@@ -346,6 +346,9 @@ describe("server reader data", () => {
       return new Response("{}", { status: n++ ? 200 : 503 });
     }) as unknown as typeof fetch;
     await d.grade(book, item, 3);
+    // Until the retry is out, not a fixed 30 ms: a busy machine runs the timers late.
+    for (let i = 0; i < 400 && n < 2; i++) await new Promise((ok) => setTimeout(ok, 5));
+    // And no third: the retry was answered.
     await new Promise((ok) => setTimeout(ok, 30));
     expect(n).toBe(2);
     d.saveAnchor("m1", { line: 1, off: 0, at: 0 });
