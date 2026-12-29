@@ -250,6 +250,12 @@ try {
   await importTicket(ticket);
   await page.getByTestId("live-start").waitFor({ state: "visible" });
   check(inputs === 0, "import never starts the route automatically");
+  // Start shows before the ticket's names are rendered.
+  await page
+    .getByTestId("live-source")
+    .filter({ hasText: "li-source" })
+    .waitFor({ timeout: 10000 })
+    .catch(() => {});
   check(
     (await page.getByTestId("live-source").textContent()) === "li-source",
     "explicit source displayed",

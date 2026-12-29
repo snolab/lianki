@@ -76,10 +76,10 @@ describe("what the chip shows", () => {
     expect(html({ ...IDLE, id: "m1", status: "paused", why: "mic" })).toContain(x.playMicOn);
     expect(html({ ...IDLE, id: "m1", status: "waiting" })).toContain(x.playWaiting);
     expect(html({ ...IDLE, id: "m1", status: "error", why: "load" })).toContain(
-      x.playFailed.replace("'", "&#x27;"),
+      x.playFailed.replaceAll("'", "&#x27;"),
     );
     expect(html({ ...IDLE, id: "m1", status: "error", why: "hls" })).toContain(
-      x.playNoStream.replace("'", "&#x27;"),
+      x.playNoStream.replaceAll("'", "&#x27;"),
     );
     expect(playNote({ ...IDLE, status: "error", why: "unsupported" }, x)).toBe(x.playNoStream);
     expect(playNote({ ...IDLE, status: "playing" }, x)).toBeNull();

@@ -13,6 +13,15 @@ import {
   miniAppKeyHeight,
 } from "../packages/debug-chat/src/mini-app-panel";
 
+test("mini app links retain punctuation handling with long hostile suffixes", () => {
+  expect(miniAppsIn("/m/demo)]!.?,:;", undefined, "https://lianki.com")).toEqual([
+    { type: "app", slug: "demo" },
+  ]);
+  expect(miniAppsIn("/m/demo" + "!".repeat(12000) + "X", undefined, "https://lianki.com")).toEqual(
+    [],
+  );
+});
+
 test("mini app references accept only app slugs and trustworthy link destinations", () => {
   for (const slug of [null, "", "-a", "a--b", "A", "a-", "sdk", "x".repeat(41)])
     expect(isMiniAppSlug(slug)).toBe(false);

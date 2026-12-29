@@ -662,11 +662,24 @@ const probe = (o: { ticket?: string; origin: string; query: string; cookie?: str
 
 /** A fresh ticket for this host origin, asked as the userscript asks (outside any page). */
 async function mint(acc: Account, ho: string, path: string) {
-  const r = await fetch(`${APP}${path}`, {
-    method: "POST",
-    headers: { cookie: acc.cookie, "x-lianki-userscript": "1", "x-lianki-host-origin": ho },
-  });
-  return r.ok ? ((await r.json()) as { ticket: string }).ticket : null;
+  // A failed mint must not pass for a hub decision: without A's ticket the swap
+  // below is a no-op and B's own ticket opens. Retry, then stop with the reason.
+  let why = "";
+  for (let i = 0; i < 3; i++) {
+    if (i) await new Promise((ok) => setTimeout(ok, 1000 * i));
+    try {
+      const r = await fetch(`${APP}${path}`, {
+        method: "POST",
+        headers: { cookie: acc.cookie, "x-lianki-userscript": "1", "x-lianki-host-origin": ho },
+      });
+      if (r.ok) return ((await r.json()) as { ticket: string }).ticket;
+      why = `${r.status} ${(await r.text()).slice(0, 120)}`;
+    } catch (e) {
+      why = String(e);
+    }
+    console.log(`  (info) minting a ticket for ${ho} failed: ${why}`);
+  }
+  throw new Error(`no ticket for ${ho} from ${path}: ${why}`);
 }
 
 async function scenario(acc: Account, ticketPath: string, base: (id: string) => string) {
@@ -781,7 +794,7 @@ async function scenario(acc: Account, ticketPath: string, base: (id: string) => 
   // A's ticket in a frame on B: refused, B's panel does not open.
   {
     const ta = await mint(acc, SITE_A, ticketPath);
-    acc.swap.set(SITE_B, ta ?? "");
+    acc.swap.set(SITE_B, ta);
     const before = hubRefusals.length;
     const { p, socks } = await hostPage(acc, SITE_B);
     await allowOnce(p);
@@ -795,7 +808,7 @@ async function scenario(acc: Account, ticketPath: string, base: (id: string) => 
     await p.close();
     // Not spent by the refusal: the same ticket still opens on A, once.
     const good = await probe({
-      ticket: ta ?? "",
+      ticket: ta,
       origin: "https://lianki.com",
       query: `label=qa&ho=${encodeURIComponent(SITE_A)}`,
     });
@@ -804,13 +817,13 @@ async function scenario(acc: Account, ticketPath: string, base: (id: string) => 
   {
     const ta = await mint(acc, SITE_A, ticketPath);
     const wrongHo = await probe({
-      ticket: ta ?? "",
+      ticket: ta,
       origin: "https://lianki.com",
       query: `label=qa&ho=${encodeURIComponent(SITE_B)}`,
     });
     check(!wrongHo.open, `${N}: A's ticket with ?ho=B is refused`);
     const fromSite = await probe({
-      ticket: ta ?? "",
+      ticket: ta,
       origin: SITE_A,
       query: `label=qa&ho=${encodeURIComponent(SITE_A)}`,
     });
@@ -818,7 +831,7 @@ async function scenario(acc: Account, ticketPath: string, base: (id: string) => 
       !fromSite.open,
       `${N}: A's ticket from the site's own origin (not lianki.com) is refused`,
     );
-    const noHo = await probe({ ticket: ta ?? "", origin: "https://lianki.com", query: "label=qa" });
+    const noHo = await probe({ ticket: ta, origin: "https://lianki.com", query: "label=qa" });
     check(!noHo.open, `${N}: A's ticket with no ?ho= is refused`);
   }
 
