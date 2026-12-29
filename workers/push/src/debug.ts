@@ -1751,8 +1751,10 @@ export class DebugHub {
    * leaves the line in the hub as ever, and is logged.
    */
   private chatLog(req: ChatLogRequest): Promise<unknown> {
-    const run = this.chatLogNow(req).finally(() => this.logging.delete(run));
+    // Tracked on the side (chatLogNow never rejects): the caller waits for the write alone.
+    const run = this.chatLogNow(req);
     this.logging.add(run);
+    void run.finally(() => this.logging.delete(run));
     return run;
   }
 
