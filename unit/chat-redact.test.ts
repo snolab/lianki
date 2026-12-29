@@ -549,6 +549,23 @@ describe("POST /api/chat/redact: his session, his passkey, his own thread", () =
     expect(await run([options, [502, { error: "not-deleted" }]])).toBe("failed");
     expect(await run([[409, { error: "no-passkey" }]])).toBe("no-passkey");
     expect(await run([[503, {}]])).toBe("failed");
+    // A reply that is not JSON (an error page) proves nothing: never "done".
+    const page = (n: number) => {
+      let i = 0;
+      return redactWithPasskey("m1", {
+        fetch: (async () =>
+          i++ < n ? Response.json(options[1]) : new Response("<html>")) as unknown as typeof fetch,
+        creds: {
+          get: async () => ({
+            id: "c",
+            rawId: new ArrayBuffer(1),
+            type: "public-key",
+            response: {},
+          }),
+        } as never,
+      });
+    };
+    expect(await page(1)).toBe("failed");
     expect(
       await run([options], async () => {
         throw new DOMException("closed", "NotAllowedError");
