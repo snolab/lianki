@@ -438,6 +438,9 @@ describe("gh-events.ts against a fixture hub", () => {
   }) {
     const frames: { since: number; all?: boolean; auth?: string }[] = [];
     const server = Bun.serve({
+      // As the client dials it. On every address, macOS also gives out a port that
+      // another program holds on 127.0.0.1, and the client reaches that one (1006).
+      hostname: "127.0.0.1",
       port: 0,
       fetch(req, srv) {
         return srv.upgrade(req) ? undefined : new Response("ws only", { status: 426 });
