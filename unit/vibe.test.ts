@@ -294,7 +294,8 @@ describe("the transcript", () => {
     const t = performance.now();
     await linesReply(db, "u1", id, { from: 3000, lines: ["one more"] }, T0);
     expect(performance.now() - t).toBeLessThan(1000);
-  });
+    // Room for the 3,000 lines before it on a busy machine; the limit is the one above.
+  }, 30_000);
 });
 
 describe("the routes' answers", () => {

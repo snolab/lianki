@@ -103,7 +103,11 @@ export type AuditKind =
   // An agent's audio line (`say --play`; lib/play-check.ts): every one the hub
   // posts. Actor: the token's account, or "grant"; subject: the src's host
   // only (never the URL); detail: the kind and the token's name or the sender.
-  | "chat.play";
+  | "chat.play"
+  // A chat line deleted by its thread's owner (lib/chat-redact.ts): actor the
+  // account, subject the line id, detail the way (passkey) and the thread.
+  // Never the text.
+  | "chat.redact";
 
 export type AuditEntry = {
   kind: AuditKind;
@@ -115,19 +119,22 @@ export type AuditEntry = {
   detail?: string;
 };
 
+/** The audit row's insert, for a caller that writes it in one batch with its change. */
+export const AUDIT_INSERT =
+  "INSERT INTO security_audit (at_ms, kind, actor, subject, detail) VALUES (?1, ?2, ?3, ?4, ?5)";
+export const auditValues = (e: AuditEntry, now: number) => [
+  now,
+  e.kind,
+  e.actor.slice(0, 64),
+  e.subject?.slice(0, 64) ?? null,
+  e.detail?.slice(0, 200) ?? null,
+];
+
 export async function audit(db: AuditDb, e: AuditEntry, now = Date.now()): Promise<boolean> {
   try {
     await db
-      .prepare(
-        "INSERT INTO security_audit (at_ms, kind, actor, subject, detail) VALUES (?1, ?2, ?3, ?4, ?5)",
-      )
-      .bind(
-        now,
-        e.kind,
-        e.actor.slice(0, 64),
-        e.subject?.slice(0, 64) ?? null,
-        e.detail?.slice(0, 200) ?? null,
-      )
+      .prepare(AUDIT_INSERT)
+      .bind(...auditValues(e, now))
       .run();
     return true;
   } catch (err) {

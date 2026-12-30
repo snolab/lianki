@@ -140,6 +140,7 @@ it("opens and disposes the remote binding, including on refusal", async () => {
 });
 it("supports the trusted local endpoint end to end", async () => {
   const server = Bun.serve({
+    hostname: "127.0.0.1",
     port: 0,
     fetch: async (req) => Response.json({ build: await req.text(), pushed: 0 }),
   });
