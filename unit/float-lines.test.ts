@@ -302,8 +302,17 @@ describe("createFloatLife (dwell, then the slow fade)", () => {
 
   it("runs on the real timers too", async () => {
     const seen: string[] = [];
-    createFloatLife({ ms: 5, fadeMs: 5, onPhase: (p: string) => seen.push(p) });
-    await new Promise((r) => setTimeout(r, 60));
+    // Until it is gone, not for a fixed time: a busy machine runs timers late.
+    await new Promise<void>((done) => {
+      createFloatLife({
+        ms: 5,
+        fadeMs: 5,
+        onPhase: (p: string) => {
+          seen.push(p);
+          if (p === "gone") done();
+        },
+      });
+    });
     expect(seen).toEqual(["fade", "gone"]);
   });
 });
