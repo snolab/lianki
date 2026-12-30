@@ -23,8 +23,6 @@ export type PartnerWindow = {
   seen: Record<string, string>;
   /** Lines older than the last checkpoint: never taken in again (at most one bound's worth). */
   before?: string[];
-  /** Lines whose words were deleted (lib/chat-redact.ts): never taken in again, also after a checkpoint. */
-  gone?: string[];
 };
 export type WindowBounds = { maxLines: number; maxChars: number; keepPct: number };
 
@@ -72,17 +70,9 @@ export function parseWindow(raw: unknown): PartnerWindow | undefined {
  */
 export function advanceWindow(
   prev: PartnerWindow | undefined,
-  all: readonly WindowLine[],
+  lines: readonly WindowLine[],
   b: WindowBounds,
 ): PartnerWindow {
-  // Ids that left the thread are forgotten, so the list stays as short as the thread.
-  const gone = prev?.gone?.filter((id) => all.some((l) => l.id === id)) ?? [];
-  if (gone.length) {
-    const { gone: _, ...rest } = prev!;
-    const kept = all.filter((l) => !gone.includes(l.id));
-    return { ...advanceWindow(rest, kept, b), gone };
-  }
-  const lines = all;
   if (!prev) return checkpoint(lines, b);
   const items = [...prev.items];
   const seen = { ...prev.seen };

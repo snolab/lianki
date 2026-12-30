@@ -1,7 +1,5 @@
 "use client";
 
-import { redactNote } from "@lianki/debug-chat/MessageDetails";
-import { redactWithPasskey } from "@lianki/debug-chat/redact-client";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { type LaneId, laneSpec } from "@lianki/debug-chat/voices";
@@ -11,8 +9,6 @@ import { dayRange, dayRows, plainText } from "@/lib/chat-history-view";
 import { VirtualList } from "@/app/components/VirtualList";
 import { useInfiniteList } from "@/app/components/useInfiniteList";
 import type { ChatHistoryLine, LaneFilter } from "@/lib/chat-log";
-import { REDACTED_TEXT } from "@/lib/chat-redact";
-import { chatExtra } from "@lianki/debug-chat/chat-ui-locales";
 
 export type HistoryLabels = {
   title: string;
@@ -78,15 +74,8 @@ export default function HistoryClient(p: {
   initialLane: string;
   /** The link to /chat/sites, its label: only while ext.pill-chat-per-origin is on. */
   sitesLink?: string;
-  /** A line to delete everywhere (`?redact=<id>`): asked once, with a confirm. */
-  redact?: string;
 }) {
   const L = p.labels;
-  /** The chat's own words for a deleted line and its confirm (chat-ui-locales.ts). */
-  const ux = chatExtra(p.locale);
-  const [redactId, setRedactId] = useState(p.redact);
-  const [redacting, setRedacting] = useState(false);
-  const [redactSays, setRedactSays] = useState<ReturnType<typeof redactNote>>(null);
   const router = useRouter();
   const [q, setQ] = useState(p.initialQ);
   const [lane, setLane] = useState<LaneFilter | "">(isFilter(p.initialLane) ? p.initialLane : "");
@@ -159,24 +148,6 @@ export default function HistoryClient(p: {
     }
   };
 
-  /**
-   * Delete a line everywhere the chat keeps it (POST /api/chat/redact; lib/chat-redact.ts),
-   * after his passkey: the hub, every device and this history read the placeholder.
-   * This page shows the saved history, so a line changes here only once that is done.
-   */
-  const redactLine = async (id: string) => {
-    setRedactSays(null);
-    setRedacting(true);
-    const o = await redactWithPasskey(id);
-    setRedacting(false);
-    setRedactSays(redactNote(o));
-    if (o !== "done") return;
-    setRedactId(undefined);
-    router.replace("/chat/history", { scroll: false });
-    list.reload();
-  };
-  const asked = redactId ? lines.find((l) => l.id === redactId) : undefined;
-
   const filtered = !!q.trim() || !!lane;
   const rows = dayRows(lines, (l) => l.id);
 
@@ -230,51 +201,6 @@ export default function HistoryClient(p: {
           </button>
         ))}
       </div>
-      {redactId && (
-        <div
-          role="alertdialog"
-          aria-labelledby="chat-redact-title"
-          data-testid="chat-history-redact"
-          className="mb-4 rounded-xl border border-[oklch(0.55_0.198_22.3)] p-3"
-        >
-          <p id="chat-redact-title" className="m-0 font-semibold">
-            {ux.redactLine} <code className="font-mono text-sm">{redactId}</code>
-          </p>
-          {asked && (
-            <p className={`m-0 mt-1 line-clamp-3 text-sm break-words ${muted}`}>
-              {asked.text === REDACTED_TEXT ? ux.lineRedacted : asked.text}
-            </p>
-          )}
-          <p className="m-0 mt-2 text-sm">{ux.redactHint}</p>
-          <div className="mt-3 flex flex-wrap gap-2">
-            <button
-              type="button"
-              data-testid="chat-history-redact-yes"
-              className={`${chip} ${chipOn}`}
-              disabled={redacting}
-              onClick={() => void redactLine(redactId)}
-            >
-              {ux.redactConfirm}
-            </button>
-            <button
-              type="button"
-              data-testid="chat-history-redact-no"
-              className={`${chip} ${chipOff}`}
-              onClick={() => {
-                setRedactId(undefined);
-                router.replace("/chat/history", { scroll: false });
-              }}
-            >
-              {ux.redactCancel}
-            </button>
-          </div>
-          {redactSays && (
-            <p role="alert" data-testid="chat-history-redact-note" className={`m-0 mt-2 ${bad}`}>
-              {ux[redactSays]}
-            </p>
-          )}
-        </div>
-      )}
       {delError && (
         <p role="alert" className={`mb-3 ${bad}`}>
           {L.deleteFailed}
@@ -358,13 +284,7 @@ export default function HistoryClient(p: {
                     </button>
                   </div>
                   <p className="text-[15px] leading-relaxed break-words whitespace-pre-wrap">
-                    {l.text === REDACTED_TEXT ? (
-                      <span className={muted}>{ux.lineRedacted}</span>
-                    ) : l.from === "agent" ? (
-                      plainText(l.text)
-                    ) : (
-                      l.text
-                    )}
+                    {l.from === "agent" ? plainText(l.text) : l.text}
                   </p>
                   {l.answer && (
                     <p className={`mt-0.5 text-sm ${muted}`}>

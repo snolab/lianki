@@ -490,8 +490,6 @@ describe("auth", () => {
     empty.deps.openUrl = fail.deps.openUrl;
     empty.deps.timeoutMs = 50;
     expect((await empty.run("auth", "login", "--no-open", "--browser")).code).toBe(2);
-    // This one does get its callback: 50 ms is for the timeout above, not for a busy machine.
-    empty.deps.timeoutMs = 10_000;
     expect((await empty.run("auth", "login")).code).toBe(4);
   });
   test("browser login: no code, and a timeout", async () => {

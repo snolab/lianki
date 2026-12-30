@@ -1,4 +1,3 @@
-import type { RedactOutcome } from "./redact-client";
 import {
   type MouseEvent,
   type KeyboardEvent,
@@ -189,108 +188,6 @@ function VoiceTimeline({ message, ui }: { message: ChatMessage; ui: UiStrings })
   </div>;
 }
 
-type RedactNote = "redactPending" | "redactNoPasskey" | "redactFailed";
-/** What to say when a deletion did not simply finish; a closed passkey prompt needs no words. */
-export const redactNote = (o: RedactOutcome): RedactNote | null =>
-  o === "pending"
-    ? "redactPending"
-    : o === "no-passkey"
-      ? "redactNoPasskey"
-      : o === "failed"
-        ? "redactFailed"
-        : null;
-
-/** The words of "Delete this line" and its confirm step (chat-ui-locales.ts). */
-export type RedactWords = Pick<
-  ChatExtra,
-  "redactLine" | "redactConfirm" | "redactCancel" | "redactHint" | RedactNote
->;
-
-/** Delete a line: offered for the lines `may` allows, after a confirm (lib/chat-redact.ts). */
-export type RedactOption = {
-  words: RedactWords;
-  may: (m: ChatMessage) => boolean;
-  onRedact: (id: string) => Promise<RedactOutcome>;
-};
-
-/**
- * "Delete this line", then a second, red button to confirm (and Keep it):
- * one tap never deletes. The browser then asks for his passkey, and the hub
- * replaces the line in place. Closed only when every copy is gone; otherwise
- * it says what is left.
- */
-export function RedactRow({
-  message,
-  option,
-  onDone,
-}: {
-  message: ChatMessage;
-  option: RedactOption;
-  onDone: () => void;
-}) {
-  const [asking, setAsking] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<RedactNote | null>(null);
-  // Kept after the line turns into its placeholder: "not everywhere yet" must still be read.
-  const said = note && (
-    <p role="alert" data-testid="debug-chat-redact-note" className="m-0 mt-2">
-      {option.words[note]}
-    </p>
-  );
-  if (message.redacted && note) return said;
-  if (message.redacted || !option.may(message)) return null;
-  const btn = "rounded border px-2 py-0.5 fs-12 leading-tight focus-visible:outline";
-  if (!asking)
-    return (
-      <div className="mt-2">
-        <button
-          type="button"
-          data-testid="debug-chat-redact"
-          className={`${btn} border-current/40 hover:bg-current/10`}
-          onClick={() => setAsking(true)}
-        >
-          {option.words.redactLine}
-        </button>
-      </div>
-    );
-  return (
-    <div data-testid="debug-chat-redact-confirm" className="mt-2 flex flex-col gap-1">
-      <p className="m-0">{option.words.redactHint}</p>
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          data-testid="debug-chat-redact-yes"
-          className={`${btn} text-white`}
-          style={{ background: SEAL, borderColor: SEAL }}
-          disabled={busy}
-          onClick={async () => {
-            setBusy(true);
-            setNote(null);
-            const o = await option.onRedact(message.id);
-            setBusy(false);
-            setNote(redactNote(o));
-            if (o === "done") onDone();
-          }}
-        >
-          {option.words.redactConfirm}
-        </button>
-        <button
-          type="button"
-          data-testid="debug-chat-redact-no"
-          className={`${btn} border-current/40 hover:bg-current/10`}
-          onClick={() => {
-            setNote(null);
-            setAsking(false);
-          }}
-        >
-          {option.words.redactCancel}
-        </button>
-      </div>
-      {said}
-    </div>
-  );
-}
-
 /**
  * Message inspection never infers identity or recognition data. Its one fetch:
  * with `replay` (flags chat.line-replay + voice.recordings, and `dev`), his own
@@ -302,7 +199,6 @@ export function useMessageDetails(
   ui?: UiStrings,
   detailWords?: ChatExtra,
   replay = false,
-  redact?: RedactOption,
 ) {
   const id = useId();
   const popup = useRef<HTMLDivElement>(null);
@@ -457,14 +353,6 @@ export function useMessageDetails(
                 levelWhisper: voiceWords.levelWhisper,
                 levelPolished: voiceWords.levelPolished,
               }}
-            />
-          )}
-          {m && redact && (
-            <RedactRow
-              key={m.id}
-              message={m}
-              option={redact}
-              onDone={() => popup.current?.hidePopover()}
             />
           )}
           <pre className="m-0 mt-2 whitespace-pre-wrap break-words font-mono fs-10">
